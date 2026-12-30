@@ -171,11 +171,11 @@ priv fn log(id: str, level: machine.Level, origin: machine.Origin, src: str, msg
 }
 
 /// One worker: it does what is handed out, until the server stops.
-pub fn work_on() needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+pub fn work_on() needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     while !std.tasks.scope_cancelled() { if Engine.next() is .Some(id) { run_one(id) } }
 }
 
-priv fn run_one(id: str) needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+priv fn run_one(id: str) needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let work: Option<Work> = .None
     let info: Option<sal.op.OpInfo> = .None
     let ms = now_ms()

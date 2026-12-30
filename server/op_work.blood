@@ -1,13 +1,40 @@
-/// All work that an operation can be. A task cannot take a closure with it, so what is to be done is a value.
+/// All work that an operation can be. A task cannot take a closure with it, so what is to be done is a value. Each domain
+/// has its own kinds, in `<domain>_work.blood`.
 namespace sal.engine
 
 pub enum Work {
     Command { spec: machine.Spec, good: Vec<i32> },
+    Path(sal.path.PathWork),
+    Archive(sal.archive.ArchiveWork),
+    Net(sal.net.NetWork),
+    System(sal.system.SystemWork),
+    Process(sal.process.ProcessWork),
+    Package(sal.package.PackageWork),
+    User(sal.user.UserWork),
+    Install(sal.install.InstallWork),
+    Btrfs(sal.btrfs.BtrfsWork),
+    Git(sal.git.GitWork),
+    Container(sal.container.ContainerWork),
+    Guest(sal.guest.GuestWork),
+    Build(sal.build.BuildWork),
 }
 
 /// Does it. The result is JSON, as the caller gets it.
-pub fn do_work(w: Work) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
+pub fn do_work(w: Work) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
     match w {
         .Command { spec, good } => std.json.encode(sal.cmd.run_command(spec, good)?),
+        .Path(x) => sal.path.do_path(x)?,
+        .Archive(x) => sal.archive.do_archive(x)?,
+        .Net(x) => sal.net.do_net(x)?,
+        .System(x) => sal.system.do_system(x)?,
+        .Process(x) => sal.process.do_process(x)?,
+        .Package(x) => sal.package.do_package(x)?,
+        .User(x) => sal.user.do_user(x)?,
+        .Install(x) => sal.install.do_install(x)?,
+        .Btrfs(x) => sal.btrfs.do_btrfs(x)?,
+        .Git(x) => sal.git.do_git(x)?,
+        .Container(x) => sal.container.do_container(x)?,
+        .Guest(x) => sal.guest.do_guest(x)?,
+        .Build(x) => sal.build.do_build(x)?,
     }
 }

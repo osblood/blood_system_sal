@@ -22,14 +22,14 @@ priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.
 priv const LONG: Vec<str> = ["/op/op_wait", "/cmd/cmd_stdin"]
 priv const WORKERS: u64 = 64
 
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; answer(index, who, params)? }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
     fn may_wait(index: u64) -> bool { !methods[index].reads }
     fn is_long(index: u64) -> bool { for m in LONG { if methods[index].full.ends_with(m) { return true } }; false }
 }
 
-priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             sal.archive.ArchiveApi.Live,
@@ -54,7 +54,7 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
 }
 
 /// The same for a live stream.
-priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             sal.archive.ArchiveApi.Live,
@@ -78,12 +78,12 @@ priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> r
     }
 }
 
-priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
+priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
     provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
 }
 
 /// The calls, and beside them the workers and the upkeep.
-priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, workers: u64) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
+priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, workers: u64) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
     sal.engine.recover() catch { e => { std.sys.Stdio.eprintln("$NAME: what was cut off cannot be read: $e"); return 1 } }
     sal.engine.tell(.Info, "sal.server", "$NAME $VERSION started with $workers workers", [])
     scope {
@@ -100,7 +100,7 @@ priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
 }
 
 priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random }
+    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
     fails { sql.Error }
 {
     let bus = rpcbin.Bus.new()
@@ -124,14 +124,14 @@ priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
 
 /// A layer takes a lock only as a parameter of the function around it.
 priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, book: std.sync.Mutex<sal.engine.Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<sal.engine.Feed>>, ready: std.sync.Channel<str>, workers: u64) -> u8
-    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random }
+    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
 {
     provide { rpcbin.Live.On(bus.state, bus.due), sal.engine.Audience.Of(bus.state), sal.engine.Engine.On(book, settings, journal, feeds, ready) } { with_engine(server, bus, watch, workers) }
 }
 
 /// The server, with the task that brings its rows to the disk.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random }
+    needs { sql.Db, sql.sqlite.Sqlite, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
     fails { std.sys.IoError, sql.Error }
 {
     let watch = rpcbin.stop_signals()?
@@ -147,7 +147,7 @@ priv fn run(server: rpcbin.Server) -> u8
 
 /// `--server`: opens the rows and serves until it is told to stop. The rows hold what programs said, so the folder is ours alone.
 priv fn serve(about: command_line.About) -> u8
-    needs { std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
+    needs { std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks }
 {
     let places = machine.read_places(NAME)
     let file = "${places.own}/$NAME.sqlite"
@@ -165,7 +165,7 @@ priv fn serve(about: command_line.About) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks } {
         let args = std.os.args()
         // All of services/NAME is in this program: see gen/carried.blood.
         let about = about("", provide { Inside } { carried() })
