@@ -1,0 +1,45 @@
+# hero_system_sal.git — stash
+
+service GitServiceStash {
+  description: "Push, list, apply/pop and drop stash entries."
+
+  stash_push(input: GitStashPushReq)   -> GitMaybe         # message; ?=nothing to stash
+  stash_list(input: GitAt)             -> [GitStashEntry]  # newest first
+  stash_apply(input: GitStashApplyReq) -> bool             # apply a stash entry; pop=true drops it after a clean apply
+  stash_drop(input: GitStashDropReq)   -> bool             # drop one entry or all
+}
+
+# Save local changes to the stash
+GitStashPushReq = {
+  at:          GitAt      # repository
+  lease?:      str        # ?=wait <=30s
+  message?:    str        # stash message
+  untracked?:  bool       # -u; ?=false
+  keep_index?: bool       # --keep-index; ?=false
+  scope?:      GitScope   # limit to part of repo
+  author?:     GitPerson  # identity for the stash commit
+}
+
+# A saved stash with its index, stash@{n} name, message and source branch
+GitStashEntry = {
+  index:     u32  # 0=newest
+  stash_ref: str  # "stash@{0}"
+  message:   str  # stash message
+  branch?:   str  # branch it was made on
+}
+
+# Apply a stash entry
+GitStashApplyReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  index?: u32    # ?=0
+  pop?:   bool   # drop after clean apply; ?=false
+}
+
+# Drop a stash entry
+GitStashDropReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  index?: u32    # ?=0
+  all?:   bool   # clear all; ?=false
+}

@@ -1,0 +1,17 @@
+/// What the domain `package` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.package
+
+pub layer PackageApi.Live: PackageApi {
+    fn package_manager() -> PackageManagerInfo fails { rpcbin.Fault } { rpcbin.not_made("package_manager")? }
+    fn package_list() -> std.Vec<PackageInfo> fails { rpcbin.Fault } { rpcbin.not_made("package_list")? }
+    fn package_search(query: str) -> std.Vec<PackageInfo> fails { rpcbin.Fault } { rpcbin.not_made("package_search")? }
+    fn package_is_installed(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("package_is_installed")? }
+    fn package_install(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_install")? }
+    fn package_install_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { rpcbin.not_made("package_install_result")? }
+    fn package_remove(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_remove")? }
+    fn package_remove_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { rpcbin.not_made("package_remove_result")? }
+    fn package_update(op: sal.shared.OpOptions) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_update")? }
+    fn package_update_result(op_id: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("package_update_result")? }
+    fn package_upgrade(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_upgrade")? }
+    fn package_upgrade_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { rpcbin.not_made("package_upgrade_result")? }
+}

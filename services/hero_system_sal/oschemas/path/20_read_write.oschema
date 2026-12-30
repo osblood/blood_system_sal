@@ -1,0 +1,99 @@
+# hero_system_sal.path — read, write & transfer types
+
+# Read a byte range of a file
+ReadInput = {
+  path:      str       # file only (dir=invalid_input)
+  offset?:   u64       # bytes; ?=0
+  length?:   u64       # bytes; ?=EOF, max 3/4 rpc.max_body_bytes
+  encoding?: Encoding  # ?="utf8"
+}
+
+# A chunk of file data
+FileContent = {
+  data:     str       # text or base64 per encoding
+  encoding: Encoding  # encoding of data
+  size:     u64       # total file bytes
+  offset:   u64       # bytes
+  eof:      bool      # true=read reached end of file
+}
+
+# Write a file
+WriteInput = {
+  path:      str
+  data:      str        # content, text or base64 per encoding
+  encoding?: Encoding   # ?="utf8"
+  mode:      WriteMode  # create_new=fail if exists, overwrite, append
+  parents:   bool       # create missing parent dirs
+  atomic:    bool       # temp+rename (overwrite only)
+  perm?:     u32        # unix bits e.g. 0o644
+}
+
+# Create a directory
+MkdirInput = {
+  path:    str
+  parents: bool  # existing dir ok when true
+  perm?:   u32   # unix bits; ?=umask
+}
+
+# Create an empty file or update its mtime
+TouchInput = {
+  path:    str
+  parents: bool  # create missing parent dirs
+}
+
+# Change permission bits
+ChmodInput = {
+  path:      str   # links not followed
+  mode:      u32   # clamped to 0o7777
+  recursive: bool  # max 100000 entries
+}
+
+# At least one of owner or group must be set.
+ChownInput = {
+  path:      str   # links not followed
+  owner?:    str   # name or uid
+  group?:    str   # name or gid
+  recursive: bool  # max 100000 entries
+}
+
+# Create a symlink
+SymlinkInput = {
+  target:  str   # rel kept rel to link dir
+  link:    str   # path of the link to create
+  replace: bool  # files/links only; false=already_exists
+}
+
+# Copy a file or tree (async)
+CopyInput = {
+  src:       str               # source path
+  dest:      str               # destination path
+  recursive: bool              # required for dirs
+  overwrite: bool              # false=already_exists
+  preserve:  bool              # keep mode + mtime (dirs: mode only)
+  exclude?:  [str]             # globs rel to src (dirs skipped whole)
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Move or rename (async)
+MoveInput = {
+  src:       str               # source path
+  dest:      str               # destination path
+  overwrite: bool              # false=already_exists
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Delete a file or tree (async, irreversible)
+RemoveInput = {
+  path:       str               # cannot be allowed root itself
+  recursive:  bool
+  missing_ok: bool              # false=not_found
+  op?:        shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Totals of a copy, move or remove
+TransferResult = {
+  files:   u64  # files and links
+  dirs:    u64  # directories
+  bytes:   u64
+  skipped: u64  # excluded or policy-denied
+}

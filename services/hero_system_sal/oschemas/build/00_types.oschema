@@ -1,0 +1,125 @@
+# hero_system_sal.build — build types
+
+# drifted=dependency moved mid-build
+BuildReportOutcome = "ok" | "partial" | "failed" | "drifted"
+
+# skipped=fingerprint match | reused=kept commit match
+BuildTargetOutcome = "built" | "skipped" | "reused" | "failed"
+
+# bin=executable, lib=library, web_bundle=Dioxus web UI bundle
+BuildTargetKind = "bin" | "lib" | "web_bundle"
+
+# Build a repo checkout in-process, like lab build
+BuildReq = {
+  repo:                 str               # abs checkout path
+  profile?:             str               # ?=""="release"
+  platforms?:           [str]             # ?=[]=host
+  packages?:            [str]             # ?=[]=all
+  bins?:                [str]             # ?=[]=all
+  features?:            [str]             # ?=[]=default
+  no_default_features?: bool              # ?=false
+  force?:               bool              # skip reuse check; ?=false
+  install?:             bool              # to $PATH_ROOT/bin; ?=false
+  skip_dioxus_bundle?:  bool              # ?=false
+  only_dioxus_bundle?:  bool              # ?=false
+  pool?:                bool              # publish to build pool; ?=true
+  dry_run?:             bool              # plan only; ?=false
+  op?:                  shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Outcome of one built artifact
+BuildTarget = {
+  crate_name:   str                 # cargo crate
+  name:         str                 # artifact name
+  kind:         BuildTargetKind     # artifact kind
+  triple:       str                 # target triple
+  outcome:      BuildTargetOutcome  # built, skipped, reused or failed
+  reason:       str                 # ""=built
+  md5:          str                 # ""=none
+  size_bytes:   u64                 # 0=none
+  duration_ms:  u64                 # ms
+  installed_to: str                 # ""=not installed
+  path?:        str                 # abs; ?=no file
+}
+
+# Report of one build of a repo for one platform
+BuildReportSummary = {
+  id:            str                 # report id
+  platform:      str                 # platform id, e.g. linux-x86_64
+  profile:       str                 # cargo profile
+  outcome:       BuildReportOutcome  # overall result
+  repo:          str                 # owner/repo
+  path:          str                 # repo root
+  branch:        str                 # git branch built
+  commit:        str                 # ""=unborn
+  dirty:         bool                # true=work tree had uncommitted changes
+  builder:       str                 # which builder ran it
+  error:         str                 # ""=ok
+  publish_error: str                 # ""=ok
+  started_at:    otime               # start time
+  finished_at:   otime               # end time
+  targets:       [BuildTarget]       # artifacts
+}
+
+# Outcome of a finished build_run
+BuildResult = {
+  id:             str                   # op_id
+  repo:           str                   # repo root
+  reused:         bool                  # true=an existing build matched; nothing compiled
+  builder:        str                   # ""=reused
+  warnings:       [str]                 # non-fatal problems
+  deps_committed: [str]                 # "<repo>@<commit>"
+  replaced:       [str]                 # replaced report ids
+  reports:        [BuildReportSummary]  # []=dry_run
+}
+
+# Outcome fields (commit..reused) set only on success.
+BuildStatus = {
+  id:        str                # op_id
+  state:     shared:OpState     # op state
+  repo?:     str                # repo path
+  commit?:   str                # built commit
+  branch?:   str                # built branch
+  builder?:  str                # builder used
+  dirty?:    bool               # uncommitted changes present
+  error?:    str                # failure message
+  warnings?: [str]              # non-fatal problems
+  reused?:   bool               # true=reused an existing build
+  progress?: shared:OpProgress  # current step
+}
+
+# Which build log to read
+BuildLogsReq = {
+  id:     str  # build op_id
+  lines?: u32  # last N; ?=0=200
+}
+
+# Build output lines
+BuildLogs = {
+  id:    str    # build op_id
+  lines: [str]  # oldest first
+}
+
+# A built file
+BuildArtifact = {
+  name:       str  # file name
+  platform:   str  # platform id
+  triple?:    str  # target triple
+  size_bytes: u64  # bytes
+  md5:        str  # md5 hex
+  path?:      str  # omitted if missing/changed
+}
+
+# Copy build artifacts to a directory
+BuildFetchReq = {
+  id:       str  # build op_id
+  dest_dir: str  # abs; created if missing
+}
+
+# A copied artifact
+FetchedArtifact = {
+  name:     str  # file name
+  platform: str  # platform id
+  triple?:  str  # target triple
+  path:     str  # where it was written
+}

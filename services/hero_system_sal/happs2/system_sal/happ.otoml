@@ -1,0 +1,27 @@
+O:
+format = "hero.happ/1"
+name   = "system_sal"
+id     = "hero.system"
+title  = "System"
+line   = "This machine: telemetry, files, operations and settings."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "cpu"
+group  = "My apps"
+core   = false
+tick   = true
+
+[needs]
+services   = ["hero_system_sal"]
+rpc        = ["hero_system_sal.system.*", "hero_system_sal.path.*", "hero_system_sal.op.*", "hero_system_sal.config.*"]
+streams    = []
+flows      = []
+store_mb   = 1
+mutating   = false
+books      = false
+rents      = false
+privileged = false
+
+[limits]
+memory_mb      = 128
+fuel_per_event = 6000000000

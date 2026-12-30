@@ -1,0 +1,101 @@
+# hero_system_sal.net — network types
+
+# ipv4 or ipv6
+IpFamily = "ipv4" | "ipv6"
+
+# One address of an interface
+IpAddrInfo = {
+  addr:   str       # address without prefix
+  prefix: u32       # CIDR prefix bits
+  family: IpFamily  # ipv4 or ipv6
+  scope?: str       # "host" | "link" | "global"
+}
+
+# A network interface with addresses and counters
+NetInterface = {
+  name:      str           # e.g. eth0
+  mac?:      str           # ?=none or all-zero
+  mtu?:      u32           # bytes
+  up:        bool          # link is up
+  loopback:  bool          # true=loopback
+  addrs:     [IpAddrInfo]  # assigned addresses
+  rx_bytes?: u64           # bytes since boot
+  tx_bytes?: u64           # bytes since boot
+}
+
+# Linux only.
+NetRoute = {
+  dest:     str  # CIDR
+  gateway?: str  # ?=directly connected
+  iface:    str  # outgoing interface
+  metric?:  u32  # lower preferred
+}
+
+# TCP endpoint to probe
+TcpCheckInput = {
+  host:        str  # hostname or IP
+  port:        u32  # 0..65535
+  timeout_ms?: u64  # ms, 10..120000; ?=3000
+}
+
+# Never RPC error: failure sets open=false with error.
+TcpCheck = {
+  open:        bool  # true=connected
+  latency_ms?: u64   # ms
+  error?:      str   # why it failed; ?=ok
+}
+
+# HTTP probe request
+HttpCheckInput = {
+  url:            str         # http:// or https://
+  method?:        str         # ?="GET"
+  expect_status?: [u32]       # ?=[]=200..399
+  timeout_ms?:    u64         # ms, 100..300000; ?=10000
+  headers?:       {str: str}  # request headers
+}
+
+# Never RPC error: failure sets ok=false with error/status.
+HttpCheck = {
+  ok:            bool  # true=status matched expect_status
+  status?:       u32   # HTTP status; ?=no response
+  latency_ms?:   u64   # ms
+  error?:        str   # transport error; ?=none
+  body_snippet?: str   # first 512 chars
+}
+
+# Poll an HTTP endpoint until it is ok or the timeout passes
+HttpWaitInput = {
+  check:        HttpCheckInput    # probe repeated each interval
+  timeout_ms:   u64               # ms, max 24h
+  interval_ms?: u64               # ms, 100..60000; ?=1000
+  op?:          shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Download a URL to a file or extract it as an archive
+DownloadInput = {
+  url:       str               # http:// or https:// only
+  dest:      str               # file path, or dir when extract=true; parents created
+  sha256?:   str               # hex
+  min_size?: u64               # bytes
+  extract:   bool              # extract archive into dest and delete archive
+  overwrite: bool              # false=already_exists
+  headers?:  {str: str}        # request headers
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Downloaded file facts
+DownloadResult = {
+  path:       str                    # file or directory written
+  bytes:      u64                    # size downloaded
+  sha256:     str                    # lowercase hex
+  extracted?: archive:ArchiveResult  # ?=extract=false
+}
+
+# State of the local mycelium overlay node
+MyceliumStatus = {
+  up:       bool  # 3s probe timeout
+  address?: str   # overlay IPv6
+  pubkey?:  str   # hex
+  peers:    u32   # connected peers
+  subnet?:  str   # CIDR
+}

@@ -1,0 +1,265 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "install"
+summary = "Install pinned build tools (base, rust, sccache, dioxus, musl_cross), and move Hero repos to their published builds from the build farm: check, install, update, remove, update policy; place one farm binary here or on a host over SSH."
+source_hash = "sha256:9fef76e389b20645699bf910ee990e3e013a593e48a57f77b72d49f1259849b8"
+
+purposes = [
+  "Remove the hero_lab service and its files from this host",
+  "Place the hero_proc binary on the remote staging server",
+  "Check if the farm has a newer build for hero_indexer",
+  "install the development dependencies",
+  "Show the installed version of sccache",
+  "Update the hero_indexer repo to the latest farm build",
+  "List the repos that are behind the current farm build",
+  "Set the update policy for hero_lab to auto",
+  "Confirm that hero_proc is using the development channel build",
+  "Enable automatic updates for hero_lab",
+  "Synchronize all repos with the farm's development channel",
+  "Verify that every service is running the newest farm build",
+  "Initialize the development environment with required tools",
+  "Pull the hero_indexer binary from the farm",
+  "Upgrade all non-core repos to the latest farm build",
+  "install sccache",
+  "install dioxus 0.7.10",
+  "Ensure hero_lab is using the development channel build",
+  "install build tools in the CI pipeline",
+  "Display the outcome of the full repo update",
+]
+
+[[method]]
+name    = "install_list"
+summary = "Status of every pinned build tool"
+purposes = [
+  "list all pinned build tools",
+  "which build tools are installed on this machine?",
+  "display the status of every pinned build tool",
+  "get me the installed tool list",
+  "report the status of all pinned tools",
+]
+[[method.not_for]]
+text = "check one specific tool"
+see  = "hero_system_sal.install.install_status"
+
+[[method]]
+name    = "install_status"
+summary = "Status of one tool"
+purposes = [
+  "Show the path of the installed rust toolchain",
+  "What is the installed version of sccache?",
+]
+[[method.not_for]]
+text = "list all build tools"
+see  = "hero_system_sal.install.install_list"
+
+[[method]]
+name    = "install_run"
+summary = "ASYNC→install_run_result"
+purposes = [
+  "Begin the rust toolchain installation",
+  "Launch the dioxus installation",
+]
+[[method.not_for]]
+text = "install an operating system package"
+see  = "hero_system_sal.package.package_install"
+
+[[method]]
+name    = "install_run_result"
+summary = "Status after a finished install_run"
+purposes = [
+  "retrieve the install operation result",
+  "get the result of the rust installation",
+  "the install operation returned an error",
+  "Check the outcome of the dioxus install operation",
+  "fetch the result of install op xyz",
+]
+[[method.not_for]]
+text = "start installing a build tool"
+see  = "hero_system_sal.install.install_run"
+
+[[method]]
+name    = "release_latest"
+summary = "Farm builds holding latest-<channel>, best host platform first"
+purposes = [
+  "list the latest builds for hero_lab on the development channel",
+  "display the farm builds for hero_db on the development channel",
+  "Show me the latest builds for hero_indexer on the stable channel",
+  "Fetch the farm builds for hero_lab on the testing channel",
+  "Display the development channel builds for hero_indexer",
+]
+[[method.not_for]]
+text = "build a repo on this machine"
+see  = "hero_system_sal.build.build_run"
+
+[[method]]
+name    = "release_check"
+summary = "SLOW: asks the farm"
+purposes = [
+  "check if there is a newer build for hero_lab",
+  "see if there is a newer farm build for hero_db",
+  "hero_lab is not up to date with the farm",
+  "find out if hero_db is outdated",
+  "run an update check for hero_lab",
+]
+[[method.not_for]]
+text = "install the update"
+see  = "hero_system_sal.install.release_update"
+
+[[method]]
+name    = "release_install"
+summary = "ASYNC→release_install_result"
+purposes = [
+  "deploy the latest hero_lab build from the farm",
+  "roll out the newest hero_db build from the farm",
+  "Install the latest hero_indexer build from the farm with rollback",
+  "start the installation of the latest farm build for hero_db",
+  "install hero_lab from the farm with rollback enabled",
+]
+[[method.not_for]]
+text = "install a build tool such as rust or dioxus"
+see  = "hero_system_sal.install.install_run"
+[[method.not_for]]
+text = "compile a repo from its checkout"
+see  = "hero_system_sal.build.build_run"
+
+[[method]]
+name    = "release_install_result"
+summary = "Outcome of a finished release_install"
+purposes = [
+  "show me the outcome of the hero_lab install",
+  "check if the hero_db install completed successfully",
+  "the hero_lab install result indicates an error",
+  "verify that the farm build was installed for hero_db",
+  "get the install result for the hero_lab operation",
+]
+[[method.not_for]]
+text = "start an install"
+see  = "hero_system_sal.install.release_install"
+
+[[method]]
+name    = "release_update"
+summary = "ASYNC→release_update_result"
+purposes = [
+  "refresh hero_lab with the latest farm build",
+  "apply the latest hero_db build from the farm",
+  "Bring hero_indexer to the latest farm build",
+  "Synchronize hero_db with the latest farm build",
+  "perform the update for hero_lab on the development channel",
+]
+[[method.not_for]]
+text = "update every repo on the box"
+see  = "hero_system_sal.install.release_update_all"
+
+[[method]]
+name    = "release_update_result"
+summary = "Outcome of a finished release_update"
+purposes = [
+  "show the update result for hero_lab",
+  "check if the hero_db update was successful",
+  "the hero_lab update result shows no changes",
+  "List the modifications from the hero_db refresh",
+  "Retrieve the outcome of the hero_lab refresh",
+]
+[[method.not_for]]
+text = "start an update"
+see  = "hero_system_sal.install.release_update"
+
+[[method]]
+name    = "release_remove"
+summary = "SLOW: stop+deregister its services, delete its files and record"
+purposes = [
+  "remove hero_lab from this system",
+  "can you delete the hero_db service and files?",
+  "hero_lab is causing issues and needs to be removed",
+  "I need to uninstall the hero_lab service completely",
+  "erase the hero_lab deployment from this machine",
+]
+[[method.not_for]]
+text = "stop a service but keep it installed"
+see  = "hero_system_sal.process.process_kill"
+
+[[method]]
+name    = "release_policy_get"
+summary = "Refused for core repos"
+purposes = [
+  "show the update policy for hero_lab",
+  "What is the update policy for hero_indexer?",
+  "The update policy for hero_indexer is not reflecting my manual change",
+  "My aim is to check the policy setting for hero_lab",
+  "Retrieve the update policy for hero_proc",
+]
+[[method.not_for]]
+text = "change the policy"
+see  = "hero_system_sal.install.release_policy_set"
+
+[[method]]
+name    = "release_policy_set"
+summary = "Refused for core repos"
+purposes = [
+  "set hero_lab to auto-update",
+  "can you change the update policy for hero_db to manual?",
+  "Set hero_indexer to manual update mode",
+  "I want to switch hero_proc to manual mode",
+  "configure hero_db for automatic updates",
+]
+[[method.not_for]]
+text = "update the repo now"
+see  = "hero_system_sal.install.release_update"
+
+[[method]]
+name    = "release_update_all"
+summary = "ASYNC→release_update_all_result"
+purposes = [
+  "perform a full update of all repos",
+  "can you run a full update of all services?",
+  "I want to refresh all my repos from the farm",
+  "sync every repo with the latest builds",
+  "initiate the mass repo refresh",
+]
+[[method.not_for]]
+text = "update one repo"
+see  = "hero_system_sal.install.release_update"
+
+[[method]]
+name    = "release_update_all_result"
+summary = "Outcome of a finished release_update_all"
+purposes = [
+  "display the full update results",
+  "Give me the full update result",
+  "the update-all result shows some failures",
+  "retrieve the update-all operation result",
+]
+[[method.not_for]]
+text = "start the box update"
+see  = "hero_system_sal.install.release_update_all"
+
+[[method]]
+name    = "release_place"
+summary = "ASYNC→release_place_result"
+purposes = [
+  "place the lab binary into /usr/local/bin",
+  "the binary placement on the remote host failed",
+  "I need to deploy the lab binary to production",
+  "Put the lab binary into /usr/local/bin from the farm",
+]
+[[method.not_for]]
+text = "install a Hero repo and run its services"
+see  = "hero_system_sal.install.release_install"
+[[method.not_for]]
+text = "install OS packages on a host"
+see  = "hero_system_sal.package.package_install"
+
+[[method]]
+name    = "release_place_result"
+summary = "Outcome of a finished release_place"
+purposes = [
+  "display the binary placement result",
+  "did the lab binary get placed correctly?",
+  "I must confirm the binary was placed",
+  "show me what happened with the lab binary deploy",
+]
+[[method.not_for]]
+text = "start placing a binary"
+see  = "hero_system_sal.install.release_place"

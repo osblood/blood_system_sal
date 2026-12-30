@@ -1,0 +1,397 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "path"
+summary = "Filesystem operations: stat, list, read, write, copy, move, remove, find, grep, hash, watch."
+source_hash = "sha256:925e5a6fb9d0f70a32c863e88ffad866308a77533d4ebc13c0277125b48f0dd7"
+
+purposes = [
+  "can you check if the path /etc/nginx/nginx.conf exists",
+  "I need a directory listing of /var/log",
+  "read the first 200 bytes of the file /var/log/syslog",
+  "copy the directory /data/backup to /mnt/archive",
+  "what is the size of the file /var/log/dump.sql",
+  "show me the last modified time of the file /var/log/hero.log",
+  "find all .yaml files in the directory /etc/hero",
+  "does the path /etc/hero/hero.toml exist",
+  "tell me the permission bits of the directory /var/log",
+  "does the file /var/run/app.pid exist",
+  "move the folder /var/reports to /archive/reports",
+  "duplicate the directory /home/user/project to /backup/project",
+  "show the files inside the directory /mnt/data",
+  "save the string 'test' to the file /tmp/sample.txt",
+  "get the metadata of the file /var/log/app.log",
+  "check the disk space used by the directory /home/project",
+  "how many bytes does the file /var/db/backup.sql have",
+  "find files in /var/hero/logs modified after 2025-04-01",
+  "make sure the directory /data/backup exists",
+  "confirm that the path /var/run/hero.pid exists",
+]
+
+[[method]]
+name    = "path_exists"
+summary = "── inspect ── true if the path exists (links are not followed)"
+purposes = [
+  "confirm that the path /etc/hero/config.toml exists",
+  "the configuration file at /etc/hero/hero.toml is not present",
+  "does the lock file /var/run/hero.pid exist",
+  "locate the file /var/run/daemon.pid",
+  "verify that the config file /etc/app/config.yml is there",
+]
+[[method.not_for]]
+text = "read details such as size and owner of the path"
+see  = "hero_system_sal.path.path_stat"
+
+[[method]]
+name    = "path_stat"
+summary = "Size, kind, mode, owner and times of one path"
+purposes = [
+  "what is the byte size of the database dump file",
+  "when was the file /data/hero.sql last changed",
+  "how many bytes is the file hero_db_2025-04-01.sql",
+]
+[[method.not_for]]
+text = "list what is inside a directory"
+see  = "hero_system_sal.path.path_list"
+
+[[method]]
+name    = "path_list"
+summary = "Entries of one directory, sorted and paged"
+purposes = [
+  "show every entry in the /var/log directory",
+  "list all files in the current working directory",
+  "I want to see every item in the current directory",
+  "display the list of files and directories in /var/log",
+  "list the files in /var/log sorted by size",
+]
+[[method.not_for]]
+text = "search a tree recursively by name or size"
+see  = "hero_system_sal.path.path_find"
+
+[[method]]
+name    = "path_resolve"
+summary = "Expands ~/$PATH_* and symlinks"
+purposes = [
+  "find the actual filesystem path of the symlink /opt/current -> /opt/version-2.0",
+  "what is the real path of the symlink /usr/local/bin/hero?",
+  "the symlink /home/user/link points to a target that does not exist",
+  "resolve the path ~/hero/projects to its actual location",
+]
+[[method.not_for]]
+text = "check whether the path exists"
+see  = "hero_system_sal.path.path_exists"
+
+[[method]]
+name    = "path_read"
+summary = "── read / write ── read text or base64 bytes from a file"
+purposes = [
+  "read the first 100 lines from the error log file",
+  "when I read /tmp/result.txt it returns no content",
+  "output the first 50 lines from /var/log/error.log",
+  "display the full content of the file /etc/hero/hero.toml",
+  "fetch the content of /etc/hero/hero.toml appears binary",
+]
+[[method.not_for]]
+text = "search inside many files for text"
+see  = "hero_system_sal.path.path_grep"
+[[method.not_for]]
+text = "read a file inside a git revision"
+see  = "hero_system_sal.git.blob_get"
+
+[[method]]
+name    = "path_write"
+summary = "Write a file"
+purposes = [
+  "save the updated settings to the file /etc/hero/hero.toml",
+  "can I overwrite the existing file /etc/hero/hero.toml with new content",
+]
+[[method.not_for]]
+text = "create an empty file only"
+see  = "hero_system_sal.path.path_touch"
+
+[[method]]
+name    = "path_touch"
+summary = "Create an empty file or bump mtime"
+purposes = [
+  "touch the lockfile to update its timestamp",
+  "how do I create an empty marker file?",
+  "the modification timestamp of /var/log/app.log is outdated, update it",
+  "create an empty file named /tmp/build.flag to signal the build start",
+  "set the last modified time of /var/run/hero.pid to the current time",
+]
+[[method.not_for]]
+text = "write content into a file"
+see  = "hero_system_sal.path.path_write"
+
+[[method]]
+name    = "path_mkdir"
+summary = "Create a directory"
+purposes = [
+  "create a new directory at /opt/hero/data",
+  "the directory creation fails because it already exists",
+  "directory creation fails because it exists",
+  "ensure the data folder /home/hero/data exists",
+]
+[[method.not_for]]
+text = "create a btrfs subvolume"
+see  = "hero_system_sal.btrfs.btrfs_subvolume_create"
+
+[[method]]
+name    = "path_copy"
+summary = "── copy / move / remove ── copy a file or directory tree"
+purposes = [
+  "copy the backup folder to the archive directory",
+  "duplicate the project directory to /backup/project",
+  "duplicate the file /backup/db.dump to /archive/db.dump",
+  "I need to duplicate the entire configuration directory",
+  "make a copy of the settings file /etc/app/settings.cfg",
+]
+[[method.not_for]]
+text = "pack the folder into an archive"
+see  = "hero_system_sal.archive.archive_create"
+
+[[method]]
+name    = "path_copy_result"
+summary = "Totals of a finished path_copy"
+purposes = [
+  "how many files were skipped during the copy operation",
+  "how many files were copied in the last transfer?",
+  "the copy result shows zero files but I know it copied something",
+  "tell me the number of files and total bytes from the completed copy job",
+  "what were the totals from the last file copy job",
+]
+[[method.not_for]]
+text = "start copying"
+see  = "hero_system_sal.path.path_copy"
+
+[[method]]
+name    = "path_move"
+summary = "Move or rename a file or tree"
+purposes = [
+  "move the weekly log file to /archive/logs",
+  "rename the source folder to source backup",
+  "relocate the file /var/log/old.log to /archive/logs/old.log",
+  "move the backup file /download/backup.sql to /storage/backup.sql",
+]
+[[method.not_for]]
+text = "copy and keep the original"
+see  = "hero_system_sal.path.path_copy"
+
+[[method]]
+name    = "path_move_result"
+summary = "Totals of a finished path_move"
+purposes = [
+  "check the move operation results",
+  "was the file moved successfully?",
+  "the move result indicates a partial transfer",
+  "verify the file transfer completed without errors",
+  "check the move operation outcome by ID",
+]
+[[method.not_for]]
+text = "start moving"
+see  = "hero_system_sal.path.path_move"
+
+[[method]]
+name    = "path_remove"
+summary = "Delete a file or directory tree, irreversible"
+purposes = [
+  "delete the temporary build directory",
+  "remove the cache files from /build/cache",
+  "purge the temporary installation files from the workspace",
+  "remove the build folder and everything inside it",
+]
+[[method.not_for]]
+text = "remove a container or image"
+see  = "hero_system_sal.container.container_remove"
+
+[[method]]
+name    = "path_remove_result"
+summary = "Totals of a finished path_remove"
+purposes = [
+  "retrieve the stats from the file wipe operation",
+  "how many items were deleted?",
+  "retrieve the errors from the deletion operation",
+  "how many files were skipped during the deletion",
+  "retrieve the results of the file removal operation",
+]
+[[method.not_for]]
+text = "start deleting"
+see  = "hero_system_sal.path.path_remove"
+[[method.not_for]]
+text = "free regenerable build caches safely"
+see  = "hero_system_sal.system.system_free"
+
+[[method]]
+name    = "path_symlink"
+summary = "── links / permissions ── create a symlink at link pointing to target"
+purposes = [
+  "create a symbolic link from /usr/local/bin/hero to /opt/hero/bin/hero",
+  "point the current release link to the new version folder",
+  "the symlink is broken because the target was deleted",
+  "make a symbolic link named latest pointing to /build/version-2.0",
+  "link /opt/hero/current to /opt/hero/v2.1.0",
+]
+[[method.not_for]]
+text = "copy the file"
+see  = "hero_system_sal.path.path_copy"
+
+[[method]]
+name    = "path_chmod"
+summary = "Changed count (max 100k)"
+purposes = [
+  "set the permissions of the script to 755",
+  "set the execute permission on the file /usr/local/bin/app for all users",
+  "the script permissions are wrong, need to add group read access",
+  "add write permission for the group to /data/shared.dat",
+  "change the mode of /tmp/script.sh to 755",
+]
+[[method.not_for]]
+text = "change the owner of a file"
+see  = "hero_system_sal.path.path_chown"
+
+[[method]]
+name    = "path_chown"
+summary = "Changed count (max 100k)"
+purposes = [
+  "change the owner of the log file to hero",
+  "set the owner of /etc/hero/config.toml to admin",
+  "the files are owned by root but should be hero",
+  "I need to set the correct owner for the data directory",
+  "assign the data folder to user hero",
+]
+[[method.not_for]]
+text = "change read write execute bits"
+see  = "hero_system_sal.path.path_chmod"
+
+[[method]]
+name    = "path_find"
+summary = "── search / measure ── ASYNC→path_find_result"
+purposes = [
+  "find all .log files under /var/hero",
+  "find .py files under /home/user/project at depth 2",
+  "look for files matching 'config.*' under /home",
+  "list every .yaml file located in /etc/hero",
+]
+[[method.not_for]]
+text = "search inside file contents"
+see  = "hero_system_sal.path.path_grep"
+[[method.not_for]]
+text = "list one directory only"
+see  = "hero_system_sal.path.path_list"
+
+[[method]]
+name    = "path_find_result"
+summary = "Matches of a finished path_find"
+purposes = [
+  "display the size of each matched file",
+  "how many files matched the search criteria?",
+  "the search returned only one hundred results, need more",
+  "export the list of matched files from the search operation",
+  "output the matched file list from the search operation",
+]
+[[method.not_for]]
+text = "start the file search"
+see  = "hero_system_sal.path.path_find"
+
+[[method]]
+name    = "path_grep"
+summary = "ASYNC→path_grep_result"
+purposes = [
+  "grep for 'error' in all log files under /var/hero",
+  "grep for 'ERROR' in /var/log/app.log and stop after 10 matches",
+  "I need to find lines containing 'FATAL' in the logs",
+  "include binary files when searching for 'timeout' in /etc",
+]
+[[method.not_for]]
+text = "search tracked files of a git repo at a revision"
+see  = "hero_system_sal.git.grep"
+[[method.not_for]]
+text = "find files by name"
+see  = "hero_system_sal.path.path_find"
+
+[[method]]
+name    = "path_grep_result"
+summary = "Matches of a finished path_grep"
+purposes = [
+  "show the grep matches",
+  "how many lines matched the pattern?",
+  "the grep result shows no matches but the pattern is correct",
+  "I need the matched lines with context",
+  "retrieve the matching lines with line numbers from the last file search",
+]
+[[method.not_for]]
+text = "start the content search"
+see  = "hero_system_sal.path.path_grep"
+
+[[method]]
+name    = "path_hash"
+summary = "Blake3, sha256, sha512 or md5 digest of a file"
+purposes = [
+  "generate a sha256 digest of the backup archive to verify its integrity",
+  "verify the integrity of the database dump by computing its sha512 checksum",
+  "the sha512 hash I computed for the installer doesn't match the published one",
+  "produce the blake3 checksum of the system update file",
+  "get the sha512 checksum of the installer file",
+]
+[[method.not_for]]
+text = "check a downloaded file against a checksum while downloading"
+see  = "hero_system_sal.net.net_download"
+
+[[method]]
+name    = "path_hash_result"
+summary = "Digest of a finished path_hash"
+purposes = [
+  "show the hash result",
+  "retrieve the digest from the checksum operation I triggered",
+  "the hash result is missing, the operation may have failed",
+  "get the hex digest from the hash job I started on the database dump",
+  "fetch the output of the file digest calculation job",
+]
+[[method.not_for]]
+text = "start hashing a file"
+see  = "hero_system_sal.path.path_hash"
+
+[[method]]
+name    = "path_du"
+summary = "ASYNC→path_du_result"
+purposes = [
+  "check disk usage of the /home directory",
+  "tell me how much space the build directory uses including subfolders",
+  "show the disk usage for each folder under the opt directory",
+  "measure disk usage of /var/hero/logs",
+]
+[[method.not_for]]
+text = "free disk space of a mounted disk"
+see  = "hero_system_sal.system.system_disks"
+[[method.not_for]]
+text = "find what is taking up space on the whole machine"
+see  = "hero_system_sal.system.system_space"
+
+[[method]]
+name    = "path_du_result"
+summary = "Usage of a finished path_du"
+purposes = [
+  "retrieve the disk usage totals from the scan I ran",
+  "get the results of the storage analysis I started on the var folder",
+  "the du scan finished but I still need the numbers",
+  "I need the final disk usage report from that directory scan",
+  "pull the numbers from the disk usage job I triggered",
+]
+[[method.not_for]]
+text = "start measuring the folder"
+see  = "hero_system_sal.path.path_du"
+
+[[method]]
+name    = "path_watch"
+summary = "── watch ── SSE stream of create/modify/remove events under a path"
+purposes = [
+  "watch the /data/logs directory for any new files or changes",
+  "monitor the etc hero directory for configuration changes",
+  "the event stream for /data/logs stopped reporting new modifications",
+  "track every file create and delete under /var/hero/data",
+  "keep an eye on /etc/hero for any config file changes",
+]
+[[method.not_for]]
+text = "list the files once"
+see  = "hero_system_sal.path.path_list"

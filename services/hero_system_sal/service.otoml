@@ -1,0 +1,23 @@
+O:
+format      = "hero.service/1"
+name        = "hero_system_sal"
+title       = "Hero System SAL"
+line        = "The machine below a Hero: files, processes, commands, packages and containers"
+description = "Typed, asynchronous system abstraction layer: filesystem, processes, commands, operations with logs."
+status      = "ok"
+tags        = ["core"]
+
+[[programs]]
+name = "hero_system_sal"
+kind = "daemon"
+dir  = "crates/hero_system_sal_server"
+line = "SAL JSON-RPC daemon (--server) and CLI."
+
+[[uis]]
+name  = "ui"
+kind  = "dioxus"
+dir   = "crates/hero_system_sal_ui"
+title = "Hero System SAL Admin"
+
+[run]
+args = ["--server"]

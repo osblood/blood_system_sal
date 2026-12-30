@@ -1,0 +1,124 @@
+# hero_system_sal.git — shared types & service header (in-process libgit2; no git/ssh spawned)
+
+service GitService {
+  version:     "0.2.0"
+  description: "In-process git (libgit2): repo, status, index, checkout, commit, log, diff, refs, merge, stash, worktree, remote, transport, object, snapshot, config, LFS, lock, submodule, notes, verify, gc, grep."
+}
+
+# Which repository: a path inside its work tree, or a bare repo; the base of every git request
+GitAt = {
+  path:     str  # abs path inside work tree, or bare repo
+  git_dir?: str  # abs git dir when path=work tree; ?=""=discover upward
+}
+
+# Repository plus an optional write lease, for writes with no other args
+GitWriteAt = {
+  at:     GitAt  # repository
+  lease?: str    # from lock_acquire; ?=wait <=30s
+}
+
+# Limits a request to part of the repo: subdirectory and exclude globs
+GitScope = {
+  below?:   str    # dir rel to repo root; ?=""=whole repo
+  exclude?: [str]  # globs rel to repo root (*, ?, **)
+}
+
+# Author or committer identity of a commit
+GitPerson = {
+  name:    str    # display name
+  email:   str    # address
+  time?:   otime  # ?=now
+  offset?: i32    # UTC minutes; ?=0 (ignored if time=None)
+}
+
+# A resolved commit id
+GitRev = {
+  sha?:   str  # ?=unresolved
+  short?: str  # abbreviated id
+}
+
+# An optional string result; value absent means not found / not set
+GitMaybe = {
+  value?: str  # ?=absent
+}
+
+# Repo and a revision (branch, tag, sha or revspec)
+GitRevReq = {
+  at:  GitAt  # repository
+  rev: str
+}
+
+# Repo and paths, for index and submodule operations
+GitPathsReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  paths?: [str]  # rel to at.path; ?=[]=all
+}
+
+# Repo and a name (remote, tag, ...)
+GitNameReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  name:   str
+}
+
+# One file changed in a commit or diff
+GitFileChange = {
+  path:       str   # rel to root (new path on rename)
+  old_path?:  str   # rename/copy source
+  status:     str   # A | M | D | R | C | T
+  insertions: u64   # added lines
+  deletions:  u64   # removed lines
+  binary:     bool  # true=binary, line counts are 0
+}
+
+# A "Key: value" trailer line of a commit message
+GitTrailer = {
+  key:   str
+  value: str
+}
+
+# A commit with parents, identities and message
+GitCommit = {
+  id:        str              # full sha
+  short_id:  str              # abbreviated sha
+  tree:      str              # tree sha
+  parents:   [str]            # parent shas; []=root commit
+  author:    GitPerson
+  committer: GitPerson
+  subject:   str              # first message line
+  body?:     str              # ?=no body
+  message:   str              # full message
+  trailers:  [GitTrailer]     # parsed trailers
+  signed:    bool             # true=has a signature (not verified)
+  files:     [GitFileChange]  # populated when log with_files=true (empty for merges)
+  graph:     [str]            # populated when log graph=true
+  refs:      [str]            # populated when log graph=true
+}
+
+# Unsigned commit built in memory; pass to commit_write. CAS on HEAD.
+GitCommitDraft = {
+  parent?:  str    # HEAD CAS; ?=unborn
+  payload:  str    # raw commit bytes to sign
+  paths:    [str]  # index paths to update
+  checkout: bool   # also checkout tree (merge/pick)
+  merged:   bool   # clears MERGE_HEAD etc.
+}
+
+# One conflicted file with the text of each side
+GitConflict = {
+  path:    str  # rel to root
+  ours?:   str  # ?=deleted/binary
+  theirs?: str  # ?=deleted/binary
+  base?:   str  # ?=deleted/binary
+  merged?: str  # with conflict markers; ?=deleted/binary
+}
+
+# Chosen final content of a conflicted file
+GitResolution = {
+  path:     str  # rel to root
+  content?: str  # ?=delete file
+}
+
+# which side wins a conflict: ours=current branch, theirs=incoming
+GitSide = "ours" | "theirs"

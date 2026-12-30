@@ -1,0 +1,38 @@
+# Shared navigation shell for the Hero System (hero_system_sal) app.
+use hero_system_sal.system
+use hero_system_sal.op
+
+component SystemShell(page: string = "main")
+    query nav_info = hero_system_sal.system.system_info()
+    query nav_ops = hero_system_sal.op.op_stats()
+        refresh every 10s
+
+    let host = nav_info.?value.?hostname.orValue("")
+    let platform = nav_info.?value.?platform.orValue("")
+    let sal_ok = nav_info.?value.hasValue()
+    let ops_running = nav_ops.?value.?running.orValue(0)
+
+    AppShell clock=ui.today app="apps/system_sal/views/main"
+        AppWindow "System"
+            Side title="System"
+                Section "Host"
+                NavItem "Overview" on=(page == "main")
+                    on click: go main
+                NavItem "Files" on=(page == "files")
+                    on click: go files
+                NavItem "Operations" count=ops_running hide_zero=true on=(page == "ops")
+                    on click: go ops
+                NavItem "Config" on=(page == "config")
+                    on click: go config
+
+                slot bottom
+                    Column gap=1.5 padding=2
+                        Row gap=1.5 align=center
+                            StatusDot on=sal_ok
+                            Text (sal_ok ? (host != "" ? host : "SAL Online") : "SAL Offline") size=14 weight="medium"
+                        if platform != ""
+                            Text platform size=14 tone=mut
+
+            Pane padding=3
+                Column gap=2.5
+                    slot

@@ -1,0 +1,52 @@
+# hero_system_sal.container — volume & network types
+
+# A named volume
+VolumeInfo = {
+  name:       str
+  driver:     str
+  mountpoint: str
+  labels:     {str: str}
+  created?:   otime
+}
+
+# Name, driver and labels of a volume to create
+VolumeCreateReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  name:    str
+  driver?: str              # ?="local"
+  labels?: {str: str}
+}
+
+# Volume name to delete; force removes it even if a container uses it
+VolumeRemoveReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  name:    str
+  force:   bool             # remove even if in use
+}
+
+# A container network
+NetworkInfo = {
+  id:       str
+  name:     str
+  driver:   str
+  scope:    str    # "local" | "swarm"
+  internal: bool
+  subnets:  [str]  # CIDR
+  labels:   {str: str}
+}
+
+# Name, driver, subnet and labels of a network to create
+NetworkCreateReq = {
+  target?:  ContainerTarget  # engine; ?=auto-discovered local engine
+  name:     str
+  driver?:  str              # ?="bridge"
+  internal: bool
+  subnet?:  str              # CIDR
+  labels?:  {str: str}
+}
+
+# Names one network
+NetworkRef = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  name:    str
+}

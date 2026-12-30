@@ -1,0 +1,143 @@
+# hero_system_sal.git — branches, checkout, refs, symbolic refs & tags
+
+service GitServiceRefs {
+  description: "Branches, checkout, refs, symbolic refs and tags."
+
+  branch_list(input: GitBranchListReq)             -> [GitBranch]    # local, remote or all branches with upstream and current flag
+  branch_create(input: GitBranchCreateReq)         -> bool           # create a branch at a start point
+  branch_delete(input: GitBranchDeleteReq)         -> bool           # delete a branch; refuses unmerged unless forced
+  branch_rename(input: GitBranchRenameReq)         -> bool           # change a local branch's name; its upstream setting moves with it
+  branch_set_upstream(input: GitBranchUpstreamReq) -> bool           # ?=unset upstream
+  checkout(input: GitCheckoutReq)                  -> GitHead        # switch branch or detach at a revision; returns new HEAD; use checkout_paths to restore files
+  ref_list(input: GitRefListReq)                   -> [GitRefEntry]  # refs matching a prefix with targets
+  ref_set(input: GitRefSetReq)                     -> bool           # create or force-move a ref to a target
+  ref_delete(input: GitRefDeleteReq)               -> bool           # remove a ref such as a tag or custom ref; no objects are deleted
+  symbolic_ref(input: GitSymbolicRefReq)           -> GitMaybe       # read or set
+  tag_list(input: GitAt)                           -> [GitTag]       # sorted -version:refname
+  tag_create(input: GitTagCreateReq)               -> bool           # lightweight or annotated tag
+  tag_delete(input: GitNameReq)                    -> bool           # delete a local tag
+}
+
+# local, remote or all branches
+GitBranchKind = "local" | "remote" | "all"
+
+# Branch listing filters
+GitBranchListReq = {
+  at:        GitAt          # repository
+  kind?:     GitBranchKind  # ?="local"
+  contains?: str            # only branches containing this revision
+  exclude?:  [str]          # trailing "*" = prefix
+}
+
+# A local or remote-tracking branch with its tip commit, upstream and current-branch flag
+GitBranch = {
+  name:      str   # short name
+  current:   bool  # true=checked out
+  remote:    bool  # true=remote-tracking
+  head:      str   # commit id
+  upstream?: str   # tracked upstream
+}
+
+# Name and start point of a new branch, with an optional upstream to track
+GitBranchCreateReq = {
+  at:        GitAt  # repository
+  lease?:    str    # ?=wait <=30s
+  name:      str
+  start?:    str    # ?="HEAD"
+  force?:    bool   # ?=false
+  upstream?: str    # upstream to track
+}
+
+# Local branch name to delete; refused for an unmerged branch unless forced
+GitBranchDeleteReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  name:   str
+  force?: bool   # delete unmerged; ?=false
+}
+
+# Current and new branch name
+GitBranchRenameReq = {
+  at:       GitAt  # repository
+  lease?:   str    # ?=wait <=30s
+  name:     str
+  new_name: str    # target name
+}
+
+# Set or unset a branch's upstream
+GitBranchUpstreamReq = {
+  at:        GitAt  # repository
+  lease?:    str    # ?=wait <=30s
+  name:      str
+  upstream?: str    # ?=unset
+}
+
+# Switch branch or detach at a revision
+GitCheckoutReq = {
+  at:      GitAt  # repository
+  lease?:  str    # ?=wait <=30s
+  target:  str    # branch, remote branch, tag or rev
+  create?: bool   # -b; ?=false
+  start?:  str    # ?="HEAD"
+  detach?: bool   # ?=false
+  force?:  bool   # discard local changes; ?=false
+}
+
+# Ref listing filter
+GitRefListReq = {
+  at:      GitAt  # repository
+  prefix?: str    # ?=all
+}
+
+# A ref name with the commit it points to, or the ref it aliases for symbolic refs
+GitRefEntry = {
+  name:      str  # full ref e.g. "refs/heads/main"
+  target:    str  # commit id; ?=symbolic ref
+  symbolic?: str  # ref it points to
+}
+
+# Create or move a ref
+GitRefSetReq = {
+  at:       GitAt  # repository
+  lease?:   str    # ?=wait <=30s
+  name:     str    # full ref
+  target:   str    # commit id or revision
+  old?:     str    # CAS expected oid (exclusive w/ absent)
+  absent?:  bool   # CAS must not exist; ?=false
+  message?: str    # reflog message
+}
+
+# Full ref name to delete, with the write lease
+GitRefDeleteReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  name:   str    # full ref
+  old?:   str    # CAS expected oid
+}
+
+# Read or set a symbolic ref such as HEAD
+GitSymbolicRefReq = {
+  at:      GitAt  # repository
+  lease?:  str    # ?=wait <=30s (writes only)
+  name:    str    # e.g. "HEAD"
+  target?: str    # set if given; ?=read
+}
+
+# A tag name with its target commit, whether it is annotated and its time
+GitTag = {
+  name:      str
+  target:    str    # tagged commit id
+  annotated: bool   # true=annotated tag object
+  message?:  str    # ?=lightweight
+  created:   otime  # tag time; annotated only
+}
+
+# Name, target and optional message of a new tag; a message makes it annotated
+GitTagCreateReq = {
+  at:       GitAt  # repository
+  lease?:   str    # ?=wait <=30s
+  name:     str
+  target?:  str    # ?="HEAD"
+  message?: str    # annotated if given; ?=lightweight
+  force?:   bool   # ?=false
+}

@@ -1,0 +1,79 @@
+# Ensure a Docker-API container engine (Docker, OrbStack or Podman) is
+# reachable locally or over an SSH tunnel, installing and forwarding it when
+# missing.
+#
+# Probes `engine_info` first so an already-working engine is left untouched
+# unless `force_deploy` is set. When `engine_deploy` runs, the flow waits for
+# the SAL operation to finish, reads its structured result, and verifies both
+# `engine_info` and active SSH forwards.
+flow container_engine_setup "Verify or deploy a container engine"
+folder hero_system_sal
+on_failure fail_fast
+
+# Remote SSH target (`[user@]host[:port]`); empty = local machine.
+input ssh: string = ''
+# Engine to install when none is found: auto, docker, or podman.
+input engine: hero_system_sal/container/EngineChoice = 'auto'
+# Allow installing an engine if none is present on the target host.
+input install: bool = true
+# Run engine_deploy even if engine_info already succeeds.
+input force_deploy: bool = false
+# Friendly name for a forwarded remote engine; empty = host name.
+input name: string = ''
+# Add the SSH user to the docker group when installing on Linux.
+input user_group: bool = true
+
+# Probe the target engine first; a missing engine is expected here.
+probe = hero_system_sal.container.engine_info(target={ssh=ssh})
+    no retry
+
+# Check whether we need to deploy (either the probe failed or force_deploy is set).
+probe_ok = join probe
+    ok: true
+    failed: false
+
+need_deploy = branch
+    deploy: !probe_ok || force_deploy
+    keep: else
+
+# Deploy or forward the engine when missing or requested.
+deploy_op = hero_system_sal.container.engine_deploy(req={engine=engine, install=install, name=name, ssh=ssh, user_group=user_group})
+    when need_deploy.deploy
+
+deploy_wait = hero_system_sal.op.op_wait(req={op_id=deploy_op.op_id, timeout_ms=60000})
+    when need_deploy.deploy
+    timeout 75s
+    no retry
+    expect deploy_wait.state != 'queued' && deploy_wait.state != 'running' && deploy_wait.state != 'cancelling'
+
+deploy_late = hero_system_sal.op.op_get(op_id=deploy_op.op_id)
+    when need_deploy.deploy, deploy_wait.failed
+    retry 20 backoff 3s max 30s
+    expect deploy_late.state != 'queued' && deploy_late.state != 'running' && deploy_late.state != 'cancelling'
+
+deploy_settled = join deploy_wait
+    when need_deploy.deploy
+    ok: deploy_wait
+    failed: deploy_late
+
+deploy_res = hero_system_sal.container.engine_deploy_result(op_id=deploy_op.op_id)
+    when need_deploy.deploy
+    after deploy_settled
+
+ready = join need_deploy
+    deploy: has(deploy_res.installed) ? deploy_res.installed : false
+    keep: false
+
+# Verify the engine is now reachable and list active SSH forwards.
+verified = hero_system_sal.container.engine_info(target={ssh=ssh})
+    after ready
+    retry 5 backoff 1s max 5s
+
+forwards = hero_system_sal.container.engine_forward_list()
+    after verified
+
+output engine_kind = verified.kind
+output engine_version = verified.version
+output socket = verified.socket
+output containers = verified.containers
+output forwards = forwards

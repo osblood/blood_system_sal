@@ -1,0 +1,40 @@
+# hero_system_sal.guest — guest Hero types
+#
+# A guest Hero is a visitor's temporary Hero, run as a container on this box's
+# engine for another router (an org Hero that has no engine of its own). The
+# caller names the guest and gives its token and settings; the SAL builds the
+# whole container spec itself, so nothing else from the caller reaches the
+# engine. Every guest is labelled hero.guest=1 and hero.guest.owner=<the
+# calling router's key>, and only that router sees or touches it.
+
+# A guest Hero to make. Every field is checked; the rest of the spec is fixed.
+GuestCreateReq = {
+  name:         str   # (hero_)?p_ or w_ then 6 to 16 lowercase hex, e.g. "hero_w_1a2b3c4d"
+  image:        str   # "hero_os_minimal:<tag>": a local image, never pulled
+  hostname:     str   # ""=engine default; else lowercase letters, digits and '-', 1 to 63
+  token:        str   # letters, digits, '_' and '-', 8 to 128: HERO_LABEL deployer:<token> and the deployer token label
+  bus_peer:     str   # ""=none; else "tcp://<host>:<port>" (HERO_BUS_PEERS)
+  autoupdate:   bool  # HERO_AUTOUPDATE on or off
+  memory_bytes: u64   # 0=512 MiB; at most 1 GiB
+  cpus:         u32   # 0=1; at most 2
+}
+
+# Names one guest of the caller
+GuestRef = {
+  name: str  # the guest's container name
+}
+
+# Remove a guest of the caller
+GuestRemoveReq = {
+  name:   str   # the guest's container name
+  volume: bool  # also remove its data volume "<name>_hero"
+}
+
+# What the caller may know of one of its guests
+GuestInfo = {
+  name:      str   # as asked
+  exists:    bool  # false=absent, or not a guest of the caller
+  state:     str   # engine state, e.g. "running"; ""=exists false
+  running:   bool  # true=state is running
+  ready_key: str   # 64-hex key of the last "hero: ready <key>" (or "hero: router key <key>") log line; ""=none yet
+}

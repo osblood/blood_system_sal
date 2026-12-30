@@ -1,0 +1,49 @@
+# hero_system_sal.git — commit notes
+
+service GitServiceNotes {
+  description: "Read, set, list and remove git notes on commits."
+
+  note_get(input: GitNoteReq)          -> GitMaybe   # note on a commit; ?=none
+  note_set(input: GitNoteSetReq)       -> str        # returns note blob oid
+  note_list(input: GitNoteListReq)     -> [GitNote]  # sorted by commit
+  note_remove(input: GitNoteRemoveReq) -> bool       # delete the note attached to a commit in a notes ref
+}
+
+# Note lookup
+GitNoteReq = {
+  at:         GitAt  # repository
+  rev:        str
+  notes_ref?: str    # "refs/notes/x" | "notes/x" | "x"; ?=core.notesRef or refs/notes/commits
+}
+
+# Write a note
+GitNoteSetReq = {
+  at:         GitAt      # repository
+  lease?:     str        # ?=wait <=30s
+  rev:        str
+  text:       str
+  notes_ref?: str        # ?=core.notesRef or refs/notes/commits
+  force?:     bool       # overwrite existing; ?=false
+  author?:    GitPerson  # ?=config identity
+}
+
+# Notes ref to list
+GitNoteListReq = {
+  at:         GitAt  # repository
+  notes_ref?: str    # ?=core.notesRef or refs/notes/commits
+}
+
+# The note text attached to one commit, with its blob id
+GitNote = {
+  commit:  str
+  note_id: str  # blob oid
+  text:    str
+}
+
+# Commit whose note to delete, and which notes ref
+GitNoteRemoveReq = {
+  at:         GitAt  # repository
+  lease?:     str    # ?=wait <=30s
+  rev:        str
+  notes_ref?: str    # ?=core.notesRef or refs/notes/commits
+}

@@ -1,0 +1,18 @@
+/// What the domain `net` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.net
+
+pub layer NetApi.Live: NetApi {
+    fn net_interfaces() -> std.Vec<NetInterface> fails { rpcbin.Fault } { rpcbin.not_made("net_interfaces")? }
+    fn net_routes() -> std.Vec<NetRoute> fails { rpcbin.Fault } { rpcbin.not_made("net_routes")? }
+    fn net_listeners() -> std.Vec<sal.process.SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("net_listeners")? }
+    fn net_port_free(port: u32) -> bool fails { rpcbin.Fault } { rpcbin.not_made("net_port_free")? }
+    fn net_resolve(name: str) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("net_resolve")? }
+    fn net_tcp_check(req: TcpCheckInput) -> TcpCheck fails { rpcbin.Fault } { rpcbin.not_made("net_tcp_check")? }
+    fn net_http_check(req: HttpCheckInput) -> HttpCheck fails { rpcbin.Fault } { rpcbin.not_made("net_http_check")? }
+    fn net_http_wait(req: HttpWaitInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("net_http_wait")? }
+    fn net_http_wait_result(op_id: str) -> HttpCheck fails { rpcbin.Fault } { rpcbin.not_made("net_http_wait_result")? }
+    fn net_download(req: DownloadInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("net_download")? }
+    fn net_download_result(op_id: str) -> DownloadResult fails { rpcbin.Fault } { rpcbin.not_made("net_download_result")? }
+    fn net_mycelium_status() -> MyceliumStatus fails { rpcbin.Fault } { rpcbin.not_made("net_mycelium_status")? }
+    fn net_mycelium_peers() -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("net_mycelium_peers")? }
+}

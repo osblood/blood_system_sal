@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "container_engine_setup"
+title  = "Verify or deploy a container engine"
+line   = "Ensure a Docker-API container engine (Docker, OrbStack or Podman) is reachable locally or over an SSH tunnel, installing and forwarding it when missing"

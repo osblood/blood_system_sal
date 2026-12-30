@@ -1,0 +1,53 @@
+/// Every setting, in the order in which they are shown. The names, limits and texts are those of hero_system_sal.
+namespace sal.config
+
+pub struct Key { pub key: str, pub kind: ConfigType, pub first: str, pub min: Option<u64>, pub max: Option<u64>, pub live: bool, pub about: str }
+
+priv fn num(key: str, kind: ConfigType, first: u64, min: u64, max: u64, live: bool, about: str) -> Key { Key { key: key.clone(), kind, first: "$first", min: .Some(min), max: .Some(max), live, about: about.clone() } }
+priv fn text(key: str, kind: ConfigType, first: str, about: str) -> Key { Key { key: key.clone(), kind, first: first.clone(), min: .None, max: .None, live: true, about: about.clone() } }
+
+pub const KEYS: Vec<Key> = [
+    num("op.retention_s", .DurationS, 300, 10, 86400, true, "In-memory lifetime of an operation after a graceful finish"),
+    num("op.error_retention_s", .DurationS, 3600, 60, 604800, true, "In-memory lifetime after an error (the op is also archived to OSIS)"),
+    num("op.retention_max_s", .DurationS, 86400, 60, 604800, true, "Upper bound for OpOptions.retention_s"),
+    num("op.max_finished", .U32, 1000, 50, 100000, true, "Max finished ops in memory; successful ones are evicted first"),
+    num("op.archive_max_age_d", .U32, 0, 0, 3650, true, "Days an OSIS archive of a failed or kept op is kept; 0 = until deleted"),
+    num("op.archive_chunk_lines", .U32, 1000, 100, 10000, true, "Log lines per OpLogChunk"),
+    num("op.archive_retry_s", .DurationS, 30, 5, 3600, true, "Retry interval for archives pending while hero_db is down"),
+    num("op.spool_flush_ms", .DurationMs, 1000, 100, 60000, true, "How often running ops flush log lines to the crash spool"),
+    num("op.log_max_lines", .U32, 20000, 1000, 1000000, true, "Ring size per op (new ops)"),
+    num("op.log_max_bytes", .Bytes, 8388608, 1048576, 268435456, true, "Bytes per op buffer (new ops)"),
+    num("op.log_total_bytes", .Bytes, 268435456, 16777216, 8589934592, true, "All op buffers together"),
+    num("op.log_pinned_lines", .U32, 200, 0, 5000, true, "Head lines of an op that are never evicted (new ops)"),
+    num("runtime.blocking_threads", .U32, 64, 8, 1024, false, "Size of the blocking pool for synchronous library calls"),
+    num("exec.kill_grace_ms", .DurationMs, 5000, 0, 60000, true, "SIGTERM -> SIGKILL delay on cancel or timeout"),
+    num("op.abandon_ms", .DurationMs, 60000, 1000, 3600000, true, "After a cancel or timeout and its wind-down, how long an op waits for work that ignores the cancel before it ends anyway and gives its concurrency slot back (its locks stay held until the work returns)"),
+    num("container.op_timeout_ms", .DurationMs, 7200000, 60000, 604800000, true, "Deadline of a container op whose request has no timeout_ms (create, run, pull, push, build, export, import, clone, ...)"),
+    num("cmd.default_timeout_ms", .DurationMs, 600000, 1000, 86400000, true, "cmd_exec timeout when the caller sets none"),
+    num("cmd.max_timeout_ms", .DurationMs, 86400000, 60000, 604800000, true, "Upper bound for cmd_exec.timeout_ms"),
+    num("cmd.max_output_bytes", .Bytes, 4194304, 65536, 268435456, true, "Default captured output per stream for cmd_exec"),
+    num("concurrency.install", .U32, 1, 1, 256, true, "Ops of domain `install` running at the same time; the rest wait queued"),
+    num("concurrency.package", .U32, 1, 1, 256, true, "Ops of domain `package` running at the same time; the rest wait queued"),
+    num("concurrency.user", .U32, 1, 1, 256, true, "Ops of domain `user` running at the same time; the rest wait queued"),
+    num("concurrency.archive", .U32, 4, 1, 256, true, "Ops of domain `archive` running at the same time; the rest wait queued"),
+    num("concurrency.container", .U32, 4, 1, 256, true, "Ops of domain `container` running at the same time; the rest wait queued"),
+    num("concurrency.path", .U32, 8, 1, 256, true, "Ops of domain `path` running at the same time; the rest wait queued"),
+    num("concurrency.cmd", .U32, 16, 1, 256, true, "Ops of domain `cmd` running at the same time; the rest wait queued"),
+    num("concurrency.op", .U32, 4, 1, 256, true, "Ops of domain `op` running at the same time; the rest wait queued"),
+    num("concurrency.log", .U32, 4, 1, 256, true, "Ops of domain `log` running at the same time; the rest wait queued"),
+    num("concurrency.config", .U32, 4, 1, 256, true, "Ops of domain `config` running at the same time; the rest wait queued"),
+    num("concurrency.process", .U32, 4, 1, 256, true, "Ops of domain `process` running at the same time; the rest wait queued"),
+    num("concurrency.net", .U32, 4, 1, 256, true, "Ops of domain `net` running at the same time; the rest wait queued"),
+    num("concurrency.system", .U32, 4, 1, 256, true, "Ops of domain `system` running at the same time; the rest wait queued"),
+    text("path.allow", .PathList, "[\"$$HOME\",\"$$PATH_CODE\",\"$$PATH_VAR\",\"$$PATH_BUILD\"]", "Allowed roots (Hero variables expanded by the server)"),
+    text("path.deny", .PathList, "[\"~/.ssh\",\"~/.gnupg\",\"$$PATH_VAR/hero_system_sal/spool\",\"$$PATH_VAR/hero_system_sal/config_cache.json\",\"$$PATH_VAR/hero/var/signing_keys\"]", "Denied roots, applied even inside allowed roots for writes; built-in entries cannot be removed"),
+    text("container.socket", .Str, "", "Docker-API engine socket for the container domain; empty = discover (OrbStack, Docker Desktop, colima, Podman, /var/run/docker.sock)"),
+    text("solutions.org", .Str, "lhumina_code", "Forge org whose service repos the solutions build lists and builds; hero_lab's lab_install.sh is read from it too"),
+    text("solutions.quality", .Str, "development", "Quality the solution images are built at (lab --ql) and tagged with"),
+    text("solutions.base_image", .Str, "alpine:latest", "Image every solution starts from, pulled at each build; a tag such as alpine:3.22 pins it"),
+    num("solutions.uid", .U32, 1000, 1, 65534, true, "uid and gid of the user hero in every solution box and image; a change rebuilds every image"),
+    num("solutions.router_host_port", .U32, 19998, 1024, 65435, true, "First host port tried for a started solution's hero_router when the request names none; the next 99 are tried too"),
+    num("solutions.min_free_bytes", .Bytes, 21474836480, 0, 1099511627776, true, "Free disk space the complete stage of the solutions build needs before it starts"),
+    num("rpc.max_body_bytes", .Bytes, 33554432, 1048576, 1073741824, false, "Max request/response size"),
+    text("log.level", .LogLevel, "info", "Service log level"),
+]

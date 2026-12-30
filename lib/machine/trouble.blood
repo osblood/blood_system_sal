@@ -1,0 +1,62 @@
+/// The one error of all work on the machine: a stable class, what went wrong, and what to try next.
+namespace machine
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Code { InvalidInput, NotFound, AlreadyExists, Forbidden, PathDenied, NotSupported, Conflict, InputRequired, DependencyUnavailable, ToolMissing, ProcessFailed, Timeout, Cancelled, Interrupted, OpNotFinished, Disabled, Internal }
+
+pub struct Trouble {
+    pub code: Code,
+    pub message: str,
+    pub step: str = "",
+    pub cause: Vec<str> = [],
+    pub exit_code: Option<i32> = .None,
+    pub hint: str = "",
+}
+
+/// The name on the wire.
+pub fn Code.word(c: Code) -> str {
+    match c {
+        .InvalidInput => "invalid_input", .NotFound => "not_found", .AlreadyExists => "already_exists", .Forbidden => "forbidden",
+        .PathDenied => "path_denied", .NotSupported => "not_supported", .Conflict => "conflict", .InputRequired => "input_required",
+        .DependencyUnavailable => "dependency_unavailable", .ToolMissing => "tool_missing", .ProcessFailed => "process_failed",
+        .Timeout => "timeout", .Cancelled => "cancelled", .Interrupted => "interrupted", .OpNotFinished => "op_not_finished",
+        .Disabled => "disabled", .Internal => "internal",
+    }
+}
+
+/// The JSON-RPC code of each class: callers of the Rust service know these.
+pub fn Code.rpc(c: Code) -> i64 {
+    match c {
+        .InvalidInput => -32602, .NotFound => -32004, .AlreadyExists => -32009, .Forbidden => -32003, .PathDenied => -32003,
+        .NotSupported => -32010, .Conflict => -32009, .InputRequired => -32011, .DependencyUnavailable => -32012,
+        .ToolMissing => -32013, .ProcessFailed => -32014, .Timeout => -32015, .Cancelled => -32016, .Interrupted => -32017,
+        .OpNotFinished => -32018, .Disabled => -32019, .Internal => -32603,
+    }
+}
+
+pub fn trouble(code: Code, message: str) -> Trouble { Trouble { code, message: message.clone() } }
+pub fn invalid(message: str) -> Trouble { trouble(.InvalidInput, message) }
+pub fn missing(message: str) -> Trouble { trouble(.NotFound, message) }
+pub fn internal(message: str) -> Trouble { trouble(.Internal, message) }
+pub fn conflict(message: str) -> Trouble { trouble(.Conflict, message) }
+pub fn unsupported(message: str) -> Trouble { trouble(.NotSupported, message) }
+pub fn cancelled() -> Trouble { trouble(.Cancelled, "cancelled on request") }
+
+pub fn Trouble.hinted(t: Trouble, hint: str) -> Trouble { Trouble { hint: hint.clone(), ..t.clone() } }
+pub fn Trouble.at_step(t: Trouble, step: str) -> Trouble { Trouble { step: step.clone(), ..t.clone() } }
+pub fn Trouble.text(t: Trouble) -> str { "${t.code.word()}: ${t.message}" }
+
+/// What the system says of a file, a socket or a program, as our class.
+pub fn of_io(what: str, e: std.sys.IoError) -> Trouble {
+    let code: Code = match e.kind {
+        .NotFound => .NotFound,
+        .Exists => .AlreadyExists,
+        .Denied | .NotPermitted => .Forbidden,
+        .Invalid => .InvalidInput,
+        // A device that did not answer: not `timeout`, which means that the time of the operation itself ran out.
+        .TimedOut => .DependencyUnavailable,
+        .NotEmpty => .Conflict,
+        _ => .Internal,
+    }
+    trouble(code, "$what: ${e.kind}")
+}

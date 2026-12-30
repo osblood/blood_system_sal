@@ -1,0 +1,39 @@
+# hero_system_sal.git — linked worktrees
+
+service GitServiceWorktree {
+  description: "List, add, remove and prune linked worktrees."
+
+  worktree_list(input: GitAt)                  -> [GitWorktree]  # linked worktrees of the repo
+  worktree_add(input: GitWorktreeAddReq)       -> GitWorktree    # create a linked worktree at an abs path
+  worktree_remove(input: GitWorktreeRemoveReq) -> bool           # remove a linked worktree
+  worktree_prune(input: GitWriteAt)            -> [str]          # returns pruned names
+}
+
+# One linked worktree
+GitWorktree = {
+  path:     str   # abs
+  head:     str   # ""=unborn/missing
+  branch?:  str   # ?=detached
+  bare:     bool  # main repo is bare
+  detached: bool  # HEAD detached
+  locked:   bool  # locked against pruning
+}
+
+# Create a linked worktree
+GitWorktreeAddReq = {
+  at:      GitAt  # repository
+  lease?:  str    # ?=wait <=30s
+  path:    str    # abs
+  branch?: str    # ?=detached
+  create?: bool   # ?=false
+  start?:  str    # ?="HEAD"
+  detach?: bool   # ?=false
+}
+
+# Remove a linked worktree
+GitWorktreeRemoveReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  path:   str    # abs worktree path
+  force?: bool   # ?=false
+}

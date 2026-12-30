@@ -1,0 +1,240 @@
+# hero_system_sal.container — container lifecycle types
+
+# Everything needed to create a container
+ContainerSpec = {
+  target?:       ContainerTarget   # engine; ?=auto
+  name?:         str               # ?=engine generated
+  image:         str               # e.g. "alpine:3.20"
+  cmd?:          [str]             # command args; ?=image default
+  entrypoint?:   [str]             # overrides image entrypoint
+  env?:          {str: str}        # environment variables
+  labels?:       {str: str}        # container labels
+  workdir?:      str               # working dir inside
+  user?:         str               # user or uid:gid
+  hostname?:     str               # container hostname
+  ports?:        [PortMap]         # published ports
+  mounts?:       [Mount]           # bind mounts and volumes
+  network?:      str               # ?="bridge"
+  restart?:      str               # "no" | "always" | "unless-stopped" | "on-failure"; ?="no"
+  auto_remove:   bool              # --rm
+  tty:           bool              # allocate a TTY
+  privileged:    bool              # full host privileges; dangerous
+  devices?:      [DeviceMap]       # host devices passed in (--device)
+  cap_add?:      [str]             # Linux capabilities added (--cap-add), e.g. "NET_ADMIN"
+  init?:         bool              # tini PID 1
+  memory_bytes?: u64               # bytes; ?=unlimited
+  cpus?:         f32               # e.g. 0.5; ?=unlimited
+  platform?:     str               # e.g. "linux/amd64"
+  pull?:         bool              # pull if missing; ?=true
+  start:         bool              # true=start right after create
+  op?:           shared:OpOptions  # async options (wait, keep, title)
+}
+
+# List row of a container
+ContainerSummary = {
+  id:       str             # container id
+  name:     str             # container name
+  image:    str             # image reference
+  image_id: str             # image id
+  command:  str             # command line
+  state:    ContainerState  # lifecycle state
+  status:   str             # engine status text, e.g. "Up 3 hours"
+  created:  otime           # creation time
+  ports:    [PortMap]       # published ports
+  labels:   {str: str}      # labels
+}
+
+# Full container inspect
+ContainerDetail = {
+  summary:       ContainerSummary
+  pid?:          u32        # host PID of the main process; ?=not running
+  exit_code?:    i32        # ?=never exited
+  started_at?:   otime      # ?=never started
+  finished_at?:  otime      # ?=still running
+  ip_address?:   str        # on its network; ?=none
+  env:           [str]      # "KEY=value"
+  cmd:           [str]      # command
+  entrypoint:    [str]      # entrypoint
+  mounts:        [Mount]    # mounts
+  port_bindings: [PortMap]  # published ports
+}
+
+# One resource sample of a running container
+ContainerStats = {
+  id:          str
+  name:        str
+  read:        otime  # sample time
+  cpu_percent: f64    # 100=1 core
+  online_cpus: u32    # CPUs available
+  mem_used:    u64    # bytes (excl. page cache)
+  mem_limit:   u64    # bytes
+  mem_percent: f64    # of mem_limit
+  net_rx:      u64    # bytes
+  net_tx:      u64    # bytes
+  block_read:  u64    # bytes
+  block_write: u64    # bytes
+  pids:        u64    # process count
+}
+
+# Container listing filters
+ContainerListReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  all:     bool             # include stopped
+  name?:   str              # substring
+  label?:  str              # "key" or "key=value"
+}
+
+# Names one container by id or name
+ContainerRef = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  id:      str              # id or name
+}
+
+# Stop or restart one container
+ContainerStopReq = {
+  target?:     ContainerTarget  # engine; ?=auto-discovered local engine
+  id:          str              # id or name
+  timeout_ms?: u64              # ms before SIGKILL, rounded up to s
+}
+
+# Send a signal to a container
+ContainerKillReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  id:      str              # id or name
+  signal?: shared:Signal    # ?=kill; probe refused
+}
+
+# Container id or name to delete; force removes a running one, volumes drops its anonymous volumes
+ContainerRemoveReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  id:      str              # id or name
+  force:   bool             # remove running
+  volumes: bool             # remove anonymous volumes
+}
+
+# Read container output
+ContainerLogsReq = {
+  target?:    ContainerTarget  # engine; ?=auto-discovered local engine
+  id:         str              # id or name
+  tail?:      u32              # last N lines; ?=all
+  since?:     otime            # only lines after this time
+  timestamps: bool             # prefix lines with time
+}
+
+# Captured output
+ContainerLogs = {
+  stdout: str  # standard output
+  stderr: str  # standard error
+}
+
+# Run a command inside a running container
+ContainerExecReq = {
+  target?:     ContainerTarget   # engine; ?=auto-discovered local engine
+  id:          str               # id or name
+  cmd:         [str]             # argv, no shell
+  env?:        {str: str}        # extra environment
+  workdir?:    str               # working dir
+  user?:       str               # user
+  timeout_ms?: u64               # ms; ?=cmd.default_timeout_ms
+  op?:         shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Output and exit code of an exec
+ContainerExecResult = {
+  exit_code: i32   # process exit code
+  success:   bool  # true=exit code 0
+  stdout:    str   # standard output
+  stderr:    str   # standard error
+}
+
+# Id, name and engine warnings of a container made by container_create
+ContainerCreated = {
+  id:       str
+  name:     str
+  warnings: [str]  # engine warnings
+}
+
+# Create, start and optionally wait for a container
+ContainerRunReq = {
+  spec: ContainerSpec
+  wait: bool  # block until exit and collect logs
+}
+
+# Run outcome
+ContainerRunResult = {
+  id:         str
+  name:       str
+  exit_code?: i32  # ?=wait=false
+  stdout?:    str  # ?=wait=false or auto_remove
+  stderr?:    str  # ?=wait=false or auto_remove
+}
+
+# Export a container filesystem to a tar
+ContainerExportReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  id:        str               # id or name
+  dest:      str               # .tar or .tar.gz/.tgz
+  overwrite: bool              # replace an existing dest
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# A file written on the host
+FileResult = {
+  path:   str  # abs path
+  bytes:  u64  # size
+  sha256: str  # hex
+}
+
+# Copy a path out of a container into a tar
+ContainerArchiveGetReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  id:        str               # id or name
+  path:      str               # abs container path
+  dest:      str               # host .tar or .tar.gz/.tgz
+  overwrite: bool              # replace an existing dest
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Copy a tar into a container directory
+ContainerArchivePutReq = {
+  target?: ContainerTarget   # engine; ?=auto-discovered local engine
+  id:      str               # id or name
+  dir:     str               # existing abs container dir
+  src:     str               # host tar file
+  op?:     shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Save a container as an image
+ContainerCommitReq = {
+  target?:  ContainerTarget  # engine; ?=auto-discovered local engine
+  id:       str              # id or name
+  repo:     str              # image repository name
+  tag?:     str              # ?="latest"
+  message?: str              # commit message
+  changes?: [str]            # Dockerfile instructions
+  pause:    bool             # pause the container while committing
+}
+
+# Commits source to hero_clone/<name>:latest and recreates with fresh hostname, IP and host ports (mounts shared).
+ContainerCloneReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  id:        str               # source id or name
+  name:      str               # new container name
+  hostname?: str               # ?=name
+  start:     bool              # start the clone
+  pause:     bool              # pause the source while committing
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# The new clone
+ContainerCloneResult = {
+  id:          str
+  name:        str
+  hostname:    str
+  image:       str
+  source:      str    # source container
+  state:       ContainerState
+  ip_address?: str
+  ports:       [PortMap]
+  warnings:    [str]  # engine warnings
+}

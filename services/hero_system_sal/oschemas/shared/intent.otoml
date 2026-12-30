@@ -1,0 +1,30 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "shared"
+summary = "Shared types used by every SAL domain: operation handles and state, error codes, log levels, signals and file kinds."
+source_hash = "sha256:5ff94085e101d0625c394276d4040bc5b964ee423ea57c1b6912596a48534cb4"
+
+purposes = [
+  "Does the shared operation state include a separate cancelling phase",
+  "Which shared error code means a dependency is unavailable",
+  "Can shared operation logs tell standard output apart from standard error",
+  "How long may a shared operation call block while waiting",
+  "What shared operation state should my script treat as success",
+  "Keep a finished shared operation in memory for ten minutes",
+  "Limit shared operation logging to warnings and errors",
+  "Show the shared operation states between queued and cancelled",
+  "Where does a shared operation failure put its readable message",
+  "Are shared operation log sequence numbers one based",
+  "Is the shared operation result exposed as a JSON string",
+  "What does zero total mean in shared operation progress",
+  "Why does my shared operation result say it is not finished yet",
+  "Do failed shared operations get archived automatically",
+  "Is there a distinct shared error code for an operation timeout",
+  "Use shared operation log sequence numbers as event ids while streaming",
+  "Which shared operation reference fields identify a job and its state",
+  "Order the causes on my shared operation error from outermost inward",
+  "Check the done flag on my shared operation before reading its result",
+  "Jump from a shared operation failure to its first error log entry",
+]

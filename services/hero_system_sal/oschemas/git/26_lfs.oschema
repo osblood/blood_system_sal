@@ -1,0 +1,27 @@
+# hero_system_sal.git — Git LFS
+
+service GitServiceLfs {
+  description: "Download Git LFS objects and verify checkout pointers."
+
+  lfs_pull(input: GitLfsPullReq) -> GitLfsPullReport  # download LFS objects for a revision and check pointers
+  lfs_verify(input: GitAt)       -> bool              # true when sound; errors if a tracked LFS file is still a pointer or HEAD holds raw content where a pointer is expected; no-op without LFS
+}
+
+# Download LFS objects
+GitLfsPullReq = {
+  at:          GitAt  # repository
+  lease?:      str    # ?=wait <=30s
+  remote?:     str    # ?="origin"
+  rev?:        str    # ?="HEAD"
+  fetch_only?: bool   # ?=false
+  paths?:      [str]  # rel to root; ?=all
+  verify?:     bool   # fail if missing objects remain; ?=false
+}
+
+# Counts from lfs_pull
+GitLfsPullReport = {
+  fetched:     u32    # objects downloaded
+  checked_out: u32    # pointer files replaced by content
+  left:        u32    # remaining pointers
+  missing:     [str]  # paths missing on server
+}

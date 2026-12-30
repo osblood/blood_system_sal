@@ -1,0 +1,78 @@
+# Verify a local git checkout, build it through `hero_system_sal.build`,
+# list its produced binaries and optionally copy them into a target directory.
+#
+# Probes the repository with `git.repo_probe` first so an invalid path fails
+# fast before starting a build operation. Waits on `build_run` via `op_wait`
+# and `op_get` polling, reads `build_run_result`, lists artifacts, and copies
+# them when `fetch_dir` is provided.
+flow repo_build_and_fetch "Build a Hero repository and fetch artifacts"
+folder hero_system_sal
+on_failure fail_fast
+
+# Absolute path of the git checkout to build.
+input repo: string
+# Cargo profile (e.g. release or debug).
+input profile: string = 'release'
+# Skip reuse checks and force a fresh build.
+input force: bool = false
+# Install built binaries into $PATH_ROOT/bin.
+input install: bool = false
+# Plan only without compiling or writing files.
+input dry_run: bool = false
+# Optional directory to copy built binaries into; empty = skip fetch.
+input fetch_dir: string = ''
+
+# Fail fast if the path is not a git repository.
+probe = hero_system_sal.git.repo_probe(input={path=repo})
+
+# Start the build operation on the verified checkout.
+build_op = hero_system_sal.build.build_run(input={dry_run=dry_run, force=force, install=install, profile=profile, repo=probe.root})
+
+build_wait = hero_system_sal.op.op_wait(req={op_id=build_op.op_id, timeout_ms=60000})
+    timeout 75s
+    no retry
+    expect build_wait.state != 'queued' && build_wait.state != 'running' && build_wait.state != 'cancelling'
+
+build_late = hero_system_sal.op.op_get(op_id=build_op.op_id)
+    when build_wait.failed
+    retry 20 backoff 5s max 30s
+    expect build_late.state != 'queued' && build_late.state != 'running' && build_late.state != 'cancelling'
+
+build_settled = join build_wait
+    ok: build_wait
+    failed: build_late
+
+result = hero_system_sal.build.build_run_result(op_id=build_op.op_id)
+    after build_settled
+
+# List artifacts whenever a real build ran (not dry_run).
+want_artifacts = branch
+    yes: !dry_run
+    no: else
+
+artifacts = hero_system_sal.build.build_artifacts(id=result.id)
+    when want_artifacts.yes
+
+listed_count = join want_artifacts
+    yes: size(artifacts)
+    no: 0
+
+# Optionally copy built binaries into fetch_dir.
+want_fetch = branch
+    yes: !dry_run && fetch_dir != ''
+    no: else
+
+fetched = hero_system_sal.build.build_artifacts_fetch(input={dest_dir=fetch_dir, id=result.id})
+    when want_fetch.yes
+    after listed_count
+
+fetched_count = join want_fetch
+    yes: size(fetched)
+    no: 0
+
+output build_id = result.id
+output builder = result.builder
+output reused = result.reused
+output warnings = result.warnings
+output artifact_count = listed_count
+output fetched_count = fetched_count

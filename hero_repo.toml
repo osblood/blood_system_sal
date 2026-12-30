@@ -1,0 +1,38 @@
+# hero_repo.toml — blood_system_sal
+
+name        = "blood_system_sal"
+display     = "Blood System SAL"
+description = "The machine below a Hero: files, processes, commands, packages, containers and git, as typed calls. hero_system_sal, written in Blood."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_system_sal"
+forge_repo_branch = "development"
+
+[[services]]
+name = "blood_system_sal"
+# The code is in server/. hero_router looks for the schemas here, in `oschema`, a link to `oschemas`.
+path = "services/hero_system_sal"
+display = "Blood System SAL"
+description = "The methods of hero_system_sal, from a program in Blood."
+version = "0.1.0"
+status = "construction"
+prefix = ""
+purpose = ["rpc"]
+implementation = "other"
+# It has one socket, rpc_bin.sock, and that is not declared: hero_router would take another name than
+# `rpc` as another service. Without one it takes the name of the repo.
+sockets = []
+dioxuswidgets = []
+dependencies = []
+
+[[services.binaries]]
+name = "hsal"
+server_args = ["--server"]
+description = "The server (--server) and the command line."
+
+[[content]]
+name = "blood_system_sal_manual"
+path = "docs/blood_system_sal_manual"
+display = "Blood System SAL: the manual"
+description = "What it does, its commands and methods, how it works, how it compares with hero_system_sal, and what is not in it yet."
+content_type = "hero_doc"

@@ -1,0 +1,90 @@
+# Inspect host health, disk space and Hero paths in parallel, then optionally
+# reclaim a regenerable build/cache folder or run a system benchmark.
+#
+# All read-only probes (`system_info`, `system_now`, `system_paths`,
+# `system_space`) execute concurrently. Destructive cleanup (`system_free`) and
+# heavy load (`system_benchmark`) are opt-in and wait cleanly on their SAL
+# operations.
+flow system_health_and_cleanup "Inspect host health, reclaim space and benchmark"
+folder hero_system_sal
+on_failure fail_fast
+
+# Start a fresh background disk-space scan when querying system_space.
+input refresh_space: bool = false
+# Optional path to a regenerable folder (build/cache/temp) to free; empty = skip.
+input free_path: string = ''
+# Run a host benchmark (CPU, memory, disk) after inspection.
+input run_benchmark: bool = false
+
+# Gather host metadata, live metrics, Hero paths and disk usage in parallel.
+info = hero_system_sal.system.system_info()
+now = hero_system_sal.system.system_now()
+paths = hero_system_sal.system.system_paths()
+space = hero_system_sal.system.system_space(refresh=refresh_space)
+
+# Decide whether to free a regenerable folder.
+want_free = branch
+    yes: free_path != ''
+    no: else
+
+# Optionally remove one regenerable folder (refused by SAL for non-regenerable paths).
+free_op = hero_system_sal.system.system_free(req={path=free_path})
+    when want_free.yes
+    after space
+
+free_wait = hero_system_sal.op.op_wait(req={op_id=free_op.op_id, timeout_ms=60000})
+    when want_free.yes
+    timeout 75s
+    no retry
+    expect free_wait.state != 'queued' && free_wait.state != 'running' && free_wait.state != 'cancelling'
+
+free_res = hero_system_sal.system.system_free_result(op_id=free_op.op_id)
+    when want_free.yes
+    after free_wait
+
+freed_bytes = join want_free
+    yes: has(free_res.freed) ? free_res.freed : 0
+    no: 0
+
+# Decide whether to run a host benchmark.
+want_bench = branch
+    yes: run_benchmark
+    no: else
+
+# Optionally benchmark the host (CPU, memory, disk).
+bench_op = hero_system_sal.system.system_benchmark(req={})
+    when want_bench.yes
+    after freed_bytes
+
+bench_wait = hero_system_sal.op.op_wait(req={op_id=bench_op.op_id, timeout_ms=60000})
+    when want_bench.yes
+    timeout 75s
+    no retry
+    expect bench_wait.state != 'queued' && bench_wait.state != 'running' && bench_wait.state != 'cancelling'
+
+bench_late = hero_system_sal.op.op_get(op_id=bench_op.op_id)
+    when want_bench.yes, bench_wait.failed
+    retry 20 backoff 3s max 30s
+    expect bench_late.state != 'queued' && bench_late.state != 'running' && bench_late.state != 'cancelling'
+
+bench_settled = join bench_wait
+    when want_bench.yes
+    ok: bench_wait
+    failed: bench_late
+
+bench_res = hero_system_sal.system.system_benchmark_result(op_id=bench_op.op_id)
+    when want_bench.yes
+    after bench_settled
+
+benchmark_id = join want_bench
+    yes: bench_res.benchmark_id
+    no: ''
+
+output hostname = info.hostname
+output platform = info.platform
+output cpu_percent = now.cpu_percent
+output attention = now.attention
+output hero_root = paths.root
+output space_scanning = space.scanning
+output freed_bytes = freed_bytes
+output benchmark_id = benchmark_id

@@ -1,0 +1,11 @@
+# hero_system_sal.path — file watch types
+
+# filesystem event type
+PathChangeKind = "create" | "modify" | "remove" | "rename" | "access" | "other"
+
+# One filesystem change event
+PathChange = {
+  path: str             # changed path
+  kind: PathChangeKind  # event type
+  at:   otime           # event time
+}

@@ -1,0 +1,99 @@
+# hero_system_sal.path — find, grep, hash & disk usage types
+
+# Search file names under a directory (async)
+FindInput = {
+  root:              str               # dir only
+  name_glob?:        [str]             # any match e.g. ["*.rs"]
+  name_regex?:       str               # regex on file name
+  path_regex?:       str               # rel to root
+  kind?:             shared:FileKind
+  min_depth?:        u32               # 1=direct children
+  max_depth?:        u32               # 1=direct children
+  min_size?:         u64               # bytes (files only unless kind set)
+  max_size?:         u64               # bytes (files only unless kind set)
+  modified_after?:   otime             # >=
+  modified_before?:  otime             # <=
+  include_hidden:    bool              # leading "."
+  respect_gitignore: bool              # skip files ignored by .gitignore
+  follow_symlinks:   bool              # descend into symlinked dirs
+  exclude?:          [str]             # pruned globs e.g. ["target"]
+  limit?:            u32               # ?=10000, max 1000000
+  output_path?:      str               # also write paths (1/line, overwrites)
+  op?:               shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Matched paths with scan stats
+FindResult = {
+  matches:   [PathStat]
+  scanned:   u64    # excl. root
+  truncated: bool
+  errors:    [str]  # capped at 100
+}
+
+# Search file contents under a path (async)
+GrepInput = {
+  root:              str               # file or dir (links not followed)
+  pattern:           str               # Rust regex unless fixed_string
+  fixed_string:      bool              # true=pattern is literal text
+  case_insensitive:  bool              # ignore case
+  name_glob?:        [str]             # only files whose name matches any glob
+  respect_gitignore: bool              # skip files ignored by .gitignore
+  include_hidden:    bool              # include dot-files
+  context?:          u32               # before/after lines; ?=0, max 10
+  max_matches?:      u32               # ?=1000, max 100000
+  binary:            bool              # NUL in first 8 KiB = binary
+  op?:               shared:OpOptions  # async options (wait, keep, title)
+}
+
+# One matching line with context
+GrepMatch = {
+  path:    str    # file
+  line_no: u64    # 1-based
+  line:    str    # cut at 64 KiB
+  before:  [str]  # context lines before
+  after:   [str]  # context lines after
+}
+
+# Matches and scan totals
+GrepResult = {
+  matches:       [GrepMatch]
+  files_scanned: u64   # files read
+  files_matched: u64   # files with a match
+  truncated:     bool  # true=max_matches reached
+}
+
+# File to hash
+HashInput = {
+  path: str               # file
+  algo: HashAlgo          # digest algorithm
+  op?:  shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Digest of a file
+HashResult = {
+  path: str       # file
+  algo: HashAlgo  # algorithm used
+  hex:  str       # lowercase hex
+  size: u64       # bytes
+}
+
+# Directory to measure
+DuInput = {
+  path:       str               # directory
+  max_depth?: u32               # 0=root only; ?=1
+  op?:        shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Size of one directory
+DuEntry = {
+  path:  str  # directory
+  bytes: u64  # apparent bytes
+  files: u64  # files and links
+}
+
+# Disk usage totals and largest subdirectories
+DuResult = {
+  total_bytes: u64        # apparent bytes
+  total_files: u64
+  entries:     [DuEntry]  # largest first
+}

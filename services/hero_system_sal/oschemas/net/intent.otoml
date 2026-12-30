@@ -1,0 +1,204 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "net"
+summary = "Interfaces, routes, listeners, TCP/HTTP checks, DNS, downloads and mycelium."
+source_hash = "sha256:1d9b723a5a7d46b02105b466bac18d2f2b0683ab208e3a6336cdd4b5ed088854"
+
+purposes = [
+  "monitor the MTU of every net interface for performance issues",
+  "check if TCP port 8080 on this net is free to bind",
+  "show the net route entry for 192.168.1.0/24 subnet",
+  "download the ISO from the net URL https://example.com/os.iso to /tmp",
+  "show the net interface eth0's total received bytes since boot",
+  "test TCP connectivity to google.com:443 using the net tcp check",
+  "display the net listeners on port 22 with process details",
+  "the net download of archive from https://example.com/archive.zip failed at 50 MB",
+  "the net mycelium has zero peers connected",
+  "the net DNS lookup for api.example.com returned no addresses",
+  "download the hero release from the net URL https://releases.hero.dev",
+  "probe the net health endpoint https://myservice.com/health for HTTP 200",
+  "the net default route is missing",
+  "fetch the config file from the net URL https://config.example.com/settings.json",
+  "display the net interface eth0's tx and rx byte counters",
+  "show the net process owning port 3306",
+  "download hero_0.2.0.tar.gz from net URL https://releases.hero.dev and verify sha256",
+  "test TCP connection to db.internal:5432 via net tcp check",
+  "download artifact.zip from net URL https://ci.example.com and validate sha256",
+  "wait for net endpoint https://status.example.com/health to return 200 within 5 minutes",
+]
+
+[[method]]
+name    = "net_interfaces"
+summary = "── inspect ── interfaces with addresses, MTU and byte counters"
+purposes = [
+  "check the MTU values for all net interfaces",
+  "determine if net interface eth1 is a loopback device",
+  "identify net interfaces with non-zero rx bytes",
+]
+[[method.not_for]]
+text = "which process listens on a port"
+see  = "hero_system_sal.net.net_listeners"
+
+[[method]]
+name    = "net_routes"
+summary = "Linux only (not_supported elsewhere)"
+purposes = [
+  "output the route for 172.16.0.0/16",
+  "show the outgoing interface for the default route",
+  "output the entire routing table as text",
+]
+[[method.not_for]]
+text = "list network interfaces and addresses"
+see  = "hero_system_sal.net.net_interfaces"
+
+[[method]]
+name    = "net_listeners"
+summary = "TCP/UDP listeners with owner"
+purposes = [
+  "enumerate all listening ports with their protocols",
+  "report the command line of the process on port 443",
+  "get the PID of the service using port 3306",
+  "audit all open TCP ports and their owners",
+]
+[[method.not_for]]
+text = "find which process owns one given port"
+see  = "hero_system_sal.process.process_by_port"
+
+[[method]]
+name    = "net_port_free"
+summary = "True if free on 127.0.0.1 and 0.0.0.0"
+purposes = [
+  "test if port 3000 is free",
+  "examine if port 8080 is available for binding",
+  "port 5432 is taken, need a free one",
+  "locate a network socket that is not occupied",
+  "confirm that network socket 8443 is not in use before deployment",
+]
+[[method.not_for]]
+text = "list every listening socket"
+see  = "hero_system_sal.net.net_listeners"
+
+[[method]]
+name    = "net_resolve"
+summary = "A + AAAA sorted"
+purposes = [
+  "resolve the hostname example.com to its IPv4 address",
+  "get the IPv6 address for google.com",
+  "the hostname cache.internal fails to resolve to any IP",
+  "acquire the IPv4 address of lb.example.com",
+  "verify that example.com resolves to at least one address via net DNS",
+]
+[[method.not_for]]
+text = "check that a host answers on a port"
+see  = "hero_system_sal.net.net_tcp_check"
+
+[[method]]
+name    = "net_tcp_check"
+summary = "── checks ── can a TCP connection be opened"
+purposes = [
+  "check TCP connection to db.internal:5432",
+  "try TCP connectivity to 192.168.1.1:80",
+  "TCP connection to database:5432 is timing out",
+  "confirm the database server's port 5432 is reachable",
+  "probe TCP port 80 on web.example.com with a 10 second timeout",
+]
+[[method.not_for]]
+text = "check that a web url answers correctly"
+see  = "hero_system_sal.net.net_http_check"
+
+[[method]]
+name    = "net_http_check"
+summary = "One HTTP request"
+purposes = [
+  "perform an HTTP HEAD request to https://status.example.com",
+  "check that https://myapp.example.com responds with 200",
+  "my API at https://api.example.com/v1/health returned 503",
+  "verify that the main website is reachable with a 200 status",
+  "send a GET request to https://docs.hero.dev with extra headers",
+]
+[[method.not_for]]
+text = "keep retrying until the url comes up"
+see  = "hero_system_sal.net.net_http_wait"
+
+[[method]]
+name    = "net_http_wait"
+summary = "Poll a URL until it answers as expected or timeout_ms passes, e.g"
+purposes = [
+  "wait for https://app.example.com/health to return 200",
+  "poll the health endpoint until it returns 200, with a 60 second timeout",
+  "the health endpoint keeps returning 503 even after waiting",
+  "monitor https://deploy.example.com/status until it responds with 200",
+  "repeatedly test https://example.com/status until it returns 200, timeout 30s",
+]
+[[method.not_for]]
+text = "probe the url just once"
+see  = "hero_system_sal.net.net_http_check"
+
+[[method]]
+name    = "net_http_wait_result"
+summary = "Final HttpCheck of a finished net_http_wait"
+purposes = [
+  "get the result of the HTTP wait operation",
+  "did the HTTP wait succeed?",
+  "inspect the status of the HTTP wait for https://example.com",
+  "see the final response from the URL check for https://status.example.com",
+  "fetch the final response of the URL monitoring operation",
+]
+[[method.not_for]]
+text = "start waiting for a url"
+see  = "hero_system_sal.net.net_http_wait"
+
+[[method]]
+name    = "net_download"
+summary = "── transfer ── download a URL to a file, check sha256, optionally extract an archive"
+purposes = [
+  "fetch the file from https://example.com/data.zip to /tmp/data.zip",
+  "obtain the latest release from https://releases.hero.dev/hero-latest.tar.gz",
+  "file from https://example.com/file.bin has a wrong sha256",
+  "pull the hero_2.0.0.tar.gz archive from https://releases.hero.dev",
+  "get https://example.com/file.tar.gz with sha256 verification and extract",
+]
+[[method.not_for]]
+text = "read a local file"
+see  = "hero_system_sal.path.path_read"
+
+[[method]]
+name    = "net_download_result"
+summary = "File facts of a finished net_download"
+purposes = [
+  "provide the path and sha256 of the downloaded archive",
+  "get the downloaded file size for the ISO from the net download result",
+  "expected sha256 does not match actual for downloaded file",
+  "check if the net download extracted any files",
+]
+[[method.not_for]]
+text = "start the download"
+see  = "hero_system_sal.net.net_download"
+
+[[method]]
+name    = "net_mycelium_status"
+summary = "── mycelium ── never fails (down→up=false)"
+purposes = [
+  "what is the mycelium overlay address",
+  "check if the mycelium net node is up",
+  "get the mycelium node's operational status",
+  "what is the subnet prefix of the mycelium overlay",
+]
+[[method.not_for]]
+text = "list the peers"
+see  = "hero_system_sal.net.net_mycelium_peers"
+
+[[method]]
+name    = "net_mycelium_peers"
+summary = '"proto://addr state"'
+purposes = [
+  "list all mycelium peers with their connection status",
+  "find the state of mycelium peer 1234::5678",
+  "show the connection state of every mycelium peer",
+  "retrieve the list of mycelium peers for monitoring purposes",
+]
+[[method.not_for]]
+text = "check if the overlay node is up"
+see  = "hero_system_sal.net.net_mycelium_status"

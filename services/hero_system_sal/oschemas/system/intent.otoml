@@ -1,0 +1,221 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "system"
+summary = "Host info, live stats/history, disk space, benchmark, Hero paths and env; probe this host or one over SSH."
+source_hash = "sha256:501643a2b0047fa6ed5942155d910ad0df1e0c4bcef20f29b3f4400d92ed9f13"
+
+purposes = [
+  "show me system info",
+  "the system disk is running low, show me the space breakdown",
+  "run a CPU and memory benchmark on this host",
+  "probe a remote host",
+  "report the total memory installed on this host",
+  "tell me the CPU model of this host",
+  "show the current load averages on the host",
+  "the system feels slow",
+  "how much disk space is used on the host",
+  "get the detailed CPU usage of this host",
+  "get the hostname and OS version of this host",
+  "which process on this host uses the most memory",
+  "what is the hardware model of this host",
+  "list the disk fullness percentages on this host",
+  "give me a quick snapshot of host load and memory",
+  "examine the OS of the remote host at 10.0.0.5",
+  "display the Hero environment variables on this host",
+  "fetch the host history for the past 30 minutes",
+  "begin a periodic host info poll",
+  "initiate a disk space scan on the host",
+]
+
+[[method]]
+name    = "system_info"
+summary = "Static host facts: OS, kernel, CPU, memory size, user"
+purposes = [
+  "the host info screen is empty, fetch the static facts",
+  "I'm looking for the static host facts about this machine",
+  "get the static host facts for the production server",
+]
+[[method.not_for]]
+text = "live cpu and memory numbers"
+see  = "hero_system_sal.system.system_now"
+
+[[method]]
+name    = "system_stats"
+summary = "Cheap snapshot of load, CPU%, memory and processes"
+purposes = [
+  "quick snapshot of the host's load and CPU please",
+  "what's the current CPU percentage on this host",
+  "the load averages on the host are too high, I need the snapshot",
+  "need a quick check on memory of this host",
+  "display the host stats for the automation task",
+]
+[[method.not_for]]
+text = "the full live dashboard sample"
+see  = "hero_system_sal.system.system_now"
+
+[[method]]
+name    = "system_disks"
+summary = "Mounted filesystems with total and free bytes"
+purposes = [
+  "show me the filesystem mounts and their capacities",
+  "need the device paths and filesystem types of all mounts",
+]
+[[method.not_for]]
+text = "which folders take up the space"
+see  = "hero_system_sal.system.system_space"
+
+[[method]]
+name    = "system_paths"
+summary = "Resolved Hero directories (root, code, var, build, bin, sockets, logs, cfg)"
+purposes = [
+  "show me the Hero paths",
+  "list the Hero directories on this host",
+  "what are the resolved Hero paths because they seem incorrect",
+  "need the resolved Hero directory paths for debugging",
+  "get the Hero directory values for the configuration",
+]
+[[method.not_for]]
+text = "the settings of the service"
+see  = "hero_system_sal.config.config_get"
+
+[[method]]
+name    = "system_env"
+summary = 'Secret values redacted "***"'
+purposes = [
+  "list environment variables",
+  "show the host environment variables for the cron job",
+  "the env vars are missing secrets",
+  "need the environment variable values for debugging",
+  "get env for debug script",
+]
+[[method.not_for]]
+text = "find where a program is installed"
+see  = "hero_system_sal.cmd.cmd_which"
+
+[[method]]
+name    = "system_now"
+summary = "Full live sample incl"
+purposes = [
+  "display the live system snapshot",
+  "audit the current host performance with a live snapshot",
+  "retrieve the live host snapshot to diagnose unresponsiveness",
+  "give me a live host snapshot including top processes",
+  "start collecting a live host sample for the dashboard",
+]
+[[method.not_for]]
+text = "static facts of the machine such as os and cpu model"
+see  = "hero_system_sal.system.system_info"
+
+[[method]]
+name    = "system_history"
+summary = "Oldest first"
+purposes = [
+  "pull the historical host samples for analysis",
+  "fetch the historical CPU usage samples from the last 10 minutes",
+  "load the host history because it shows nothing",
+  "extract past load averages from the host history",
+  "collect host history for the last hour with 300 points",
+]
+[[method.not_for]]
+text = "one sample right now"
+see  = "hero_system_sal.system.system_now"
+
+[[method]]
+name    = "system_space"
+summary = "SLOW walk when refresh=true (async bg)"
+purposes = [
+  "perform a full disk space scan on the host",
+  "calculate the space used by the build directory on the host",
+  "run a disk space report because the current one is empty",
+  "identify the largest files on the host for cleanup",
+  "examine the host disk usage with a fresh scan",
+]
+[[method.not_for]]
+text = "free space per mounted disk"
+see  = "hero_system_sal.system.system_disks"
+
+[[method]]
+name    = "system_free"
+summary = "ASYNC→system_free_result"
+purposes = [
+  "free up disk space by deleting regenerable files",
+  "allow me to delete the build cache to free space",
+  "remove the regenerable files but the operation failed",
+  "I need to reclaim disk space",
+  "erase the build cache to reclaim disk space",
+]
+[[method.not_for]]
+text = "measure disk usage of a folder"
+see  = "hero_system_sal.path.path_du"
+
+[[method]]
+name    = "system_free_result"
+summary = "Bytes freed by a finished system_free"
+purposes = [
+  "check the result of the free operation",
+  "how many bytes were freed",
+  "the free result is not ready",
+  "tell me how much disk space was cleared by the last deletion",
+  "get the number of bytes removed by the cleanup operation",
+]
+[[method.not_for]]
+text = "start freeing space"
+see  = "hero_system_sal.system.system_free"
+
+[[method]]
+name    = "system_benchmark"
+summary = "ASYNC→system_benchmark_result"
+purposes = [
+  "run a system benchmark",
+  "how fast is the CPU",
+  "the benchmark is taking too long",
+  "measure CPU and disk speeds",
+  "start benchmark for node-7 with all sections",
+]
+[[method.not_for]]
+text = "read current cpu and memory load"
+see  = "hero_system_sal.system.system_now"
+
+[[method]]
+name    = "system_benchmark_result"
+summary = "Scores of a finished system_benchmark"
+purposes = [
+  "get the benchmark scores",
+  "did the benchmark complete",
+  "the benchmark result is missing",
+  "what are the scores from the last performance test",
+  "load the benchmark result for operation xyz",
+]
+[[method.not_for]]
+text = "start the benchmark"
+see  = "hero_system_sal.system.system_benchmark"
+
+[[method]]
+name    = "system_watch"
+summary = "SSE stream of system.stats and system.now samples"
+purposes = [
+  "start a live host stats feed via SSE",
+  "begin a live stream of host stats",
+  "initiate a streaming connection for host performance data",
+  "establish a live feed of host performance data",
+  "create an SSE connection for host monitoring",
+]
+[[method.not_for]]
+text = "read the numbers once"
+see  = "hero_system_sal.system.system_now"
+
+[[method]]
+name    = "host_probe"
+summary = "OS, arch, farm platform, sudo, package manager, engine, lab, hero_proc of this host or one over SSH"
+purposes = [
+  "probe the remote host to get its OS and platform details",
+  "does the remote server have hero_proc running",
+  "check the host probe results for the remote server",
+  "get the full host probe for the SSH host",
+  "run a remote host probe to verify hero_proc presence and engine",
+]
+[[method.not_for]]
+text = "cpu, memory and load of this host right now"
+see  = "hero_system_sal.system.system_now"

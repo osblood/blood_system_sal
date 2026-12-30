@@ -1,0 +1,27 @@
+# hero_system_sal.net — RPCs
+
+service NetService {
+  version:     "0.1.0"
+  description: "Interfaces, routes, listeners, TCP/HTTP checks, DNS, downloads and mycelium."
+
+  # ── inspect ──
+  net_interfaces()                     -> [NetInterface]        # interfaces with addresses, MTU and byte counters
+  net_routes()                         -> [NetRoute]            # Linux only (not_supported elsewhere)
+  net_listeners()                      -> [process:SocketInfo]  # TCP/UDP listeners with owner
+  net_port_free(port: u32)             -> bool                  # true if free on 127.0.0.1 and 0.0.0.0
+  net_resolve(name: str)               -> [str]                 # A + AAAA sorted; not_found if unresolvable
+
+  # ── checks ──
+  net_tcp_check(req: TcpCheckInput)    -> TcpCheck      # can a TCP connection be opened; failure is in the result, not an error
+  net_http_check(req: HttpCheckInput)  -> HttpCheck     # one HTTP request; failure is in the result, not an error; for waiting use net_http_wait
+  net_http_wait(req: HttpWaitInput)    -> shared:OpRef  # poll a URL until it answers as expected or timeout_ms passes, e.g. wait for a service to come up; ASYNC→net_http_wait_result
+  net_http_wait_result(op_id: str)     -> HttpCheck     # final HttpCheck of a finished net_http_wait
+
+  # ── transfer ──
+  net_download(req: DownloadInput)     -> shared:OpRef    # download a URL to a file, check sha256, optionally extract an archive; ASYNC→net_download_result
+  net_download_result(op_id: str)      -> DownloadResult  # file facts of a finished net_download
+
+  # ── mycelium ──
+  net_mycelium_status()                -> MyceliumStatus  # never fails (down→up=false)
+  net_mycelium_peers()                 -> [str]           # "proto://addr state"; dependency_unavailable if down
+}

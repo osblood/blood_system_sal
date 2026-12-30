@@ -1,0 +1,24 @@
+# hero_system_sal.git — remotes
+
+service GitServiceRemote {
+  description: "List, set and remove repository remotes."
+
+  remote_list(input: GitAt)          -> [GitRemote]  # remotes with urls (credentials stripped)
+  remote_set(input: GitRemoteSetReq) -> bool         # add a remote or change its url
+  remote_remove(input: GitNameReq)   -> bool         # drop a remote and its remote-tracking refs from the repo config
+}
+
+# A configured remote with its fetch url (credentials stripped) and optional push url
+GitRemote = {
+  name:      str  # remote name
+  url:       str  # fetch url, credentials stripped
+  push_url?: str  # ?=url
+}
+
+# Add or change a remote's url
+GitRemoteSetReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  name:   str
+  url:    str    # new url
+}

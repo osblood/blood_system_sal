@@ -1,0 +1,250 @@
+/// What is known of all operations, and which may start now. Nothing here waits or reaches outside: time comes in as a
+/// number, so all of it is tested without a server.
+namespace sal.engine
+
+/// A resource that an operation needs for itself, or together with others that only read it.
+pub struct Lock { pub key: str, pub alone: bool }
+
+pub struct Op {
+    pub id: str,
+    pub kind: str,
+    pub title: str,
+    pub tags: Vec<str>,
+    pub caller: str,
+    pub created_at: i64,
+    /// Seconds in memory after its end, when the caller said so.
+    pub retention: Option<u64> = .None,
+    pub least: machine.Level = .Info,
+    pub timeout_ms: u64 = 0,
+    pub locks: Vec<Lock> = [],
+    pub state: sal.shared.OpState = .Queued,
+    pub progress: Option<sal.shared.OpProgress> = .None,
+    pub started_at: Option<i64> = .None,
+    pub started_ms: u64 = 0,
+    pub finished_at: Option<i64> = .None,
+    pub finished_ms: u64 = 0,
+    pub error: Option<sal.shared.OpError> = .None,
+    pub result: Option<str> = .None,
+    pub archive_sid: Option<str> = .None,
+    pub expires_at: Option<i64> = .None,
+    pub keep: bool = false,
+    /// All is done: its last state is there, and its archive when there is one. Until then nobody is told that it ended.
+    pub settled: bool = false,
+    /// When it was asked to stop; 0: it was not.
+    pub cancel_ms: u64 = 0,
+    pub timed_out: bool = false,
+    pub lines: machine.Buffer,
+    pub secrets: Vec<str> = [],
+    /// The process groups that it runs now.
+    pub groups: Vec<i32> = [],
+    pub input: Vec<u8> = [],
+    pub input_ends: bool = false,
+    /// Its program takes input.
+    pub input_open: bool = false,
+    /// Parts of the result, for who follows it live. `items_gone`: how many are not here any more.
+    pub items: Vec<str> = [],
+    pub items_gone: u64 = 0,
+    /// Its worker still runs, though the operation was given up: the locks stay until it returns.
+    pub abandoned: bool = false,
+    /// Up to which line the crash record has it.
+    pub saved: u64 = 0,
+    /// What is to be done. Its worker takes it out.
+    pub work: Option<Work> = .None,
+}
+
+pub fn is_final(s: sal.shared.OpState) -> bool { s is .Succeeded || s is .Failed || s is .Cancelled }
+pub fn Op.domain(o: Op) -> str { o.kind[0..o.kind.find(".") ?? o.kind.len()].clone() }
+
+pub fn Op.info(o: Op, now_ms: u64, with_result: bool) -> sal.op.OpInfo {
+    let end = if o.finished_ms > 0 { o.finished_ms } else { now_ms }
+    sal.op.OpInfo {
+        op_id: o.id.clone(), kind: o.kind.clone(), title: o.title.clone(), state: o.state, progress: o.progress.clone(), tags: o.tags.clone(),
+        caller: .Some(o.caller.clone()), created_at: rpcbin.Time { secs: o.created_at },
+        started_at: if o.started_at is .Some(s) { .Some(rpcbin.Time { secs: s }) } else { .None },
+        finished_at: if o.finished_at is .Some(s) { .Some(rpcbin.Time { secs: s }) } else { .None },
+        duration_ms: if o.started_ms == 0 { .None } else { .Some(if end > o.started_ms { end - o.started_ms } else { 0 }) },
+        error: o.error.clone(), archived: o.archive_sid is .Some(_), archive_sid: o.archive_sid.clone(),
+        expires_at: if o.expires_at is .Some(s) { .Some(rpcbin.Time { secs: s }) } else { .None },
+        log_lines: o.lines.len(), log_dropped: o.lines.dropped, result_json: if with_result && o.state is .Succeeded { o.result.clone() } else { .None },
+    }
+}
+
+pub fn Op.reference(o: Op) -> sal.shared.OpRef {
+    sal.shared.OpRef { op_id: o.id.clone(), kind: o.kind.clone(), state: o.state, done: o.settled, error: o.error.clone(), result_json: o.result.clone() }
+}
+
+pub struct Book {
+    pub ops: Map<str, Op>,
+    /// Who waits, the oldest first.
+    priv queue: Vec<str>,
+    priv slots: Map<str, u32>,
+    /// By key: how many read it, or -1 for one that has it alone.
+    priv held: Map<str, i64>,
+    /// The server stops: what ends now is not written down as ended, but as interrupted at the next start.
+    pub draining: bool,
+    pub bytes: u64,
+}
+
+pub fn Book.new() -> Book { Book { ops: Map.new(), queue: [], slots: Map.new(), held: Map.new(), draining: false, bytes: 0 } }
+
+/// One key once: alone wins.
+priv fn merged(locks: Vec<Lock>) -> Vec<Lock> {
+    let out: Vec<Lock> = []
+    for l in locks {
+        let known = false
+        for i in 0..out.len() { if out[i].key == l.key { known = true; if l.alone { out[i].alone = true } } }
+        if !known { out.push(l.clone()) }
+    }
+    out
+}
+
+pub fn Book.add(mut b: Book, move o: Op) {
+    let id = o.id.clone()
+    o.locks = merged(o.locks)
+    b.queue.push(id.clone())
+    b.ops.insert(id, move o)
+}
+
+priv fn Book.is_free(b: Book, l: Lock) -> bool {
+    let n: i64 = b.held.lookup(l.key) ?? 0
+    if l.alone { n == 0 } else { n >= 0 }
+}
+
+/// What starts now, in the order in which it was asked for. `limit` gives how many of a domain may run together. Who waits
+/// for a lock keeps its place: nobody who came later takes that lock before it. It holds no slot while it waits.
+pub fn Book.start(mut b: Book, now_s: i64, now_ms: u64, limit: str -> u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let wanted: Vec<str> = []
+    let left: Vec<str> = []
+    for id in b.queue.clone() {
+        let .Some((locks, domain)) = b.needs_of(id) else { continue }
+        let waits = ""
+        for l in locks { if waits == "" && (wanted.contains(l.key) || !b.is_free(l)) { waits = "waiting for lock ${l.key}" } }
+        if waits == "" {
+            let n = b.slots.lookup(domain) ?? 0
+            let most = limit(domain)
+            if n.to_u64() >= most { waits = "waiting for a $domain slot ($most running)" }
+        }
+        if waits != "" {
+            for l in locks { wanted.push(l.key.clone()) }
+            let _ = b.ops.modify(id) { mut x => x.progress = .Some(sal.shared.OpProgress { step: waits.clone(), done: 0, total: 0 }) }
+            left.push(id.clone())
+            continue
+        }
+        for l in locks { let n = b.held.lookup(l.key) ?? 0; b.held.insert(l.key.clone(), if l.alone { -1 } else { n + 1 }) }
+        b.slots.insert(domain.clone(), (b.slots.lookup(domain) ?? 0) + 1)
+        let _ = b.ops.modify(id) { mut x => x.state = .Running; x.progress = .None; x.started_at = .Some(now_s); x.started_ms = now_ms }
+        out.push(id.clone())
+    }
+    b.queue = left
+    out
+}
+
+/// What it locks, and its domain. Never copy an operation as a whole: its log can be megabytes.
+priv fn Book.needs_of(b: Book, id: str) -> Option<(Vec<Lock>, str)> { if b.ops.get_view(id) is .Some(o) { .Some((o.locks.clone(), o.domain())) } else { .None } }
+
+priv fn Book.unlock(mut b: Book, locks: Vec<Lock>) {
+    for l in locks {
+        let n: i64 = b.held.lookup(l.key) ?? 0
+        if l.alone || n <= 1 { let _ = b.held.remove(l.key) } else { b.held.insert(l.key.clone(), n - 1) }
+    }
+}
+
+priv fn Book.free_slot(mut b: Book, domain: str) {
+    let n = b.slots.lookup(domain) ?? 0
+    if n <= 1 { let _ = b.slots.remove(domain) } else { b.slots.insert(domain.clone(), n - 1) }
+}
+
+/// Its worker is ready with it: the slot and the locks are free again.
+pub fn Book.release(mut b: Book, id: str) {
+    let .Some((locks, domain)) = b.needs_of(id) else { return }
+    let given_up = false
+    if b.ops.get_view(id) is .Some(o) { given_up = o.abandoned }
+    b.unlock(locks)
+    if !given_up { b.free_slot(domain) }
+    let _ = b.ops.modify(id) { mut x => x.locks = []; x.abandoned = false }
+}
+
+/// Its worker does not come back: others may have its slot, but not what it locked.
+pub fn Book.abandon(mut b: Book, id: str) {
+    let .Some((_, domain)) = b.needs_of(id) else { return }
+    b.free_slot(domain)
+    let _ = b.ops.modify(id) { mut x => x.abandoned = true }
+}
+
+/// Asks it to stop. True: it only waited, so it is over, and whoever asked has to write that down.
+pub fn Book.cancel(mut b: Book, id: str, now_ms: u64) -> bool {
+    let waited = b.queue.contains(id)
+    if waited { b.queue = [q.clone() for q in b.queue if q != id] }
+    let _ = b.ops.modify(id) { mut x => if !is_final(x.state) && x.cancel_ms == 0 { x.cancel_ms = now_ms; if !waited { x.state = .Cancelling } else { x.locks = [] } } }
+    waited
+}
+
+/// The running ones whose own time is up are asked to stop. Gives their ids.
+pub fn Book.time_out(mut b: Book, now_ms: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    b.ops.for_each_mut() { id, mut x =>
+        if x.state is .Running && x.timeout_ms > 0 && now_ms >= x.started_ms + x.timeout_ms {
+            x.timed_out = true
+            x.cancel_ms = now_ms
+            x.state = .Cancelling
+            out.push(id.clone())
+        }
+    }
+    out
+}
+
+/// Those that were asked to stop longer than `after_ms` ago and still run.
+pub fn Book.stuck(b: Book, now_ms: u64, after_ms: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    b.ops.for_each() { id, o => if o.state is .Cancelling && !o.abandoned && !o.settled && o.cancel_ms > 0 && now_ms > o.cancel_ms + after_ms { out.push(id.clone()) } }
+    out
+}
+
+/// Adds lines, with what is secret taken out. Gives what was added; nothing when it is over already.
+pub fn Book.log(mut b: Book, id: str, level: machine.Level, origin: machine.Origin, src: str, msg: str, now_s: i64) -> Vec<machine.Line> {
+    let out: Vec<machine.Line> = []
+    let (before, after): (u64, u64) = (0, 0)
+    let _ = b.ops.modify(id) { mut o =>
+        if !o.settled && (origin != machine.Origin.Log || level.rank() >= o.least.rank()) {
+            let text = msg.clone()
+            for s in o.secrets { text = machine.redact(text, s) }
+            before = o.lines.bytes
+            out = o.lines.push(level, origin, src, text, now_s)
+            after = o.lines.bytes
+        }
+    }
+    b.bytes = b.bytes + after - before
+    out
+}
+
+pub fn Book.remove(mut b: Book, id: str) { if b.ops.remove(id) is .Some(o) { b.bytes -= o.lines.bytes } }
+
+/// Forgets what is over and past its time, and above the limits the oldest: good ones first, then failures.
+pub fn Book.sweep(mut b: Book, now_s: i64, most: u64, most_bytes: u64) {
+    let old: Vec<(bool, i64, str)> = []
+    let gone: Vec<str> = []
+    b.ops.for_each() { id, o =>
+        if o.settled && o.locks.is_empty() { if (o.expires_at ?? 0) <= now_s { gone.push(id.clone()) } else { old.push((o.error is .Some(_), o.finished_at ?? 0, id.clone())) } }
+    }
+    for id in gone { b.remove(id) }
+    old.sort_by() { x, y => if x.0 != y.0 { if x.0 { .Greater } else { .Less } } else { x.1.cmp(y.1) } }
+    let left = old.len()
+    for (_, _, id) in old {
+        if left <= most && b.bytes <= most_bytes { break }
+        b.remove(id)
+        left -= 1
+    }
+}
+
+pub fn Book.stats(b: Book) -> sal.op.OpStats {
+    let s = sal.op.OpStats { running: 0, queued: 0, finished: 0, archive_pending: 0, buffer_bytes: b.bytes, per_domain: Map.new() }
+    b.ops.for_each() { _, o =>
+        match o.state {
+            .Running | .Cancelling => { s.running += 1; let d = o.domain(); s.per_domain.insert(d.clone(), (s.per_domain.lookup(d) ?? 0) + 1) },
+            .Queued => s.queued += 1,
+            _ => s.finished += 1,
+        }
+    }
+    s
+}

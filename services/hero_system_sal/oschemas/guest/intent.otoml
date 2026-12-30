@@ -1,0 +1,110 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "guest"
+summary = "Guest Heroes for another router: create, start, inspect and remove its own guest containers on this box's engine."
+source_hash = "sha256:a796e1222df8d171c8a65ccfbc630c69f3ab4a6f4ebcda786e7231de6e544e84"
+
+purposes = [
+  "spin up a guest hero for another router",
+  "delete a guest container and its data volume",
+  "launch a new guest from the hero_os_minimal image",
+  "halt the guest that is not responding",
+  "how can I get engine info for the guest domain",
+  "can I see the state of my guest hero",
+  "which guests are owned by my router",
+  "the guest creation operation is stuck in queued",
+  "my guest container shows as not existing",
+  "guest start failed because the image is missing",
+  "I must have a guest hero ready for my peer",
+  "I must clean up all my guest containers and volumes",
+  "my router hit the guest limit and cannot create more",
+  "our guest hero for the external router is down",
+  "guest engine connectivity lost, cannot check anything",
+  "check guest readiness key",
+  "create guest hero_p_deadbeef with token secret123",
+  "remove guest hero_p_cafebabe and its volume",
+  "create guest with autoupdate on and 1 CPU",
+  "start all guests belonging to this caller",
+]
+
+[[method]]
+name    = "guest_engine_info"
+summary = "Facts of this box's engine"
+purposes = [
+  "show me the engine info for guest containers",
+  "what engine version runs my guests",
+  "the engine for guests seems unreachable",
+  "what hardware runs the guest containers on this box",
+  "tell me the runtime version of the container host",
+]
+
+[[method]]
+name    = "guest_create"
+summary = "Make a guest container (not started)"
+purposes = [
+  "set the autoupdate flag on the new guest container",
+  "create a guest container with a custom hostname",
+  "prepare a guest container without launching it",
+  "activate my guest container hero_w_deadc0de",
+  "build a guest container with 1 CPU and 512MB memory",
+]
+[[method.not_for]]
+text = "create an arbitrary container with its own spec"
+see  = "hero_system_sal.container.container_create"
+
+[[method]]
+name    = "guest_start"
+summary = "Start a guest of the caller"
+purposes = [
+  "start the guest hero_p_abc123",
+  "can I start a guest that is stopped",
+  "guest start returned false, but it should be running",
+  "I must boot up my guest hero",
+  "start guest hero_w_deadc0de now",
+]
+
+[[method]]
+name    = "guest_inspect"
+summary = "State and ready key of a guest of the caller"
+purposes = [
+  "what is the container state of my guest",
+  "remove my guest container but keep its storage",
+  "I need to confirm that my guest container exists on the host",
+  "show me the readiness key of my peer's container",
+  "display the state and ready key of my guest container",
+]
+
+[[method]]
+name    = "guest_remove"
+summary = "Force-remove a guest of the caller, volume=true also its volume"
+purposes = [
+  "delete my guest container if it exists",
+  "how do I delete a guest container",
+  "guest remove returned false, the guest does not exist",
+  "I need to completely remove my guest including its data",
+  "erase my peer's container and its attached storage",
+]
+
+[[method]]
+name    = "guest_op_get"
+summary = "An op guest_create started for the caller, as op.op_get"
+purposes = [
+  "get the operation status for my guest create",
+  "how do I check the result of a guest create operation",
+  "retrieve the status of my container creation operation",
+  "I must see if my guest creation finished",
+  "pull the status of the container setup operation",
+]
+
+[[method]]
+name    = "guest_op_wait"
+summary = "Wait on an op guest_create started for the caller, as op.op_wait"
+purposes = [
+  "wait for the guest create operation to finish",
+  "can I block until my guest is created",
+  "suspend my script until the container creation completes",
+  "I wish to wait for the guest creation to complete",
+  "hold execution until the container setup operation completes",
+]

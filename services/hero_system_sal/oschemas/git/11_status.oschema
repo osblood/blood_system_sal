@@ -1,0 +1,47 @@
+# hero_system_sal.git — work tree & index status
+
+service GitServiceStatus {
+  description: "Work tree and index status plus tree fingerprinting."
+
+  status(input: GitStatusReq)      -> GitStatus           # changed, staged and untracked paths with branch, ahead/behind and clean flag; the cheap way to see what changed
+  status_fingerprint(input: GitAt) -> GitMaybe @readonly  # short hash of the work tree state to detect change; ?=not a repo state
+}
+
+# normal=untracked dir collapsed | all=every file
+GitListing = "no" | "normal" | "all"
+
+# Status options: paths, untracked/ignored listing, renames, counts
+GitStatusReq = {
+  at:           GitAt       # repository
+  paths?:       [str]       # rel to at.path; ?=all
+  scope?:       GitScope
+  untracked?:   GitListing  # ?="normal"
+  ignored?:     GitListing  # ?="no"
+  renames?:     bool        # ?=true
+  line_counts?: bool        # tracked vs HEAD; ?=false
+  fingerprint?: bool        # ?=false
+  limit?:       u32         # ?=0=all
+}
+
+# One changed path in the status
+GitStatusEntry = {
+  path:        str  # rel to root
+  orig_path?:  str  # rename source
+  code:        str  # porcelain v1 XY
+  insertions?: u32  # added lines; only with line_counts
+  deletions?:  u32  # removed lines; only with line_counts
+}
+
+# Branch, ahead/behind and changed paths of a work tree
+GitStatus = {
+  branch?:       str               # ?=detached
+  head?:         str               # ?=unborn
+  upstream?:     str               # tracked upstream; ?=none
+  upstream_gone: bool              # true=upstream branch was deleted on the remote
+  ahead:         u32               # commits not on upstream
+  behind:        u32               # commits missing from upstream
+  clean:         bool              # true=no changes, none untracked
+  entries:       [GitStatusEntry]  # changed paths
+  truncated:     bool              # true=limit cut the list
+  fingerprint?:  str               # hash of the work tree state; only when requested
+}

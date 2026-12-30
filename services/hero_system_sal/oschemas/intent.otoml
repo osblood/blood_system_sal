@@ -1,0 +1,29 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "hero_system_sal"
+summary = "Typed, asynchronous system abstraction layer: filesystem, processes, commands, operations with logs"
+source_hash = "sha256:2066617b14912ed3c6cc49c10aeecbf522df8c0af488df6eb380835433540e20"
+
+purposes = [
+  "Create a tar archive of my project folder",
+  "Run a shell command on the remote server",
+  "Install the nginx package on the remote host",
+  "Fetch the latest Rust toolchain from the build farm",
+  "How much free space is left on the btrfs pool?",
+  "Is the network interface eth0 up?",
+  "Why is my container not starting?",
+  "My build failed because of a missing dependency",
+  "The disk is full, I need to delete old build artifacts",
+  "Kill the hanging PHP-FPM worker process",
+  "Set up a git hook to run tests before each commit",
+  "Launch a guest container for the development environment",
+  "How do I start the hero_system_sal daemon?",
+  "What is the command to list all available operations?",
+  "Update the log level in the service configuration",
+  "List all files in the /var/log directory modified in the last hour",
+  "List all shared folders on the system",
+  "Find all build artifacts larger than 100 MB in the output directory",
+  "Create a btrfs snapshot of the home subvolume before system update",
+  "Add a new system user for the database service",
+]

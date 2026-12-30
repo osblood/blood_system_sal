@@ -1,0 +1,81 @@
+/// Between the errors of the machine and those of a call.
+namespace sal.engine
+
+pub fn code_of(c: machine.Code) -> sal.shared.ErrorCode {
+    match c {
+        .InvalidInput => .InvalidInput, .NotFound => .NotFound, .AlreadyExists => .AlreadyExists, .Forbidden => .Forbidden,
+        .PathDenied => .PathDenied, .NotSupported => .NotSupported, .Conflict => .Conflict, .InputRequired => .InputRequired,
+        .DependencyUnavailable => .DependencyUnavailable, .ToolMissing => .ToolMissing, .ProcessFailed => .ProcessFailed,
+        .Timeout => .Timeout, .Cancelled => .Cancelled, .Interrupted => .Interrupted, .OpNotFinished => .OpNotFinished,
+        .Disabled => .Disabled, .Internal => .Internal,
+    }
+}
+
+pub fn code_from(c: sal.shared.ErrorCode) -> machine.Code {
+    match c {
+        .InvalidInput => .InvalidInput, .NotFound => .NotFound, .AlreadyExists => .AlreadyExists, .Forbidden => .Forbidden,
+        .PathDenied => .PathDenied, .NotSupported => .NotSupported, .Conflict => .Conflict, .InputRequired => .InputRequired,
+        .DependencyUnavailable => .DependencyUnavailable, .ToolMissing => .ToolMissing, .ProcessFailed => .ProcessFailed,
+        .Timeout => .Timeout, .Cancelled => .Cancelled, .Interrupted => .Interrupted, .OpNotFinished => .OpNotFinished,
+        .Disabled => .Disabled, .Internal => .Internal,
+    }
+}
+
+/// JSON without the members that are `null`: what is not there is left out.
+pub fn without_nulls(json: str) -> str {
+    let b = std.bytes.of_str(json)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '"' { out.push_byte(b[i]); i += 1; continue }
+        let end = i + 1
+        while end < b.len() && b[end] != '"' { end += if b[end] == '\\' { 2 } else { 1 } }
+        end += 1
+        if b.view_of()[std.num.min(end, b.len())..std.num.min(end + 5, b.len())] == std.bytes.of_str(":null").view_of() {
+            i = end + 5
+            // The comma behind it goes too, or else the one before it.
+            if i < b.len() && b[i] == ',' { i += 1 } else if out.len() > 0 && out.view_of()[out.len() - 1] == ',' { let kept = out.view_of()[0..out.len() - 1].to_vec(); out.clear(); out.push_bytes(kept) }
+            continue
+        }
+        out.push_bytes(b.view_of()[i..end])
+        i = end
+    }
+    out.to_str() catch { _ => json.clone() }
+}
+
+priv fn some(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }
+
+pub fn op_error(t: machine.Trouble) -> sal.shared.OpError {
+    sal.shared.OpError { code: code_of(t.code), message: t.message.clone(), step: some(t.step), cause: if t.cause.is_empty() { .None } else { .Some(t.cause.clone()) }, exit_code: t.exit_code, hint: some(t.hint) }
+}
+
+/// A call that failed, with the whole error as its data: a caller reads the class there.
+pub fn fault_of(e: sal.shared.OpError) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: code_from(e.code).rpc(), text: e.message.clone(), data: .Some(std.json.encode(e)) } }
+pub fn fault(t: machine.Trouble) -> rpcbin.Fault { fault_of(op_error(t)) }
+
+pub fn level_of(l: sal.shared.LogLevel) -> machine.Level { match l { .Trace => .Trace, .Debug => .Debug, .Info => .Info, .Notice => .Notice, .Warning => .Warning, .Error => .Error } }
+pub fn level_out(l: machine.Level) -> sal.shared.LogLevel { match l { .Trace => .Trace, .Debug => .Debug, .Info => .Info, .Notice => .Notice, .Warning => .Warning, .Error => .Error } }
+pub fn level_word(l: machine.Level) -> str { match l { .Trace => "trace", .Debug => "debug", .Info => "info", .Notice => "notice", .Warning => "warning", .Error => "error" } }
+pub fn level_named(s: str) -> Option<machine.Level> {
+    match s.trim().lower() { "trace" => .Some(.Trace), "debug" => .Some(.Debug), "info" => .Some(.Info), "notice" => .Some(.Notice), "warning" | "warn" => .Some(.Warning), "error" => .Some(.Error), _ => .None }
+}
+pub fn origin_out(o: machine.Origin) -> sal.shared.LogStream { match o { .Log => .Log, .Stdout => .Stdout, .Stderr => .Stderr } }
+
+pub fn line_out(l: machine.Line) -> sal.shared.OpLogLine {
+    sal.shared.OpLogLine { seq: l.seq, at: rpcbin.Time { secs: l.at }, level: level_out(l.level), stream: origin_out(l.origin), src: l.src.clone(), msg: l.msg.clone() }
+}
+
+pub fn state_word(s: sal.shared.OpState) -> str { match s { .Queued => "queued", .Running => "running", .Cancelling => "cancelling", .Succeeded => "succeeded", .Failed => "failed", .Cancelled => "cancelled" } }
+
+pub fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
+
+priv const LETTERS: str = "abcdefghijkmnpqrstuvwxyz23456789"
+
+/// A short id that nobody guesses by accident, such as `op_7k2m9xq4ab`.
+pub fn new_id(prefix: str) -> str needs { std.sys.Random } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(10) catch { _ => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    let out = "${prefix}_"
+    for b in bytes { let i = (b % 32).to_u64(); out.push(LETTERS[i..i + 1]) }
+    out
+}

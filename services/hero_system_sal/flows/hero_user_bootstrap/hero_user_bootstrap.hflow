@@ -1,0 +1,78 @@
+# Prepare a Linux host for Hero multi-user isolation and provision a Hero user
+# account with optional sudo, cgroup memory/CPU limits and a Mycelium network
+# namespace.
+#
+# Runs `user_host_verify` first (read-only). Only when the host fails readiness
+# checks and `bootstrap_host` is true does it run `user_host_bootstrap`. Then
+# creates or updates the user via `user_create` and returns its live status.
+flow hero_user_bootstrap "Bootstrap host and provision a Hero user"
+folder hero_system_sal
+on_failure fail_fast
+
+# Login name for the Hero user (lowercase letters, digits, _ or -).
+input name: string
+# Bootstrap the Linux host (cgroup v2, /etc/hero, IPv6 forwarding) if not ready.
+input bootstrap_host: bool = true
+# Grant passwordless sudo via /etc/sudoers.d/<name>.
+input sudo: bool = false
+# Cgroup memory cap (e.g. 8G, 512M); empty = no memory cap.
+input memory: string = ''
+# Cgroup CPU quota as a whole percentage (e.g. 200% = 2 cores); empty = no cap.
+input cpu: string = ''
+# Provision an isolated network namespace with a Mycelium IPv6 address.
+input mycelium: bool = true
+# Delete and recreate the user if it already exists.
+input reset: bool = false
+
+# Read-only check of host prerequisites (cgroup v2, /etc/hero, IPv6 forwarding).
+host_check = hero_system_sal.user.user_host_verify()
+
+# Decide whether the host needs bootstrapping.
+need_boot = branch
+    bootstrap: bootstrap_host && !(has(host_check.ok) ? host_check.ok : false)
+    skip: else
+
+# Bootstrap the host only when checks failed and bootstrap_host is enabled.
+boot_op = hero_system_sal.user.user_host_bootstrap(op={title='bootstrap hero host'})
+    when need_boot.bootstrap
+
+boot_wait = hero_system_sal.op.op_wait(req={op_id=boot_op.op_id, timeout_ms=60000})
+    when need_boot.bootstrap
+    timeout 75s
+    no retry
+    expect boot_wait.state != 'queued' && boot_wait.state != 'running' && boot_wait.state != 'cancelling'
+
+boot_res = hero_system_sal.user.user_host_bootstrap_result(op_id=boot_op.op_id)
+    when need_boot.bootstrap
+    after boot_wait
+
+host_ready = join need_boot
+    bootstrap: boot_res
+    skip: host_check
+
+# Create or update the Hero user account.
+create_op = hero_system_sal.user.user_create(req={cpu=cpu, memory=memory, mycelium=mycelium, name=name, reset=reset, sudo=sudo})
+    after host_ready
+
+create_wait = hero_system_sal.op.op_wait(req={op_id=create_op.op_id, timeout_ms=60000})
+    timeout 75s
+    no retry
+    expect create_wait.state != 'queued' && create_wait.state != 'running' && create_wait.state != 'cancelling'
+
+create_late = hero_system_sal.op.op_get(op_id=create_op.op_id)
+    when create_wait.failed
+    retry 20 backoff 2s max 20s
+    expect create_late.state != 'queued' && create_late.state != 'running' && create_late.state != 'cancelling'
+
+create_settled = join create_wait
+    ok: create_wait
+    failed: create_late
+
+user_res = hero_system_sal.user.user_create_result(op_id=create_op.op_id)
+    after create_settled
+
+output user = user_res.name
+output uid = user_res.uid
+output home = user_res.home
+output healthy = user_res.healthy
+output mycelium_addr = user_res.mycelium_addr

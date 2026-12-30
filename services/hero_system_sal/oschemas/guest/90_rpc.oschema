@@ -1,0 +1,34 @@
+# hero_system_sal.guest — RPCs
+#
+# Why a domain of its own: a router that runs guest Heroes here is granted
+# this domain only, never `container`. container_create allows privileged
+# containers, host mounts and devices, and container_remove and
+# container_inspect act on any container of the engine, the org Heroes'
+# own included. Every method here is safe by construction:
+#   - guest_create builds the spec itself: env HERO_ROUTER_PUBLIC_PORT=0,
+#     HERO_PROC_PUBLIC_PORT=0, ADMINS=<caller key>, HERO_LABEL=deployer:<token>,
+#     HERO_BUS_PEERS, HERO_AUTOUPDATE; one volume "<name>_hero" at /hero;
+#     /dev/net/tun and NET_ADMIN; unprivileged; default network; no ports;
+#     memory and CPUs capped (1 GiB, 2); the local engine only.
+#   - one router has at most GUEST_MAX_PER_ROUTER guests here (a
+#     setting of the box, default 24), counted by hero.guest.owner, running or not.
+#   - start, inspect, remove and the op calls act only on containers (and
+#     ops) of the caller: hero.guest=1 and hero.guest.owner=<caller key>.
+#     Another's guest, or any other container, reads as absent.
+# The caller is the router key hero_router stamps on a call it relays from
+# another router (X-Hero-Peer, ctx.peer). A call without one, such as the
+# box's own, is refused by guest_create, guest_start, guest_remove and the op
+# calls, and sees no guests: the box uses the `container` domain.
+
+service GuestService {
+  version:     "0.1.0"
+  description: "Guest Heroes for another router: create, start, inspect and remove its own guest containers on this box's engine."
+
+  guest_engine_info()                -> container:EngineInfo  # facts of this box's engine; error if none reachable
+  guest_create(req: GuestCreateReq)  -> shared:OpRef          # make a guest container (not started); an existing guest of the caller answers its id; ASYNC→guest_op_wait
+  guest_start(req: GuestRef)         -> bool                  # start a guest of the caller; false=already running
+  guest_inspect(req: GuestRef)       -> GuestInfo             # state and ready key of a guest of the caller; exists=false otherwise
+  guest_remove(req: GuestRemoveReq)  -> bool                  # force-remove a guest of the caller, volume=true also its volume; false=nothing of the caller there
+  guest_op_get(op_id: str)           -> op:OpInfo             # an op guest_create started for the caller, as op.op_get
+  guest_op_wait(req: op:OpWaitReq)   -> op:OpInfo             # wait on an op guest_create started for the caller, as op.op_wait
+}

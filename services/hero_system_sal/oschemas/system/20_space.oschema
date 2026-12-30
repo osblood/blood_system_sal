@@ -1,0 +1,51 @@
+# hero_system_sal.system — disk usage types
+
+# build=CACHEDIR.TAG/.rustc_info.json/PATH_BUILD | cache=system cache | temp=tmp | hero=Hero paths | files=user files
+SpaceKind = "build" | "cache" | "temp" | "hero" | "files"
+
+# A directory or file with its size on disk
+SpaceEntry = {
+  path:        str        # abs
+  name:        str        # display name
+  bytes:       u64        # bytes on disk (hard links counted once)
+  files:       u64        # file count
+  kind:        SpaceKind  # what it is, decides if regenerable
+  regenerable: bool       # true for build/cache/temp
+  grew_hour?:  i64        # bytes delta vs ~1h ago
+  grew_day?:   i64        # bytes delta vs ~1d ago
+}
+
+# A named place with its largest children
+SpacePlace = {
+  label:    str           # place name
+  entry:    SpaceEntry    # the place itself
+  children: [SpaceEntry]  # max 8 largest
+}
+
+# Disk space report: volumes, places, biggest and fastest-growing entries
+SpaceReport = {
+  at:          otime         # 0=no measurement yet
+  took_ms:     u64           # ms
+  scanning:    bool          # true=a scan is running
+  started_at?: otime         # start of the running scan
+  volumes:     [Volume]      # volumes
+  places:      [SpacePlace]  # well-known places
+  largest:     [SpaceEntry]  # max 15
+  grew:        [SpaceEntry]  # max 8
+  unreadable:  u64           # entries that could not be read
+  free_hour?:  i64           # bytes delta on home volume vs ~1h
+  free_day?:   i64           # bytes delta on home volume vs ~1d
+}
+
+# Path to delete to free disk space
+FreeInput = {
+  path: str               # must have regenerable=true in system_space
+  op?:  shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Space freed
+FreeResult = {
+  path:  str  # path removed
+  freed: u64  # bytes
+  files: u64  # files removed
+}

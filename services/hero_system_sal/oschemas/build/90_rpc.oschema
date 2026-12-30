@@ -1,0 +1,13 @@
+# hero_system_sal.build — RPCs
+
+service BuildService {
+  version:     "0.1.0"
+  description: "In-process repo builds, reports, logs and artifact retrieval."
+
+  build_run(input: BuildReq)                  -> shared:OpRef       # ASYNC→build_run_result; 1/repo
+  build_run_result(op_id: str)                -> BuildResult        # BuildResult of a finished build_run
+  build_status(id: str)                       -> BuildStatus        # state, commit and progress of a build by op id
+  build_logs(input: BuildLogsReq)             -> BuildLogs          # last lines of a build's output
+  build_artifacts(id: str)                    -> [BuildArtifact]    # requires succeeded
+  build_artifacts_fetch(input: BuildFetchReq) -> [FetchedArtifact]  # copy artifacts of a build into dest_dir
+}

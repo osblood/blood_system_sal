@@ -1,0 +1,85 @@
+# hero_system_sal.container — RPCs
+
+service ContainerService {
+  version:     "0.1.0"
+  description: "Docker-API containers, images, volumes, networks, remote SSH forwards and solutions."
+
+  # ── engine ──
+  engine_info(target: ContainerTarget)                -> EngineInfo          # facts and version of the engine; error if none reachable
+  engine_deploy(req: EngineDeployReq)                 -> shared:OpRef        # find or install a Docker/Podman engine here or over SSH and forward its socket; ASYNC→engine_deploy_result
+  engine_deploy_result(op_id: str)                    -> EngineDeployResult  # typed result of a finished engine_deploy
+  engine_forward_list()                               -> [EngineForward]     # engine socket forwards in place
+  engine_forward_close(name: str)                     -> bool                # stop a forward by name
+
+  # ── containers ──
+  container_list(req: ContainerListReq)               -> [ContainerSummary]    # containers, running only unless all=true
+  container_inspect(req: ContainerRef)                -> ContainerDetail       # full detail of one container by id or name
+  container_inspect_raw(req: ContainerRef)            -> str                   # raw engine JSON (debug only)
+  container_stats(req: ContainerRef)                  -> ContainerStats        # ~1s sample; conflict if stopped
+  container_create(req: ContainerSpec)                -> shared:OpRef          # create a container from an image, optionally start it; ASYNC→container_create_result
+  container_create_result(op_id: str)                 -> ContainerCreated      # typed result of a finished container_create
+  container_run(req: ContainerRunReq)                 -> shared:OpRef          # create and start a container, optionally wait for exit and return its output; ASYNC→container_run_result
+  container_run_result(op_id: str)                    -> ContainerRunResult    # typed result of a finished container_run
+  container_start(req: ContainerRef)                  -> bool                  # false=already running
+  container_stop(req: ContainerStopReq)               -> bool                  # false=already stopped
+  container_restart(req: ContainerStopReq)            -> bool                  # stop then start; timeout as container_stop
+  container_kill(req: ContainerKillReq)               -> bool                  # signal a container; default kill
+  container_pause(req: ContainerRef)                  -> bool                  # freeze all processes
+  container_unpause(req: ContainerRef)                -> bool                  # resume a paused container
+  container_remove(req: ContainerRemoveReq)           -> bool                  # delete a container; force=remove while running
+  container_logs(req: ContainerLogsReq)               -> ContainerLogs         # stdout and stderr, optionally last N lines
+  container_prune(target: ContainerTarget)            -> PruneResult           # removes stopped containers
+  container_exec(req: ContainerExecReq)               -> shared:OpRef          # run a command inside a running container, no shell; ASYNC→container_exec_result
+  container_exec_result(op_id: str)                   -> ContainerExecResult   # typed result of a finished container_exec
+  container_export(req: ContainerExportReq)           -> shared:OpRef          # write a container's filesystem to a tar file; ASYNC→container_export_result
+  container_export_result(op_id: str)                 -> FileResult            # typed result of a finished container_export
+  container_archive_get(req: ContainerArchiveGetReq)  -> shared:OpRef          # copy a path out of a container into a tar on the host; ASYNC→container_archive_get_result
+  container_archive_get_result(op_id: str)            -> FileResult            # typed result of a finished container_archive_get
+  container_archive_put(req: ContainerArchivePutReq)  -> shared:OpRef          # unpack a host tar into a directory inside a container; ASYNC→container_archive_put_result
+  container_archive_put_result(op_id: str)            -> FileResult            # typed result of a finished container_archive_put
+  container_commit(req: ContainerCommitReq)           -> ImageResult           # save a container as an image; blocking
+  container_clone(req: ContainerCloneReq)             -> shared:OpRef          # duplicate a container with fresh hostname, IP and ports; ASYNC→container_clone_result
+  container_clone_result(op_id: str)                  -> ContainerCloneResult  # typed result of a finished container_clone
+
+  # ── images ──
+  image_list(req: ImageListReq)                       -> [ImageSummary]  # images, intermediate ones only with all=true
+  image_inspect(req: ImageRef)                        -> ImageDetail     # detail of one image
+  image_inspect_raw(req: ImageRef)                    -> str             # raw engine JSON (debug only)
+  image_pull(req: ImagePullReq)                       -> shared:OpRef    # download an image from its registry; ASYNC→image_pull_result
+  image_pull_result(op_id: str)                       -> ImageResult     # typed result of a finished image_pull
+  image_push(req: ImagePushReq)                       -> shared:OpRef    # upload an image to its registry; ASYNC→image_push_result
+  image_push_result(op_id: str)                       -> ImageResult     # typed result of a finished image_push
+  image_tag(req: ImageTagReq)                         -> bool            # add repo:tag to an image
+  image_remove(req: ImageRemoveReq)                   -> [str]           # deleted ids
+  image_save(req: ImageSaveReq)                       -> shared:OpRef    # write images to a docker-archive tar; ASYNC→image_save_result
+  image_save_result(op_id: str)                       -> FileResult      # typed result of a finished image_save
+  image_load(req: ImageLoadReq)                       -> shared:OpRef    # load images from a docker-archive tar; ASYNC→image_load_result
+  image_load_result(op_id: str)                       -> [str]           # image references loaded
+  image_import(req: ImageImportReq)                   -> shared:OpRef    # create an image from a root filesystem tar; ASYNC→image_import_result
+  image_import_result(op_id: str)                     -> ImageResult     # typed result of a finished image_import
+  image_build(req: ImageBuildReq)                     -> shared:OpRef    # build an image from a Dockerfile and context directory; ASYNC→image_build_result
+  image_build_result(op_id: str)                      -> ImageResult     # typed result of a finished image_build
+  image_prune(target: ContainerTarget)                -> PruneResult     # removes dangling images
+
+  # ── volumes & networks ──
+  volume_list(target: ContainerTarget)                -> [VolumeInfo]   # volumes of the engine
+  volume_create(req: VolumeCreateReq)                 -> VolumeInfo     # create a named volume
+  volume_remove(req: VolumeRemoveReq)                 -> bool           # delete a named volume and its data; force when a container still uses it
+  network_list(target: ContainerTarget)               -> [NetworkInfo]  # networks of the engine
+  network_create(req: NetworkCreateReq)               -> NetworkInfo    # create a container network, optionally internal or with a CIDR subnet
+  network_remove(req: NetworkRef)                     -> bool           # delete a network; fails while containers are attached
+
+  # ── solutions ──
+  solution_services(refresh: bool)                    -> [SolutionService]  # refresh=bypass 10m cache
+  solution_build(req: SolutionBuildReq)               -> SolutionRun        # starts/returns container_solutions_builder run
+  solution_status(target: ContainerTarget)            -> SolutionStatus     # latest build run, history and which solution images exist
+  solution_forget(run_sid?: str)                      -> [str]              # ?=all; stops active run, keeps images
+  solution_start(req: SolutionStartReq)               -> shared:OpRef       # run a box (container) from a Hero solution image; ASYNC→solution_start_result
+  solution_start_result(op_id: str)                   -> SolutionBox        # typed result of a finished solution_start
+  solution_export(req: SolutionExportReq)             -> shared:OpRef       # export a solution box or image to a tgz file; ASYNC→solution_export_result
+  solution_export_result(op_id: str)                  -> FileResult         # typed result of a finished solution_export
+  solution_import(req: SolutionImportReq)             -> shared:OpRef       # import a solution tgz from a path or URL; ASYNC→solution_import_result
+  solution_import_result(op_id: str)                  -> [str]              # image references imported
+  solution_stage(req: SolutionStageReq)               -> shared:OpRef       # ASYNC→solution_stage_result; internal runner
+  solution_stage_result(op_id: str)                   -> SolutionJob        # typed result of a finished solution_stage
+}

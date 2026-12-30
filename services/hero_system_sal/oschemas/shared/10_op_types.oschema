@@ -1,0 +1,49 @@
+# hero_system_sal.shared — operation types
+
+# Common options of every ASYNC method: wait, keep, title, log level
+OpOptions = {
+  wait_ms?:      u64       # ms to block before return (max 30000); ?=0
+  keep?:         bool      # archive on success (errors always archived); ?=false
+  retention_ms?: u64       # ms in memory after finish, rounded up to s; ?=config default
+  title?:        str       # ?=""=auto
+  log_level?:    LogLevel  # ?="info"
+  tags?:         [str]     # free labels to find the op later
+}
+
+# Structured failure of an operation
+OpError = {
+  code:       ErrorCode  # error class
+  message:    str        # what went wrong
+  step?:      str        # failed phase
+  cause?:     [str]      # outermost first
+  exit_code?: i32        # child process
+  hint?:      str        # what to try next
+  log_seq?:   u64        # first error line seq
+}
+
+# Handle returned by every ASYNC method; result via the matching *_result method
+OpRef = {
+  op_id:        str      # id to poll or wait on
+  kind:         str      # "<domain>.<method>"
+  state:        OpState  # current state
+  done:         bool     # true=finished
+  error?:       OpError  # failure; ?=none
+  result_json?: str      # JSON; set on succeeded
+}
+
+# Step counter of an operation
+OpProgress = {
+  step:  str  # step description
+  done:  u64  # steps completed, or bytes of a transfer
+  total: u64  # 0=unknown
+}
+
+# One log line of an operation
+OpLogLine = {
+  seq:    u64        # 1-based, SSE event id
+  at:     otime      # time
+  level:  LogLevel   # severity
+  stream: LogStream  # origin of the line
+  src:    str        # emitting component
+  msg:    str        # single line, ANSI stripped, secrets masked
+}

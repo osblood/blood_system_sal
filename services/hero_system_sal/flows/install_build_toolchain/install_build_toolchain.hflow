@@ -1,0 +1,81 @@
+# Provision a Hero build host with its pinned toolchain: base packages, Rust,
+# sccache, Dioxus CLI and musl cross-compilation tools.
+#
+# Probes each tool first so already-installed tools are skipped cleanly.
+# Independent installs run in parallel (`base`, `rust`, `sccache`,
+# `musl_cross`), while `dioxus` waits for `rust` because `dx` installs via
+# cargo. Every install runs as a SAL operation waited on with `op_wait` and
+# `op_get` fallback.
+flow install_build_toolchain "Install pinned Hero build toolchain"
+folder hero_system_sal
+on_failure fail_fast
+
+# Install base OS build packages (git, compilers, pkg-config).
+input with_base: bool = true
+# Install the pinned Rust toolchain (rustup, cargo, clippy, rustfmt).
+input with_rust: bool = true
+# Install sccache for shared compilation caching.
+input with_sccache: bool = true
+# Install the Dioxus CLI (requires Rust).
+input with_dioxus: bool = false
+# Install musl cross-compilation tools for static Linux builds.
+input with_musl_cross: bool = false
+
+# Install independent tools in parallel; dioxus waits for rust.
+base_ready = ensure_tool(tool='base', want=with_base)
+rust_ready = ensure_tool(tool='rust', want=with_rust)
+sccache_ready = ensure_tool(tool='sccache', want=with_sccache)
+musl_ready = ensure_tool(tool='musl_cross', want=with_musl_cross)
+
+dioxus_ready = ensure_tool(tool='dioxus', want=with_dioxus)
+    after rust_ready
+
+# Final inventory of every build tool after all installs settle.
+final_tools = hero_system_sal.install.install_list()
+    after base_ready, rust_ready, sccache_ready, musl_ready, dioxus_ready
+
+output tools = final_tools
+
+# Probe one build tool and install it only when wanted and missing.
+flow ensure_tool "Ensure one build tool is installed"
+on_failure fail_fast
+
+# Which build tool to check and optionally install.
+input tool: hero_system_sal/install/ToolName
+# Whether to install the tool if missing.
+input want: bool
+
+now = hero_system_sal.install.install_status(name=tool)
+
+need = branch
+    install: want && !(has(now.installed) ? now.installed : false)
+    skip: else
+
+op = hero_system_sal.install.install_run(req={name=tool})
+    when need.install
+
+wait = hero_system_sal.op.op_wait(req={op_id=op.op_id, timeout_ms=60000})
+    when need.install
+    timeout 75s
+    no retry
+    expect wait.state != 'queued' && wait.state != 'running' && wait.state != 'cancelling'
+
+late = hero_system_sal.op.op_get(op_id=op.op_id)
+    when need.install, wait.failed
+    retry 20 backoff 3s max 30s
+    expect late.state != 'queued' && late.state != 'running' && late.state != 'cancelling'
+
+settled = join wait
+    when need.install
+    ok: wait
+    failed: late
+
+installed = hero_system_sal.install.install_run_result(op_id=op.op_id)
+    when need.install
+    after settled
+
+result = join need
+    install: installed
+    skip: now
+
+output status = result

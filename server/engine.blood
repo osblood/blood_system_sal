@@ -1,0 +1,289 @@
+/// The engine: it takes work, runs it when its turn comes, and keeps what it said and how it ended.
+namespace sal.engine
+
+/// What all tasks share. Each of these is held only for a moment, and never two at once.
+pub shareable service Engine {
+    fn book(f: (mut Book) -> ())
+    fn settings(f: (mut sal.config.Settings) -> ())
+    fn journal(f: (mut sal.log.Journal) -> ())
+    fn feeds(f: (mut Vec<Feed>) -> ())
+    /// An operation whose turn it is, for a worker.
+    fn hand_out(id: str)
+    fn next() -> Option<str>
+}
+
+pub layer Engine.On(book: std.sync.Mutex<Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<Feed>>, ready: std.sync.Channel<str>): Engine {
+    fn book(f: (mut Book) -> ()) { book.with { mut b => f(mut b) } }
+    fn settings(f: (mut sal.config.Settings) -> ()) { settings.with { mut s => f(mut s) } }
+    fn journal(f: (mut sal.log.Journal) -> ()) { journal.with { mut j => f(mut j) } }
+    fn feeds(f: (mut Vec<Feed>) -> ()) { feeds.with { mut x => f(mut x) } }
+    fn hand_out(id: str) { let _ = ready.try_send(id.clone()) }
+    fn next() -> Option<str> { if ready.recv_timeout(300000000) is .Ok(id) { .Some(id) } else { .None } }
+}
+
+pub fn setting(key: str) -> u64 needs { Engine } { let n: u64 = 0; Engine.settings() { mut s => n = s.num(key) }; n }
+pub fn setting_text(key: str) -> str needs { Engine } { let t = ""; Engine.settings() { mut s => t = s.get(key) }; t }
+
+/// A line in the log of the service.
+pub fn tell(level: machine.Level, src: str, msg: str, tags: Vec<str>) needs { Engine, std.sys.Clock } { let now = now_s(); Engine.journal() { mut j => j.write(level, src, msg, "", tags, now) } }
+pub fn tell_always(level: machine.Level, src: str, msg: str) needs { Engine, std.sys.Clock } { let now = now_s(); Engine.journal() { mut j => j.always(level, src, msg, "", [], now) } }
+
+/// Who calls, as it stands in the records.
+pub fn caller() -> str needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { return "box" }
+    let name = who.user_key ?? who.router_key ?? ""
+    if who.admin { "admin:${if name == "" { "admin" } else { name }}" } else if name == "" { "anonymous" } else { name }
+}
+
+/// What ties a line to the flow that caused it.
+pub fn trail() -> Vec<str> needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    let out: Vec<str> = []
+    if who.flow.trim() != "" { out.push("flow:${who.flow.trim()}") }
+    if who.router_key is .Some(k) && k != "" { out.push("from_router:${k[0..k.floor_char_boundary(16)]}") }
+    out
+}
+
+pub fn policy() -> machine.Policy needs { Engine, machine.Places, std.sys.Fs } {
+    let (allow, deny): (Vec<str>, Vec<str>) = ([], [])
+    Engine.settings() { mut s => allow = s.paths("path.allow"); deny = s.paths("path.deny") }
+    machine.Policy.new(allow, deny)
+}
+
+/// A refused path is always in the log: with who asked for it.
+priv fn refused(raw: str, t: machine.Trouble) -> rpcbin.Fault needs { Engine, rpcbin.Caller, std.sys.Clock } {
+    tell(.Warning, "sal.auth", "path denied: $raw (${t.message}) caller=${caller()}", trail())
+    fault(t)
+}
+/// The path of a caller, checked. Where it leads as a link is checked too.
+pub fn path(raw: str, access: machine.Access) -> str needs { Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    policy().check(raw, access) catch { t => fail refused(raw, t) }
+}
+/// For what acts on the link itself.
+pub fn link_path(raw: str, access: machine.Access) -> str needs { Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    policy().check_link(raw, access) catch { t => fail refused(raw, t) }
+}
+
+/// A task that is asked for.
+pub struct Order {
+    pub kind: str,
+    pub title: str,
+    pub options: Option<sal.shared.OpOptions> = .None,
+    pub locks: Vec<Lock> = [],
+    pub timeout_ms: u64 = 0,
+    pub secrets: Vec<str> = [],
+    pub work: Work,
+}
+
+/// Longer nobody waits in the call itself.
+priv const WAIT_MOST: u64 = 30000
+
+pub fn submit(o: Order) -> sal.shared.OpRef needs { Engine, rpcbin.Caller, std.sys.Clock, std.sys.Random } {
+    let options = o.options.clone() ?? sal.shared.OpOptions {}
+    let tags = options.tags ?? []
+    for t in trail() { if !tags.contains(t) { tags.push(t.clone()) } }
+    let (lines, bytes, pinned, longest): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    Engine.settings() { mut s => lines = s.num("op.log_max_lines"); bytes = s.num("op.log_max_bytes"); pinned = s.num("op.log_pinned_lines"); longest = s.num("op.retention_max_s") }
+    let title = (options.title ?? "").trim()
+    let id = new_id("op")
+    let one = Op {
+        id: id.clone(), kind: o.kind.clone(), title: if title == "" { o.title.clone() } else { title }, tags, caller: caller(), created_at: now_s(),
+        retention: if options.retention_ms is .Some(ms) { .Some(std.num.min((ms + 999) / 1000, longest)) } else { .None },
+        least: level_of(options.log_level ?? .Info), timeout_ms: o.timeout_ms, locks: o.locks.clone(), keep: options.keep ?? false,
+        lines: machine.Buffer.new(lines, bytes, pinned), secrets: o.secrets.clone(), work: .Some(o.work.clone()),
+    }
+    Engine.book() { mut b => b.add(one.clone()) }
+    kick()
+    if options.wait_ms is .Some(ms) { wait(id, std.num.min(ms, WAIT_MOST)) }
+    let out = sal.shared.OpRef { op_id: id.clone(), kind: o.kind.clone(), state: .Queued }
+    Engine.book() { mut b => if b.ops.get_view(id) is .Some(x) { out = x.reference() } }
+    out
+}
+
+/// Gives what can start now to the workers.
+pub fn kick() needs { Engine, std.sys.Clock } {
+    let limits: Map<str, u64> = Map.new()
+    Engine.settings() { mut s => for k in sal.config.KEYS { if k.key.starts_with("concurrency.") { limits.insert(k.key[12..k.key.len()].clone(), s.num(k.key)) } } }
+    let (s, ms) = (now_s(), now_ms())
+    let ids: Vec<str> = []
+    Engine.book() { mut b => if !b.draining { ids = b.start(s, ms) { d => limits.lookup(d) ?? 4 } } }
+    for id in ids { Engine.hand_out(id) }
+}
+
+pub fn is_settled(id: str) -> bool needs { Engine } { let done = true; Engine.book() { mut b => if b.ops.get_view(id) is .Some(o) { done = o.settled } }; done }
+
+/// Until it is over, or the time is up.
+pub fn wait(id: str, ms: u64) needs { Engine, std.sys.Clock } {
+    let begun = std.sys.Clock.now() / 1000000
+    while !is_settled(id) {
+        let gone = std.sys.Clock.now() / 1000000 - begun
+        if gone >= ms { return }
+        // Short work is seen at once; for long work nobody looks every moment.
+        std.sys.Clock.sleep(std.time.millis(std.num.min(ms - gone, if gone < 200 { 2 } else { 20 }).to_i64()))
+    }
+}
+
+pub fn cancel(id: str) needs { Engine, std.sys.Clock, std.sys.Random, sql.Db } {
+    let waited = false
+    let ms = now_ms()
+    Engine.book() { mut b => waited = b.cancel(id, ms) }
+    if waited { finish(id, .Err(machine.Trouble { message: "cancelled while queued", ..machine.cancelled() })) }
+    kick()
+}
+
+/// The listener of one operation.
+pub layer Report.Of(id: str): machine.Report needs { Engine, std.sys.Clock, std.sys.Fs, std.sys.Stdio, sql.Db } {
+    fn say(level: machine.Level, src: str, msg: str) { log(id, level, .Log, src, msg) }
+    fn output(origin: machine.Origin, src: str, line: str) { log(id, .Info, origin, src, line) }
+    fn progress(step: str, done: u64, total: u64) { Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.progress = .Some(sal.shared.OpProgress { step: step.clone(), done, total }) } } }
+    fn item(kind: str, json: str) {
+        Engine.book() { mut b => let _ = b.ops.modify(id) { mut o =>
+            o.items.push("{\"kind\":${std.json.encode(kind)},\"item\":$json}")
+            if o.items.len() > ITEMS { o.items_gone += ITEMS / 2; o.items = o.items.slice(ITEMS / 2, o.items.len()) }
+        } }
+    }
+    fn is_cancelled() -> bool { let yes = false; Engine.book() { mut b => if b.ops.get_view(id) is .Some(o) { yes = o.cancel_ms > 0 } }; yes }
+    fn hide(secret: str) { Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.secrets.push(secret.clone()) } } }
+    fn group(pid: i32, on: bool) {
+        Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => if on { o.groups.push(pid) } else { o.groups = [g for g in o.groups if g != pid] } } }
+        try { if on { note_group(Group { pid: pid.to_i64(), op_id: id.clone(), born: machine.born(pid) })? } else { drop_group(pid.to_i64())? } } catch { e => std.sys.Stdio.eprintln("process group $pid is not noted: $e") }
+    }
+    fn input() -> (Vec<u8>, bool) {
+        let (bytes, over): (Vec<u8>, bool) = ([], false)
+        Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.input_open = true; bytes = std.mem.take(mut o.input); over = o.input_ends } }
+        (bytes, over)
+    }
+    fn input_over() { Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.input_open = false; o.input = [] } } }
+}
+/// So many parts of a result wait for who follows.
+priv const ITEMS: u64 = 4096
+
+priv fn log(id: str, level: machine.Level, origin: machine.Origin, src: str, msg: str) needs { Engine, std.sys.Clock } {
+    let now = now_s()
+    let tags: Vec<str> = []
+    let added: Vec<machine.Line> = []
+    Engine.book() { mut b => added = b.log(id, level, origin, src, msg, now); if b.ops.get_view(id) is .Some(o) { tags = o.tags.clone() } }
+    if added.is_empty() { return }
+    let all: Vec<str> = ["op:$id", "stream:${match origin { .Log => "log", .Stdout => "stdout", .Stderr => "stderr" }}"]
+    for t in tags { if !all.contains(t) { all.push(t.clone()) } }
+    Engine.journal() { mut j => for l in added { j.keep_only(l, if src.starts_with("sal.") { src.clone() } else { "sal.${if src == "" { "op" } else { src }}" }, id, all) } }
+}
+
+/// One worker: it does what is handed out, until the server stops.
+pub fn work_on() needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() { if Engine.next() is .Some(id) { run_one(id) } }
+}
+
+priv fn run_one(id: str) needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let work: Option<Work> = .None
+    let info: Option<sal.op.OpInfo> = .None
+    let ms = now_ms()
+    Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => work = o.work.take(); info = .Some(o.info(ms, false)) } }
+    if info is .Some(i) { note_running(i, now_s()) catch { e => std.sys.Stdio.eprintln("$id is not noted: $e") } }
+    let out: std.Result<str, machine.Trouble> = .Err(machine.internal("operation $id has no work"))
+    if work is .Some(w) { out = provide { Report.Of(id) } { try do_work(w) } }
+    finish(id, out)
+    Engine.book() { mut b => b.release(id) }
+    kick()
+}
+
+/// It is over: writes down how, once. Who gives it up before its worker is back was first, and then this does nothing.
+pub fn finish(id: str, outcome: std.Result<str, machine.Trouble>) needs { Engine, std.sys.Clock, std.sys.Random, sql.Db } {
+    let (now, ms) = (now_s(), now_ms())
+    let (good, bad, chunk): (u64, u64, u64) = (0, 0, 0)
+    Engine.settings() { mut s => good = s.num("op.retention_s"); bad = s.num("op.error_retention_s"); chunk = s.num("op.archive_chunk_lines") }
+    let mine = false
+    let store: Option<sal.op.ArchiveReason> = .None
+    Engine.book() { mut b =>
+        let line = ""
+        if !b.draining {
+            let _ = b.ops.modify(id) { mut o =>
+                if !is_final(o.state) {
+                    mine = true
+                    match outcome {
+                        .Ok(json) => { o.state = .Succeeded; o.result = .Some(without_nulls(json)) }
+                        .Err(t) => {
+                            let e = t.clone()
+                            if o.timed_out && e.code == machine.Code.Cancelled { e = machine.trouble(.Timeout, "the operation's timeout elapsed") }
+                            for s in o.secrets { e.message = machine.redact(e.message, s) }
+                            o.state = if e.code == machine.Code.Cancelled || e.code == machine.Code.Timeout { .Cancelled } else { .Failed }
+                            o.error = .Some(op_error(e))
+                            if e.code != machine.Code.Cancelled { line = "${e.code.word()}: ${e.message}"; store = .Some(.Error) }
+                        }
+                    }
+                    o.finished_at = .Some(now)
+                    o.finished_ms = ms
+                    o.expires_at = .Some(now + (o.retention ?? (if store is .Some(_) { bad } else { good })).to_i64())
+                    if store is .None && o.keep { store = .Some(.Keep) }
+                }
+            }
+        }
+        if line != "" { let _ = b.log(id, .Error, .Log, "sal.op", line, now) }
+        if mine { let _ = b.ops.modify(id) { mut o => if o.error is .Some(e) { let x = e.clone(); x.log_seq = o.lines.first_error; o.error = .Some(x) } } }
+    }
+    if !mine { return }
+    if store is .Some(why) { archive(id, why, chunk) }
+    let late = false
+    Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.settled = true; late = o.keep && o.archive_sid is .None } }
+    if late { archive(id, .Keep, chunk) }
+    note_over(id, store is .Some(_) || late) catch { e => tell_always(.Error, "sal.op", "$id stays noted as running: $e") }
+    let (text, level): (str, machine.Level) = ("", .Info)
+    Engine.book() { mut b =>
+        if b.ops.get_view(id) is .Some(o) {
+            let i = o.info(ms, false)
+            text = "$id ${o.kind} ${state_word(o.state)} ${i.duration_ms ?? 0}ms caller=${o.caller} title=${std.json.encode(o.title)}"
+            if o.error is .Some(e) { text.push(" [${code_from(e.code).word()}: ${e.message}]"); if e.code != sal.shared.ErrorCode.Cancelled { level = .Warning } }
+            if o.archive_sid is .Some(sid) { text.push(" archive_sid=$sid") }
+        }
+    }
+    Engine.journal() { mut j => j.always(level, "sal.op", text, id, [], now) }
+}
+
+/// Writes it to the table, with its lines.
+pub fn archive(id: str, why: sal.op.ArchiveReason, chunk: u64) needs { Engine, std.sys.Clock, std.sys.Random, sql.Db } {
+    let row: Option<sal.op.OpArchive> = .None
+    let lines: Vec<sal.shared.OpLogLine> = []
+    let (now, ms) = (now_s(), now_ms())
+    let sid = new_id("ar")
+    Engine.book() { mut b =>
+        if b.ops.get_view(id) is .Some(o) {
+            lines = [line_out(l) for l in o.lines.after(0, std.u64.MAX)]
+            row = .Some(archive_of(o.info(ms, true), sid, why, lines.len(), std.num.max((lines.len() + chunk - 1) / std.num.max(chunk, 1), 0), now))
+        }
+    }
+    let .Some(a) = row else { return }
+    try { keep_archive(a, lines, std.num.max(chunk, 1))? } catch { e => { tell_always(.Error, "sal.op", "$id is not archived: $e"); return } }
+    Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.archive_sid = .Some(sid.clone()) } }
+}
+
+pub fn archive_of(i: sal.op.OpInfo, sid: str, why: sal.op.ArchiveReason, lines: u64, chunks: u64, now: i64) -> sal.op.OpArchive {
+    sal.op.OpArchive {
+        sid: sid.clone(), op_id: i.op_id.clone(), kind: i.kind.clone(), title: i.title.clone(), state: i.state, error_code: if i.error is .Some(e) { .Some(e.code) } else { .None }, error: i.error.clone(),
+        caller: i.caller.clone(), tags: i.tags.clone(), created_at: i.created_at.clone(), started_at: i.started_at.clone(), finished_at: i.finished_at ?? rpcbin.Time { secs: now }, duration_ms: i.duration_ms ?? 0,
+        result_json: i.result_json.clone(), progress: i.progress.clone(), log_lines: lines, log_dropped: i.log_dropped, log_chunks: chunks.to_u32(), reason: why,
+    }
+}
+
+/// The result of an operation of this kind, as JSON.
+pub fn result_json(id: str, kind: str) -> str needs { Engine, sql.Db } fails { rpcbin.Fault } {
+    let found: Option<sal.shared.OpRef> = .None
+    Engine.book() { mut b => if b.ops.get_view(id) is .Some(o) { found = .Some(o.reference()) } }
+    if found is .None {
+        let old = archive_by_op(id) catch { e => fail store.broken(e) }
+        if old is .Some(a) { found = .Some(sal.shared.OpRef { op_id: id.clone(), kind: a.kind.clone(), state: a.state, done: true, error: a.error.clone(), result_json: a.result_json.clone() }) }
+    }
+    let .Some(r) = found else { fail fault(unknown(id)) }
+    if r.kind != kind { fail fault(machine.invalid("operation $id is a ${r.kind}, not a $kind")) }
+    if !is_final(r.state) { fail fault(machine.trouble(.OpNotFinished, "operation $id is not finished: still ${state_word(r.state)}")) }
+    if r.error is .Some(e) { fail fault_of(e) }
+    r.result_json ?? fail fault(machine.internal("finished operation has no result"))
+}
+
+pub fn unknown(id: str) -> machine.Trouble { machine.missing("no operation $id (expired or never existed)") }
+
+/// The result of an operation, in its type.
+pub fn result<T: std.Json>(id: str, kind: str) -> T needs { Engine, sql.Db } fails { rpcbin.Fault } {
+    let json = result_json(id, kind)?
+    std.json.decode<T>(json) catch { _ => fail fault(machine.internal("result of $id does not decode")) }
+}

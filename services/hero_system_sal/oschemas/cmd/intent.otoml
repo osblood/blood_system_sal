@@ -1,0 +1,104 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "cmd"
+summary = "Argv process execution (no shell) with streamed logs, timeouts and pgid signals."
+source_hash = "sha256:55797120d606616a67f11373767199b3312fddb9a439759de3a5180026afa704"
+
+purposes = [
+  "launch a cmd process to run the nightly backup script with --compress",
+  "send SIGTERM to the indexing process cmd",
+  "pipe the API key into the running auth tool cmd stdin",
+  "check if node is available on PATH using cmd which",
+  "retrieve the output of a completed data export cmd",
+  "feed the decryption key into the decrypt cmd stdin",
+  "verify aws cli is installed using cmd which",
+  "my health check cmd timed out after 30 seconds",
+  "the output of my test cmd was truncated at 2 MB",
+  "the data processing cmd is hung, send it a kill signal",
+  "I need the exit code from the finished cleanup cmd",
+  "check if terraform is on PATH via cmd which",
+  "run the weekly report cmd with a 120-second timeout",
+  "send 'confirm' to the stdin of the running update cmd",
+  "start the schema migration cmd with a 90-second timeout",
+  "deliver SIGKILL to the unresponsive download cmd",
+  "launch a metrics collector cmd with --verbose and --format json",
+  "feed the authorization token into the stdin of the running sync cmd",
+  "run the test suite cmd and consider non-zero exit as failure",
+  "ensure clang is on PATH using cmd which",
+]
+
+[[method]]
+name    = "cmd_exec"
+summary = "ASYNC→cmd_exec_result"
+purposes = [
+  "start the integration tests cmd and get a reference to track it later",
+  "launch the log aggregator cmd with a custom config path and don't wait",
+]
+[[method.not_for]]
+text = "find where a program lives on PATH"
+see  = "hero_system_sal.cmd.cmd_which"
+[[method.not_for]]
+text = "run a long build of a repo"
+see  = "hero_system_sal.build.build_run"
+
+[[method]]
+name    = "cmd_exec_result"
+summary = "CmdResult of a finished cmd_exec"
+purposes = [
+  "fetch the combined stdout and stderr of the finished test command",
+  "check if the cmd's stdout was truncated in the result",
+  "I want to see the full stderr of a finished process",
+]
+[[method.not_for]]
+text = "start running a command"
+see  = "hero_system_sal.cmd.cmd_exec"
+[[method.not_for]]
+text = "run a command inside a container"
+see  = "hero_system_sal.container.container_exec"
+
+[[method]]
+name    = "cmd_stdin"
+summary = "Timeout 10s if unread"
+purposes = [
+  "send 'yes' to the standard input of the running installer process",
+  "can I write data to a running program's standard input?",
+  "the script is waiting for input on stdin, how do I provide it?",
+  "enter the decryption password into the already running decrypt command via stdin",
+  "pass the contents of config.json to the standard input of process 7890",
+]
+[[method.not_for]]
+text = "start a command"
+see  = "hero_system_sal.cmd.cmd_exec"
+
+[[method]]
+name    = "cmd_signal"
+summary = "Signals pgid"
+purposes = [
+  "stop the background job with SIGTERM",
+  "suspend the running backup command with SIGSTOP",
+  "the compilation process is hung, I need to kill it with SIGKILL",
+  "gracefully stop the data migration task with SIGTERM",
+  "force kill the running script with PID 12345 using SIGKILL",
+]
+[[method.not_for]]
+text = "kill a process by pid or name"
+see  = "hero_system_sal.process.process_kill"
+
+[[method]]
+name    = "cmd_which"
+summary = "Not_found if missing"
+purposes = [
+  "check if python3 is installed on PATH",
+  "test if curl is installed on the system PATH",
+  "see if jq is on PATH",
+  "verify that go is available on PATH",
+  "make sure Node.js is available in the CI runner's PATH",
+]
+[[method.not_for]]
+text = "run the program"
+see  = "hero_system_sal.cmd.cmd_exec"
+[[method.not_for]]
+text = "check whether an os package is installed"
+see  = "hero_system_sal.package.package_is_installed"

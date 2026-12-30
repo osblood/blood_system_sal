@@ -1,0 +1,37 @@
+/// The log of the service itself.
+namespace sal.log
+
+pub layer LogApi.Live: LogApi needs { sal.engine.Engine, rpcbin.Caller, sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn log_tail(req: LogTailReq) -> std.Vec<LogLine> fails { rpcbin.Fault } {
+        let most = std.num.clamp((req.lines ?? 200).to_u64(), 1, 5000)
+        let out: Vec<LogLine> = []
+        sal.engine.Engine.journal() { mut j => out = j.tail(most, sal.engine.level_of(req.min_level ?? .Trace), req.src_prefix ?? "") }
+        out
+    }
+    fn log_search(req: LogSearchReq) -> LogSearchResult fails { rpcbin.Fault } {
+        // What was said a moment ago is found too.
+        sal.engine.write_down()
+        let most = std.num.clamp((req.limit ?? 500).to_u64(), 1, 2000)
+        LogSearchResult { lines: sal.engine.search(req.src_prefix ?? "sal", if req.r#from is .Some(t) { t.secs } else { 0 }, if req.to is .Some(t) { t.secs } else { std.i64.MAX }, sal.engine.level_of(req.min_level ?? .Trace), req.contains ?? "", most) catch { e => fail store.broken(e) } }
+    }
+    fn log_level_get() -> sal.shared.LogLevel fails { rpcbin.Fault } { let l: machine.Level = .Info; sal.engine.Engine.settings() { mut s => l = s.level() }; sal.engine.level_out(l) }
+    fn log_level_set(level: sal.shared.LogLevel) -> sal.shared.LogLevel fails { rpcbin.Fault } {
+        let _ = sal.config.change("log.level", sal.engine.level_word(sal.engine.level_of(level)), "log_level_set")?
+        level
+    }
+    fn log_write(req: LogWriteReq) -> LogWriteResult fails { rpcbin.Fault } {
+        try {
+            let src = source_of(req.src ?? "")?
+            let tags = tags_of(req.tags ?? [])?
+            for t in sal.engine.trail() { if !tags.contains(t) { tags.push(t.clone()) } }
+            tags.push("caller:${tag_safe(sal.engine.caller())}")
+            let text = text_of(req.msg, req.fields ?? Map.new())?
+            let level = sal.engine.level_of(req.level)
+            let kept = false
+            let now = sal.engine.now_s()
+            sal.engine.Engine.journal() { mut j => kept = level.rank() >= j.level.rank(); j.write(level, src, text, "", tags, now) }
+            LogWriteResult { kept, at: rpcbin.Time { secs: now }, src, tags }
+        } catch { t => fail sal.engine.fault(t) }
+    }
+    fn log_events() -> rpcbin.Follow fails { rpcbin.Fault } { sal.engine.follow("") }
+}

@@ -1,0 +1,16 @@
+/// What the domain `process` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.process
+
+pub layer ProcessApi.Live: ProcessApi {
+    fn process_list(filter: ProcessFilter) -> std.Vec<ProcessInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_list")? }
+    fn process_get(pid: u32) -> ProcessInfo fails { rpcbin.Fault } { rpcbin.not_made("process_get")? }
+    fn process_tree(pid: std.Option<u32>) -> std.Vec<ProcessNode> fails { rpcbin.Fault } { rpcbin.not_made("process_tree")? }
+    fn process_signal(req: SignalInput) -> std.Vec<u32> fails { rpcbin.Fault } { rpcbin.not_made("process_signal")? }
+    fn process_kill(req: KillInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("process_kill")? }
+    fn process_kill_result(op_id: str) -> KillResult fails { rpcbin.Fault } { rpcbin.not_made("process_kill_result")? }
+    fn process_wait_exit(req: WaitExitInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("process_wait_exit")? }
+    fn process_wait_exit_result(op_id: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("process_wait_exit_result")? }
+    fn process_sockets(pid: u32) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_sockets")? }
+    fn process_by_port(port: u32) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_by_port")? }
+    fn process_by_socket(path: str) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_by_socket")? }
+}

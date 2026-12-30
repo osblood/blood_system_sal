@@ -1,0 +1,49 @@
+# hero_system_sal.path — stat & listing types
+
+# Metadata of one file, directory or link; symlinks are described, not followed, unless asked
+PathStat = {
+  path:         str    # abs, normalised
+  name:         str    # last path component
+  kind:         shared:FileKind
+  size:         u64    # bytes; 0 for dir
+  modified:     otime  # 0=unreported
+  created?:     otime  # ?=unsupported by the filesystem
+  accessed?:    otime  # ?=unsupported
+  mode:         u32    # unix bits e.g. 0o644
+  uid:          u32    # owner uid
+  gid:          u32    # owner gid
+  owner?:       str    # owner name; ?=unknown uid
+  group?:       str    # group name; ?=unknown gid
+  link_target?: str    # symlink target (may be rel)
+  readonly:     bool   # no write bit
+  hidden:       bool   # leading "."
+}
+
+# Path to stat
+StatInput = {
+  path:            str   # ~/$PATH_* expanded; rel under $HOME
+  follow_symlinks: bool  # true=describe the target of a link
+}
+
+# Directory listing options with sort and paging
+ListInput = {
+  path:           str
+  include_hidden: bool      # include dot-files
+  sort?:          ListSort  # ?="name"
+  descending:     bool      # reverse the sort
+  offset?:        u32       # ?=0
+  limit?:         u32       # ?=1000, max 10000
+}
+
+# Entries describe links themselves, not targets.
+ListPage = {
+  entries:   [PathStat]
+  total:     u32  # pre-paging count
+  truncated: bool
+}
+
+# Path to resolve
+ResolveInput = {
+  path:       str   # ~/$PATH_* expanded; rel under $HOME
+  must_exist: bool  # not_found if missing
+}

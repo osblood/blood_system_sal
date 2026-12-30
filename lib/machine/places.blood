@@ -1,0 +1,49 @@
+/// Where things are on this Hero. A task cannot read the environment, so `main` reads it once and gives this layer.
+namespace machine
+
+pub struct Where {
+    pub home: str,
+    pub root: str,
+    pub code: str,
+    pub var: str,
+    pub build: str,
+    pub cfg: str,
+    pub bin: str,
+    pub sockets: str,
+    /// The `PATH` in which programs are looked for.
+    pub path: str,
+    /// All of the environment, as `KEY=VALUE`: what a program that we start gets.
+    pub env: Vec<str>,
+    /// The folder of the service itself: nobody reaches it through a path of a caller.
+    pub own: str,
+}
+
+pub shareable service Places { fn all() -> Where }
+pub layer Places.At(w: Where): Places { fn all() -> Where { w.clone() } }
+
+/// As the Rust `herolib_core::base` finds them. `service` is the folder below `var` that is ours.
+pub fn read_places(r#service: str) -> Where needs { std.sys.Env, std.sys.ProcSys } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let root = std.sys.Env.var("PATH_ROOT") ?? "$home/hero"
+    let var = std.sys.Env.var("PATH_VAR") ?? "$root/var"
+    Where {
+        home: home.clone(), root: root.clone(), var: var.clone(),
+        code: std.sys.Env.var("PATH_CODE") ?? "$root/code",
+        build: std.sys.Env.var("PATH_BUILD") ?? "$root/build",
+        cfg: std.sys.Env.var("PATH_CFG") ?? "$root/cfg",
+        bin: std.sys.Env.var("PATH_BIN") ?? "$root/bin",
+        sockets: std.sys.Env.var("PATH_SOCKETS") ?? "$var/sockets",
+        path: std.sys.Env.var("PATH") ?? "",
+        env: std.sys.inherited_env(),
+        own: "$var/$service",
+    }
+}
+
+pub fn Where.variable(w: Where, name: str) -> Option<str> {
+    match name {
+        "HOME" => .Some(w.home.clone()), "PATH_ROOT" => .Some(w.root.clone()), "PATH_CODE" => .Some(w.code.clone()),
+        "PATH_VAR" => .Some(w.var.clone()), "PATH_BUILD" => .Some(w.build.clone()), "PATH_CFG" => .Some(w.cfg.clone()),
+        "PATH_BIN" => .Some(w.bin.clone()), "PATH_SOCKETS" => .Some(w.sockets.clone()),
+        _ => .None,
+    }
+}

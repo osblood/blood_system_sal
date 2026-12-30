@@ -1,0 +1,31 @@
+/// What the domain `path` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.path
+
+pub layer PathApi.Live: PathApi {
+    fn path_exists(path: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("path_exists")? }
+    fn path_stat(req: StatInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_stat")? }
+    fn path_list(req: ListInput) -> ListPage fails { rpcbin.Fault } { rpcbin.not_made("path_list")? }
+    fn path_resolve(req: ResolveInput) -> str fails { rpcbin.Fault } { rpcbin.not_made("path_resolve")? }
+    fn path_read(req: ReadInput) -> FileContent fails { rpcbin.Fault } { rpcbin.not_made("path_read")? }
+    fn path_write(req: WriteInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_write")? }
+    fn path_touch(req: TouchInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_touch")? }
+    fn path_mkdir(req: MkdirInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_mkdir")? }
+    fn path_copy(req: CopyInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_copy")? }
+    fn path_copy_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { rpcbin.not_made("path_copy_result")? }
+    fn path_move(req: MoveInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_move")? }
+    fn path_move_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { rpcbin.not_made("path_move_result")? }
+    fn path_remove(req: RemoveInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_remove")? }
+    fn path_remove_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { rpcbin.not_made("path_remove_result")? }
+    fn path_symlink(req: SymlinkInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_symlink")? }
+    fn path_chmod(req: ChmodInput) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("path_chmod")? }
+    fn path_chown(req: ChownInput) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("path_chown")? }
+    fn path_find(req: FindInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_find")? }
+    fn path_find_result(op_id: str) -> FindResult fails { rpcbin.Fault } { rpcbin.not_made("path_find_result")? }
+    fn path_grep(req: GrepInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_grep")? }
+    fn path_grep_result(op_id: str) -> GrepResult fails { rpcbin.Fault } { rpcbin.not_made("path_grep_result")? }
+    fn path_hash(req: HashInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_hash")? }
+    fn path_hash_result(op_id: str) -> HashResult fails { rpcbin.Fault } { rpcbin.not_made("path_hash_result")? }
+    fn path_du(req: DuInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_du")? }
+    fn path_du_result(op_id: str) -> DuResult fails { rpcbin.Fault } { rpcbin.not_made("path_du_result")? }
+    fn path_watch(path: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("path_watch")? }
+}

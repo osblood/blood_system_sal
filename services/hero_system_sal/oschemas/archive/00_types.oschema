@@ -1,0 +1,48 @@
+# hero_system_sal.archive — archive types
+
+# auto=from ext or magic bytes
+ArchiveFormat = "auto" | "tar" | "tar_gz" | "tar_zst" | "zip"
+
+# Pack a directory into an archive
+ArchiveCreateReq = {
+  dest:      str               # outside root unless excluded
+  format:    ArchiveFormat     # auto=from dest ext
+  root:      str               # archive paths rel to root
+  include?:  [str]             # file globs rel to root; ?=all
+  exclude?:  [str]             # entry globs rel to root (dirs skipped whole)
+  overwrite: bool              # false=already_exists
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Refuses path traversal; skips devices/fifos.
+ArchiveExtractReq = {
+  src:               str               # archive file
+  dest:              str               # created if missing
+  format:            ArchiveFormat     # auto=from src ext or magic
+  strip_components?: u32               # ?=0
+  overwrite:         bool              # files/links only (never dirs); false=already_exists
+  op?:               shared:OpOptions  # async options (wait, keep, title)
+}
+
+# One member of an archive
+ArchiveEntry = {
+  path:      str              # raw path as stored
+  kind:      shared:FileKind  # file, dir or symlink
+  size:      u64              # uncompressed bytes; 0 for dir
+  mode:      u32              # unix bits; 0=unset
+  modified?: otime            # ?=unset (zip)
+}
+
+# Archive file whose members to list, with an optional format and entry limit
+ArchiveListReq = {
+  src:    str            # archive file
+  format: ArchiveFormat  # auto=from src ext or magic
+  limit?: u32            # ?=10000, max 1000000
+}
+
+# Totals of a create or extract
+ArchiveResult = {
+  files: u64  # files and links
+  dirs:  u64  # directories
+  bytes: u64  # uncompressed
+}

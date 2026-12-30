@@ -1,0 +1,55 @@
+# hero_system_sal.git — commit create, draft build, signed write, get
+
+service GitServiceCommit {
+  description: "Create commits, build commit drafts for external signing, write signed commits and inspect commits."
+
+  commit_create(input: GitCommitReq)     -> GitCommitted    # git commit of staged (or selected) changes; no commit id in result when nothing to commit
+  commit_build(input: GitCommitReq)      -> GitCommitBuilt  # stateless draft for external signing
+  commit_write(input: GitCommitWriteReq) -> str             # returns commit id; CAS on HEAD
+  commit_get(input: GitRevReq)           -> GitCommit       # one commit by revision with parents, trailers and signature flag
+}
+
+# only=exact paths in work tree
+GitStage = "index" | "all" | "tracked" | "only"
+
+# File content to put into a commit
+GitFileContent = {
+  path:   str  # rel to root
+  base64: str  # content, base64
+}
+
+# Create a commit from staged or selected changes
+GitCommitReq = {
+  at:           GitAt             # repository
+  lease?:       str               # ?=wait <=30s
+  message:      str               # with amend, "" keeps HEAD message
+  stage?:       GitStage          # ?="index"
+  paths?:       [str]             # rel to at.path
+  scope?:       GitScope          # bounds stage all/tracked
+  rewrite?:     [GitFileContent]  # override content in commit without touching work tree
+  allow_empty?: bool              # ?=false
+  amend?:       bool              # ?=false
+  author?:      GitPerson         # ?=committer (or HEAD author on amend)
+  committer?:   GitPerson         # ?=config identity else fallback
+  fallback?:    GitPerson         # identity when git config has none
+}
+
+# Result of commit_create; no commit id means nothing to commit
+GitCommitted = {
+  commit?: str  # ?=nothing to commit
+}
+
+# Result of commit_build
+GitCommitBuilt = {
+  draft?: GitCommitDraft  # ?=nothing to commit
+}
+
+# Write a drafted commit with an external signature
+GitCommitWriteReq = {
+  at:         GitAt           # repository
+  lease?:     str             # ?=wait <=30s
+  draft:      GitCommitDraft  # from commit_build
+  signature?: str             # armored GPG/SSH/X.509 over draft.payload
+  header?:    str             # ?="gpgsig"
+  reflog?:    str             # reflog message; ?=default
+}

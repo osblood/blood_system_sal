@@ -1,0 +1,68 @@
+# hero_system_sal.system — host info, stats, disks, paths, env
+
+# host operating system
+OsKind = "linux" | "macos"
+
+# Static facts about this host
+SystemInfo = {
+  hostname:    str     # ""=unknown
+  os:          OsKind  # linux or macos
+  os_name:     str     # distribution or product name
+  os_version:  str     # OS version
+  kernel:      str     # kernel version
+  arch:        str     # CPU architecture
+  platform:    str     # Hero platform id e.g. "macos-arm64"
+  cpu_model:   str     # CPU model string
+  cpu_cores:   u32     # physical
+  cpu_threads: u32     # logical
+  mem_total:   u64     # bytes
+  swap_total:  u64     # bytes; 0=none
+  boot_time:   otime   # when the host booted
+  virt?:       str     # hypervisor/container hint or "none"
+  user:        str     # effective user
+  home:        str     # home directory of user
+}
+
+# Quick snapshot of load, CPU, memory and process count
+SystemStats = {
+  at:            otime        # sample time
+  uptime_ms:     u64          # ms
+  load1:         f32          # 1-minute load average
+  load5:         f32          # 5-minute load average
+  load15:        f32          # 15-minute load average
+  cpu_percent:   f32          # 0..100 across all CPUs
+  mem_used:      u64          # bytes
+  mem_available: u64          # bytes
+  swap_used:     u64          # bytes; 0=none
+  processes:     u32          # excl. threads
+  attention?:    [Attention]  # problems worth noticing
+}
+
+# One mounted filesystem
+DiskInfo = {
+  mount:     str   # mount point
+  device:    str   # device path
+  fs:        str   # filesystem type
+  total:     u64   # bytes
+  free:      u64   # bytes (incl. root reserve)
+  available: u64   # bytes (unprivileged)
+  removable: bool  # removable media
+}
+
+# Resolved absolute Hero paths.
+HeroPaths = {
+  root:    str  # $PATH_ROOT
+  code:    str  # $PATH_CODE
+  var:     str  # $PATH_VAR
+  build:   str  # $PATH_BUILD
+  bin:     str  # installed binaries
+  sockets: str  # service sockets
+  logs:    str  # log files
+  cfg:     str  # config
+}
+
+# An environment variable of the SAL process
+EnvVar = {
+  key:   str  # variable name
+  value: str  # "***"=redacted secret
+}

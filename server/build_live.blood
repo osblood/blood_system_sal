@@ -1,0 +1,11 @@
+/// What the domain `build` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.build
+
+pub layer BuildApi.Live: BuildApi {
+    fn build_run(input: BuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("build_run")? }
+    fn build_run_result(op_id: str) -> BuildResult fails { rpcbin.Fault } { rpcbin.not_made("build_run_result")? }
+    fn build_status(id: str) -> BuildStatus fails { rpcbin.Fault } { rpcbin.not_made("build_status")? }
+    fn build_logs(input: BuildLogsReq) -> BuildLogs fails { rpcbin.Fault } { rpcbin.not_made("build_logs")? }
+    fn build_artifacts(id: str) -> std.Vec<BuildArtifact> fails { rpcbin.Fault } { rpcbin.not_made("build_artifacts")? }
+    fn build_artifacts_fetch(input: BuildFetchReq) -> std.Vec<FetchedArtifact> fails { rpcbin.Fault } { rpcbin.not_made("build_artifacts_fetch")? }
+}

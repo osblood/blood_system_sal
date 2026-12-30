@@ -1,0 +1,133 @@
+# hero_system_sal.git — merge, rebase, cherry-pick, revert, reset
+
+service GitServiceMerge {
+  description: "Merge, rebase, cherry-pick, revert and reset."
+
+  merge(input: GitMergeReq)                -> GitMergeResult             # merge a revision into the current branch; conflicts are returned, not thrown
+  merge_preview(input: GitMergePreviewReq) -> GitMergePreview @readonly  # in-memory; touches nothing
+  merge_control(input: GitMergeControlReq) -> GitMaybe                   # continue/abort/resolve in-progress op
+  rebase(input: GitRebaseReq)              -> GitRebaseResult            # rebase current branch onto a revision; stops on conflicts
+  rebase_replay(input: GitRebaseReq)       -> GitReplayResult            # object DB only; no ref/tree changes
+  cherry_pick(input: GitPickReq)           -> GitPickResult              # apply one commit on top of HEAD
+  revert(input: GitPickReq)                -> GitPickResult              # create the inverse of one commit
+  reset(input: GitResetReq)                -> GitRev                     # move HEAD; hard discards work tree changes
+}
+
+# allow=fast-forward when possible, only=refuse a real merge, never=always make a merge commit
+GitFastForward = "allow" | "only" | "never"
+
+# Merge a revision into the current branch
+GitMergeReq = {
+  at:           GitAt            # repository
+  lease?:       str              # ?=wait <=30s
+  rev:          str              # revision to merge in
+  ff?:          GitFastForward   # ?="allow"
+  message?:     str              # merge commit message
+  author?:      GitPerson        # merge commit author
+  no_commit?:   bool             # ?=false
+  draft?:       bool             # build draft in memory; ?=false
+  resolutions?: [GitResolution]  # content chosen per conflicted file
+  take?:        GitSide          # auto-resolve remaining conflicts
+  keep_ours?:   bool             # -s ours; ?=false
+}
+
+# pending=no_commit
+GitMergeOutcome = "up_to_date" | "fast_forward" | "merged" | "draft" | "conflicts" | "not_fast_forward" | "pending"
+
+# Outcome of a merge with any conflicts
+GitMergeResult = {
+  outcome:   GitMergeOutcome  # what happened
+  commit?:   str              # merge commit; ?=none made
+  draft?:    GitCommitDraft   # unsigned commit when draft=true
+  conflicts: [GitConflict]    # files still conflicted
+}
+
+# Dry-run merge of two revisions in memory
+GitMergePreviewReq = {
+  at:           GitAt            # repository
+  ours:         str              # ""=HEAD
+  theirs:       str              # revision merged in
+  pick?:        bool             # preview cherry-pick; ?=false
+  resolutions?: [GitResolution]  # content chosen per conflicted file
+  take?:        GitSide          # auto-resolve remaining conflicts
+}
+
+# Result tree of a preview and conflicts
+GitMergePreview = {
+  tree?:     str            # ?=conflicts
+  conflicts: [GitConflict]  # conflicted files
+}
+
+# continue=finish after resolving, abort=undo the operation, resolve=mark paths resolved
+GitMergeAction = "continue" | "abort" | "resolve"
+
+# Continue, abort or resolve an in-progress merge/rebase/pick
+GitMergeControlReq = {
+  at:         GitAt           # repository
+  lease?:     str             # ?=wait <=30s
+  action:     GitMergeAction  # what to do
+  message?:   str             # continue
+  author?:    GitPerson       # continue
+  stage_all?: bool            # continue; ?=false
+  paths?:     [str]           # resolve
+  side?:      GitSide         # required for resolve
+}
+
+# Rebase current branch onto a revision
+GitRebaseReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  onto:   str    # new base
+}
+
+# Rebase outcome
+GitRebaseResult = {
+  tip?:      str            # ?=stopped on conflicts
+  conflicts: [GitConflict]  # conflicts that stopped it
+}
+
+# Result of replaying commits without touching refs
+GitReplayResult = {
+  ok:               bool   # true=no conflicts
+  tip:              str    # commit at the end of the replay
+  from:             str    # where replay started
+  replayed:         u32    # commits replayed
+  conflict_commit?: str    # commit that conflicted
+  conflict_files:   [str]  # conflicted files
+}
+
+# Cherry-pick or revert one commit
+GitPickReq = {
+  at:           GitAt            # repository
+  lease?:       str              # ?=wait <=30s
+  rev:          str              # commit to apply or revert
+  mainline?:    u32              # -m parent (revert ?=1; refused for pick)
+  message?:     str              # commit message; ?=derived
+  committer?:   GitPerson        # committer identity
+  no_commit?:   bool             # ?=false
+  draft?:       bool             # ?=false
+  resolutions?: [GitResolution]  # draft only
+  take?:        GitSide          # draft only
+}
+
+# committed, draft, empty=no change, conflicts, staged=applied without commit
+GitPickOutcome = "committed" | "draft" | "empty" | "conflicts" | "staged"
+
+# Outcome of cherry_pick/revert
+GitPickResult = {
+  outcome:   GitPickOutcome  # what happened
+  commit?:   str             # new commit; ?=none
+  draft?:    GitCommitDraft  # unsigned commit when draft=true
+  conflicts: [GitConflict]   # files conflicted
+}
+
+# soft=move HEAD only, mixed=also reset index, hard=also overwrite work tree (loses changes)
+GitResetMode = "soft" | "mixed" | "hard"
+
+# Move HEAD (and optionally index and work tree)
+GitResetReq = {
+  at:      GitAt         # repository
+  lease?:  str           # ?=wait <=30s
+  target?: str           # ?="HEAD"
+  mode?:   GitResetMode  # ?="mixed"
+}

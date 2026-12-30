@@ -1,0 +1,177 @@
+/// The wiring of the service: which layer does which domain, what runs beside the calls, and where the rows are. The
+/// standard commands are in the library `command_line`.
+namespace sal
+
+pub const NAME: str = "blood_system_sal"
+pub const VERSION: str = "0.1.0"
+/// Whose schemas these are.
+pub const CONTRACT: str = "hero_system_sal"
+priv const ABOUT: str = "The machine as a service: commands, files, packages, users and more. hero_system_sal, written in Blood"
+
+/// `COMMIT` is in `stamp.blood`, which `make` writes.
+priv fn about(own: str, carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME.clone(), version: VERSION, line: ABOUT, commit: COMMIT, own: own.clone(), carried: carried.clone() } }
+
+/// Who can call may change all of this machine. So only this Hero itself and its admins may.
+priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.Stdio } fails { rpcbin.Fault } {
+    if who.box || who.admin { return }
+    std.sys.Stdio.eprintln("refused ${m.full} for a caller that is not this Hero and not one of its admins")
+    fail rpcbin.Fault { status: 4, code: -32001, text: "$NAME refused ${m.full}: only this Hero itself and its administrators may call it. An administrator is a router key with an admin grant in the hero_router of this Hero" }
+}
+
+/// These only answer when something has happened, or after a time that the caller gives.
+priv const LONG: Vec<str> = ["/op/op_wait", "/cmd/cmd_stdin"]
+priv const WORKERS: u64 = 64
+
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; answer(index, who, params)? }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
+    fn may_wait(index: u64) -> bool { !methods[index].reads }
+    fn is_long(index: u64) -> bool { for m in LONG { if methods[index].full.ends_with(m) { return true } }; false }
+}
+
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
+    provide { rpcbin.Caller.Is(who) } {
+        provide {
+            sal.archive.ArchiveApi.Live,
+            sal.btrfs.BtrfsApi.Live,
+            sal.build.BuildApi.Live,
+            sal.cmd.CmdApi.Live,
+            sal.config.ConfigApi.Live,
+            sal.container.ContainerApi.Live,
+            sal.git.GitApi.Live,
+            sal.guest.GuestApi.Live,
+            sal.install.InstallApi.Live,
+            sal.log.LogApi.Live,
+            sal.net.NetApi.Live,
+            sal.op.OpApi.Live,
+            sal.package.PackageApi.Live,
+            sal.path.PathApi.Live,
+            sal.process.ProcessApi.Live,
+            sal.system.SystemApi.Live,
+            sal.user.UserApi.Live,
+        } { rpc_dispatch(index, who, params)? }
+    }
+}
+
+/// The same for a live stream.
+priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
+    provide { rpcbin.Caller.Is(who) } {
+        provide {
+            sal.archive.ArchiveApi.Live,
+            sal.btrfs.BtrfsApi.Live,
+            sal.build.BuildApi.Live,
+            sal.cmd.CmdApi.Live,
+            sal.config.ConfigApi.Live,
+            sal.container.ContainerApi.Live,
+            sal.git.GitApi.Live,
+            sal.guest.GuestApi.Live,
+            sal.install.InstallApi.Live,
+            sal.log.LogApi.Live,
+            sal.net.NetApi.Live,
+            sal.op.OpApi.Live,
+            sal.package.PackageApi.Live,
+            sal.path.PathApi.Live,
+            sal.process.ProcessApi.Live,
+            sal.system.SystemApi.Live,
+            sal.user.UserApi.Live,
+        } { rpc_follow(index, who, query)? }
+    }
+}
+
+priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
+    provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
+}
+
+/// The calls, and beside them the workers and the upkeep.
+priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, workers: u64) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
+    sal.engine.recover() catch { e => { std.sys.Stdio.eprintln("$NAME: what was cut off cannot be read: $e"); return 1 } }
+    sal.engine.tell(.Info, "sal.server", "$NAME $VERSION started with $workers workers", [])
+    scope {
+        let upkeep = fork { sal.engine.look_after() }
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers { all.push_linear(fork { sal.engine.work_on() }) }
+        let code = serve_calls(server, bus, watch)
+        // First the programs that run, for a worker waits for its own.
+        sal.engine.drain()
+        for t in move all { std.tasks.Task.cancel(move t) }
+        std.tasks.Task.cancel(move upkeep)
+        code
+    }
+}
+
+priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random }
+    fails { sql.Error }
+{
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    let settings = sal.config.Settings.new(sal.engine.changes()?)
+    let workers = settings.num("runtime.blocking_threads")
+    let journal = std.sync.Mutex.new(sal.log.Journal.new(settings.level()))
+    let kept = std.sync.Mutex.new(move settings)
+    let book = std.sync.Mutex.new(sal.engine.Book.new())
+    let none: Vec<sal.engine.Feed> = []
+    let feeds = std.sync.Mutex.new(move none)
+    let ready: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move ready)
+    let code = listen_with(server, bus, watch, book, kept, journal, feeds, ready, workers)
+    let _ = std.sync.Mutex.into_inner(move book)
+    let _ = std.sync.Mutex.into_inner(move kept)
+    let _ = std.sync.Mutex.into_inner(move journal)
+    let _ = std.sync.Mutex.into_inner(move feeds)
+    code
+}
+
+/// A layer takes a lock only as a parameter of the function around it.
+priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, book: std.sync.Mutex<sal.engine.Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<sal.engine.Feed>>, ready: std.sync.Channel<str>, workers: u64) -> u8
+    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random }
+{
+    provide { rpcbin.Live.On(bus.state, bus.due), sal.engine.Audience.Of(bus.state), sal.engine.Engine.On(book, settings, journal, feeds, ready) } { with_engine(server, bus, watch, workers) }
+}
+
+/// The server, with the task that brings its rows to the disk.
+priv fn run(server: rpcbin.Server) -> u8
+    needs { sql.Db, sql.sqlite.Sqlite, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random }
+    fails { std.sys.IoError, sql.Error }
+{
+    let watch = rpcbin.stop_signals()?
+    let code = scope {
+        let disk = fork { store.keep_on_disk() }
+        let code = listen(server, watch) catch { e => { std.sys.Stdio.eprintln("$NAME: $e"); 1 } }
+        std.tasks.Task.cancel(move disk)
+        code
+    }
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+/// `--server`: opens the rows and serves until it is told to stop. The rows hold what programs said, so the folder is ours alone.
+priv fn serve(about: command_line.About) -> u8
+    needs { std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
+{
+    let places = machine.read_places(NAME)
+    let file = "${places.own}/$NAME.sqlite"
+    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: rpcbin.router(), service: NAME.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(NAME), carried: about.carried.clone(), workers: WORKERS, reserve: 16, long: 32 }
+    try {
+        if !std.sys.Fs.exists(places.own)? { std.sys.Fs.make_dir_all(places.var)?; std.sys.Fs.create_dir_mode(places.own, 0o700)? }
+        provide { sql.sqlite.Open(file, readers: 4), machine.Places.At(places) } {
+            sal.engine.open_tables()?
+            run(server)?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$NAME: $kind"); 1 },
+        e => { std.sys.Stdio.eprintln("$file: $e"); 1 },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        // All of services/NAME is in this program: see gen/carried.blood.
+        let about = about("", provide { Inside } { carried() })
+        // First the standard commands: none of them opens the rows or makes a file.
+        if command_line.standard(about, args) is .Some(code) { return code }
+        if args != ["--server"] { return command_line.wrong_command(about.name) }
+        provide { std.sys.Signals.Live } { serve(about) }
+    }
+}

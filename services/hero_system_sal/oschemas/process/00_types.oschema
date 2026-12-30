@@ -1,0 +1,85 @@
+# hero_system_sal.process — process table types
+
+# running, sleeping, stopped, zombie=exited but not reaped, idle, unknown
+ProcState = "running" | "sleeping" | "stopped" | "zombie" | "idle" | "unknown"
+
+# sort key
+ProcSort = "cpu" | "memory" | "pid" | "started"
+
+# tcp, udp or unix
+SockProto = "tcp" | "udp" | "unix"
+
+# One OS process
+ProcessInfo = {
+  pid:         u32        # process id
+  ppid?:       u32        # ?=none (pid 1/kernel)
+  name:        str        # Linux cut to 15 chars
+  exe?:        str        # executable path; ?=unreadable
+  cmd:         [str]      # argv
+  cwd?:        str        # working dir; ?=unreadable
+  user?:       str        # owner name; ?=unknown
+  uid?:        u32        # owner uid
+  state:       ProcState  # run state
+  started_at:  otime      # start time
+  cpu_percent: f32        # 100.0=1 core (can exceed 100)
+  rss_bytes:   u64        # bytes
+  virt_bytes:  u64        # bytes
+  threads?:    u32        # thread count
+}
+
+# Set fields are ANDed.
+ProcessFilter = {
+  name_regex?: str       # case-sensitive
+  cmd_regex?:  str       # case-sensitive, space-joined
+  user?:       str       # exact name
+  parent_pid?: u32       # only children of this pid
+  pids?:       [u32]     # ?=[]=any
+  sort?:       ProcSort  # ?=pid
+  limit?:      u32       # 1..100000; ?=500
+}
+
+# A process and its direct children
+ProcessNode = {
+  info:     ProcessInfo  # the process
+  children: [u32]        # direct child pids, sorted
+}
+
+# Send a signal to a process (or its tree)
+SignalInput = {
+  pid:    u32            # pid 1, SAL and hero_proc refused
+  signal: shared:Signal  # probe=check existence only
+  tree:   bool           # incl. descendants (deepest first); atomic refusal if any protected
+}
+
+# Set exactly one of pid or name_regex.
+KillInput = {
+  pid?:        u32               # process id
+  name_regex?: str               # SAL excluded
+  tree:        bool              # incl. descendants
+  grace_ms?:   u64               # ms before SIGKILL; ?=exec.kill_grace_ms (5s)
+  op?:         shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Outcome of process_kill
+KillResult = {
+  killed:       [u32]  # pids ended by this call
+  already_gone: [u32]  # pids that were gone already
+  survived:     [u32]  # alive after SIGKILL
+}
+
+# Wait for a process to exit
+WaitExitInput = {
+  pid:        u32               # process id
+  timeout_ms: u64               # ms, max 24h; 0=check once
+  op?:        shared:OpOptions  # async options (wait, keep, title)
+}
+
+# A socket and the process that owns it
+SocketInfo = {
+  proto:    SockProto  # tcp, udp or unix
+  local:    str        # ip:port or unix path (""=unnamed)
+  remote?:  str        # ?=listening/unconnected
+  state?:   str        # ?=udp
+  pid?:     u32        # owning pid; ?=not visible
+  process?: str        # short name (15 chars on Linux)
+}

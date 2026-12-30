@@ -1,0 +1,105 @@
+/// The log of the service itself. The newest lines are in memory; all go to a table, and to who follows them.
+namespace sal.log
+
+/// A line on its way to the table.
+pub struct Entry { pub line: LogLine, pub tags: Vec<str> }
+
+pub struct Journal {
+    pub level: machine.Level,
+    priv ring: Vec<LogLine>, priv from: u64,
+    /// Not in the table yet.
+    pub fresh: Vec<Entry>,
+    /// Not told yet to who follows.
+    pub live: Vec<LogLine>,
+}
+
+/// So many lines are in memory.
+priv const RING: u64 = 5000
+/// More than this is cut in the table.
+pub const MSG_BYTES: u64 = 1900
+
+pub fn Journal.new(level: machine.Level) -> Journal { Journal { level, ring: [], from: 0, fresh: [], live: [] } }
+
+pub fn Journal.write(mut j: Journal, level: machine.Level, src: str, msg: str, op_id: str, tags: Vec<str>, now: i64) {
+    if level.rank() >= j.level.rank() { j.always(level, src, msg, op_id, tags, now) }
+}
+
+/// Whatever the level is: how an operation ended, and a changed setting.
+pub fn Journal.always(mut j: Journal, level: machine.Level, src: str, msg: str, op_id: str, tags: Vec<str>, now: i64) {
+    let line = LogLine { at: rpcbin.Time { secs: now }, level: sal.engine.level_out(level), src: src.clone(), msg: msg.clone(), op_id: if op_id == "" { .None } else { .Some(op_id.clone()) } }
+    j.ring.push(line.clone())
+    if j.ring.len() - j.from > RING { j.from += 1 }
+    if j.from > RING { j.ring = j.ring.slice(j.from, j.ring.len()); j.from = 0 }
+    j.live.push(line.clone())
+    j.fresh.push(Entry { line: LogLine { msg: machine.cut(msg, MSG_BYTES), ..line }, tags: tags.clone() })
+}
+
+/// A line of an operation: that has a log of its own, so this goes to the table only.
+pub fn Journal.keep_only(mut j: Journal, l: machine.Line, src: str, op_id: str, tags: Vec<str>) {
+    j.fresh.push(Entry { line: LogLine { at: rpcbin.Time { secs: l.at }, level: sal.engine.level_out(l.level), src: src.clone(), msg: machine.cut(l.msg, MSG_BYTES), op_id: .Some(op_id.clone()) }, tags: tags.clone() })
+}
+
+pub fn Journal.tail(j: Journal, most: u64, least: machine.Level, prefix: str) -> Vec<LogLine> {
+    let out: Vec<LogLine> = []
+    let i = j.ring.len()
+    while i > j.from && out.len() < most {
+        i -= 1
+        if sal.engine.level_of(j.ring[i].level).rank() >= least.rank() && j.ring[i].src.starts_with(prefix) { out.push(j.ring[i].clone()) }
+    }
+    out.reverse()
+    out
+}
+
+priv fn is_part(s: str) -> bool {
+    if s == "" || s.len() > 64 { return false }
+    for c in std.bytes.of_str(s) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false } }
+    true
+}
+
+/// The source of a line of a caller: one or two parts; ours come under `sal`.
+pub fn source_of(src: str) -> str fails { machine.Trouble } {
+    let s = src.trim()
+    if s == "" { s = "flow" }
+    let parts = s.split(".")
+    let good = parts.len() <= 2
+    for p in parts { if !is_part(p) { good = false } }
+    if !good { fail machine.invalid("src \"$s\": 1-2 dotted parts of [a-z0-9_], e.g. \"flow.setup\"") }
+    if parts[0] == "sal" { fail machine.invalid("src: leave out the \"sal.\" prefix, it is added") }
+    "sal.$s"
+}
+
+priv const BLANKS: Vec<str> = [" ", "\t", "\n", "\r"]
+priv fn has_blank(s: str) -> bool { for b in BLANKS { if s.contains(b) { return true } }; false }
+
+pub fn tags_of(tags: Vec<str>) -> Vec<str> fails { machine.Trouble } {
+    if tags.len() > 16 { fail machine.invalid("tags: ${tags.len()} given, at most 16") }
+    let out: Vec<str> = []
+    for raw in tags {
+        let t = raw.trim()
+        let at = t.find(":") catch { _ => t.len() }
+        if t.len() > 128 || at + 1 >= t.len() || !is_part(t[0..at].clone()) || has_blank(t) || t.contains(",") { fail machine.invalid("tag \"$t\": \"key:value\", key [a-z0-9_], no spaces or commas") }
+        if t.starts_with("op:") { fail machine.invalid("tag op: is reserved for SAL operations") }
+        if !out.contains(t) { out.push(t) }
+    }
+    out
+}
+
+/// A text that may stand in a tag.
+pub fn tag_safe(s: str) -> str { let out = s.replace(",", "_"); for b in BLANKS { out = out.replace(b, "_") }; out }
+
+priv fn on_one_line(s: str) -> str { s.replace("\n", " ").replace("\r", " ").replace("\t", " ") }
+
+/// The message on one line, with its fields behind it in the order of their names.
+pub fn text_of(msg: str, fields: Map<str, str>) -> str fails { machine.Trouble } {
+    let out = on_one_line(msg.trim())
+    if out == "" { fail machine.invalid("msg: empty") }
+    if fields.len() > 32 { fail machine.invalid("fields: ${fields.len()} given, at most 32") }
+    let names = fields.keys()
+    names.sort()
+    for k in names {
+        if !is_part(k) { fail machine.invalid("field \"$k\": key [a-z0-9_]") }
+        let v = on_one_line(fields.lookup(k) ?? "")
+        out.push(if v == "" || v.contains(" ") || v.contains("\"") || v.contains("=") { " $k=${std.json.encode(v)}" } else { " $k=$v" })
+    }
+    machine.cut(out, MSG_BYTES)
+}

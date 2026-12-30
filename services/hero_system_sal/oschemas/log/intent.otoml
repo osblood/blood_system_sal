@@ -1,0 +1,112 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "log"
+summary = "SAL service log: write, ring tail, live SSE stream, level and persisted search."
+source_hash = "sha256:30839ac0aed161d3bfa564bb893c962c6197736296535ee087fcdb728c1829fa"
+
+purposes = [
+  "show me the last 200 log lines from hero_db",
+  "change the log level to debug",
+  "write a warning to the service log about missing config",
+  "subscribe to new log entries in real time",
+  "how do I see the current minimum log level?",
+  "show me error log entries from the last hour",
+  "which log lines contain 'timeout'?",
+  "the log is filling up with debug messages I don't need",
+  "the ring log doesn't show the recent errors I saw",
+  "only error messages appear in the log, no info or warnings",
+  "I need to reduce log verbosity to only warnings and above",
+  "find all log entries related to deployment id abc123",
+  "where can I see the latest log messages?",
+  "can I add my own message to the log?",
+  "tail sal log",
+  "set log.level warn",
+  "show log lines from sal.flow.setup since 14:30",
+  "write an error about 'disk full' to the service log with tag env=prod",
+  "before deploying, confirm the service log level",
+  "record a heartbeat message in the sal log each minute",
+]
+
+[[method]]
+name    = "log_tail"
+summary = "Last lines from the in-memory ring (newest 5000), filtered by level and source"
+purposes = [
+  "display the last 100 log lines from the ring",
+  "can you show me the most recent ring log lines",
+  "why is the ring log not displaying recent entries",
+  "I want the last 500 debug lines from the ring",
+  "what does the ring log show for source sal.op at warning level",
+]
+[[method.not_for]]
+text = "search the older persisted log by time or text"
+see  = "hero_system_sal.log.log_search"
+
+[[method]]
+name    = "log_search"
+summary = "Search the persisted Hero log by source, time range and text"
+purposes = [
+  "search the persisted log for errors from the past 24 hours",
+  "how can I search the persisted log for errors from last hour",
+  "get the log entries from the persisted log containing 'timeout' between yesterday 3pm and 4pm",
+  "tell me which log entries from the persisted log have level critical in the last 24 hours",
+  "find log entries containing 'out of memory' between last Monday and today",
+]
+[[method.not_for]]
+text = "see the newest lines right now"
+see  = "hero_system_sal.log.log_tail"
+
+[[method]]
+name    = "log_level_get"
+summary = "Current minimum level kept"
+purposes = [
+  "display the current log level",
+  "what is the minimum log level currently?",
+  "is the log level set too high, what is the current threshold",
+  "know the current log threshold",
+  "get the log level from CI config",
+]
+[[method.not_for]]
+text = "change how much is logged"
+see  = "hero_system_sal.log.log_level_set"
+
+[[method]]
+name    = "log_level_set"
+summary = "Persists to config log.level"
+purposes = [
+  "switch the log level to debug",
+  "can I lower the log level to see more details?",
+  "raise the log level to warning to reduce noise",
+  "change the sal log level to debug for the current session",
+  "make the log level warning for the production environment",
+]
+[[method.not_for]]
+text = "read the current log level"
+see  = "hero_system_sal.log.log_level_get"
+
+[[method]]
+name    = "log_write"
+summary = "Write one line via tracing: ring, live stream and hero_logger, tagged with the caller's flow"
+purposes = [
+  "write a log line with tag env=prod and msg 'service started'",
+  "record a debug message from the data pipeline with field retry=3",
+  "create an info log line with tags event=login and user=alice",
+]
+[[method.not_for]]
+text = "read log lines back"
+see  = "hero_system_sal.log.log_tail"
+
+[[method]]
+name    = "log_events"
+summary = "SSE stream of new log lines"
+purposes = [
+  "open a live stream of sal log lines",
+  "how do I get a real-time feed of the sal log",
+  "the SSE log stream has stopped sending new lines",
+  "provide a live stream of warning and error log lines",
+  "listen to the sal log stream for new lines",
+]
+[[method.not_for]]
+text = "fetch recent lines once instead of streaming"
+see  = "hero_system_sal.log.log_tail"

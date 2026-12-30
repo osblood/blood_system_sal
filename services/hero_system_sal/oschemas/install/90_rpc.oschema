@@ -1,0 +1,25 @@
+# hero_system_sal.install — RPCs (serial)
+
+service InstallService {
+  version:     "0.1.0"
+  description: "Install pinned build tools (base, rust, sccache, dioxus, musl_cross), and move Hero repos to their published builds from the build farm: check, install, update, remove, update policy; place one farm binary here or on a host over SSH."
+
+  install_list()                 -> [ToolStatus]  # status of every pinned build tool
+  install_status(name: ToolName) -> ToolStatus    # status of one tool
+  install_run(req: ToolInput)    -> shared:OpRef  # ASYNC→install_run_result; idempotent
+  install_run_result(op_id: str) -> ToolStatus    # status after a finished install_run
+
+  release_latest(req: ReleaseLatestReq)         -> [ReleaseBuild] @readonly       # farm builds holding latest-<channel>, best host platform first; []=none
+  release_check(req: ReleaseLatestReq)          -> ReleaseCheck @readonly         # SLOW: asks the farm; refused for core repos
+  release_install(req: ReleaseInstallReq)       -> shared:OpRef                   # ASYNC→release_install_result; move the repo, health checked, rolled back on failure; refused for core repos
+  release_install_result(op_id: str)            -> ReleaseInstalled               # outcome of a finished release_install
+  release_update(req: ReleaseUpdateReq)         -> shared:OpRef                   # ASYNC→release_update_result; move only when the build differs, restart only what changed; refused for core repos
+  release_update_result(op_id: str)             -> ReleaseUpdated                 # outcome of a finished release_update
+  release_remove(repo: str)                     -> ReleaseRemoved                 # SLOW: stop+deregister its services, delete its files and record; refused for core repos or a repo another service requires
+  release_policy_get(repo: str)                 -> ReleasePolicy @readonly        # refused for core repos
+  release_policy_set(req: ReleasePolicySetReq)  -> ReleasePolicy                  # refused for core repos
+  release_update_all(req: ReleaseUpdateAllReq)  -> shared:OpRef                   # ASYNC→release_update_all_result; every recorded repo but the core, by policy, in steps
+  release_update_all_result(op_id: str)         -> ReleaseUpdatedAll              # outcome of a finished release_update_all
+  release_place(req: ReleasePlaceReq)          -> shared:OpRef                   # ASYNC→release_place_result; one farm binary into dest_dir here or over SSH (ssh): fetch, unpack here, upload, atomic rename, chmod 755; no service, no record
+  release_place_result(op_id: str)             -> ReleasePlaceResult             # outcome of a finished release_place
+}

@@ -1,0 +1,57 @@
+O:
+# What people say when they need this domain, in their own words. Only for finding
+# the domain; what it does is in intent.otoml. Written by AI from intent.otoml.
+format      = "hero.sentences/1"
+module      = "hero_system_sal"
+domain      = "log"
+source_hash = "sha256:30839ac0aed161d3bfa564bb893c962c6197736296535ee087fcdb728c1829fa"
+
+sentences = [
+  "why did the bakery order system crash last night?",
+  "can you show me what happened when the order failed this morning?",
+  "my nurse colleague says the patient screen froze, what went wrong?",
+  "I need to find the error from Tuesday afternoon",
+  "can someone check the logs for the failed payment?",
+  "what did the server say before it stopped?",
+  "any errors in the last hour?",
+  "show me the warnings from yesterday",
+  "the invoice upload didn't work, can you see why?",
+  "is anything being logged right now, live?",
+  "watch the system for me while I test the new form",
+  "make the log more detailed so we can debug this",
+  "only show me the serious problems, not the small stuff",
+  "turn the logging down, it's too noisy",
+  "what's the lowest level you're recording at now?",
+  "keep a note that I started the price update at noon",
+  "add a line to the log saying the backup finished",
+  "why is the scheduled job failing every night?",
+  "did the login problems happen on the server or the app?",
+  "search for anything mentioning timeout since Monday",
+  "the checkout keeps failing, what does the record say?",
+  "find every time the word 'refund' appears this week",
+  "something went wrong with Mrs Jansen's appointment, check the history",
+  "the export from the reporting dashboard is empty, where did the data go?",
+  "why did the app crash last night?",
+  "something went wrong with the payment at 3pm, can you find it?",
+  "check if there were any errors this morning",
+  "what happened to the upload yesterday?",
+  "can you show me the recent warnings from the server?",
+  "the sync keeps failing, what's going on?",
+  "is the backup job running?",
+  "who tried to log in from outside the office?",
+  "show only the serious problems, nothing else",
+  "turn down the noise in the logs please",
+  "make the logs more detailed, I need to debug",
+  "can you keep an eye on the system while I'm gone?",
+  "tell me live when something breaks",
+  "note that the invoice import was done manually",
+  "record that I approved the refund at 4pm",
+  "why is the website so slow today?",
+  "did the nightly job finish?",
+  "the email to the client never went out",
+  "find everything about order 4471",
+  "what went wrong with the scanner?",
+  "why won't the printer respond?",
+  "the report generation timed out again",
+  "were there any failed attempts to reach the database?",
+]

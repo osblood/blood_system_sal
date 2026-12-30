@@ -1,0 +1,15 @@
+/// What the domain `btrfs` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.btrfs
+
+pub layer BtrfsApi.Live: BtrfsApi {
+    fn btrfs_mounts() -> std.Vec<BtrfsMount> fails { rpcbin.Fault } { rpcbin.not_made("btrfs_mounts")? }
+    fn btrfs_usage(path: str) -> BtrfsUsage fails { rpcbin.Fault } { rpcbin.not_made("btrfs_usage")? }
+    fn btrfs_subvolume_list(path: str) -> std.Vec<BtrfsSubvolumeEntry> fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_list")? }
+    fn btrfs_subvolume_info(path: str) -> BtrfsSubvolume fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_info")? }
+    fn btrfs_subvolume_create(path: str) -> BtrfsSubvolume fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_create")? }
+    fn btrfs_subvolume_delete(path: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_delete")? }
+    fn btrfs_snapshot(req: SnapshotInput) -> BtrfsSubvolume fails { rpcbin.Fault } { rpcbin.not_made("btrfs_snapshot")? }
+    fn btrfs_quota_enable(path: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("btrfs_quota_enable")? }
+    fn btrfs_quota_list(path: str) -> std.Vec<BtrfsQuotaGroup> fails { rpcbin.Fault } { rpcbin.not_made("btrfs_quota_list")? }
+    fn btrfs_quota_limit(req: QuotaLimitInput) -> BtrfsQuotaGroup fails { rpcbin.Fault } { rpcbin.not_made("btrfs_quota_limit")? }
+}

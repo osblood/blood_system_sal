@@ -1,0 +1,28 @@
+# hero_system_sal.system — host_probe: what a host is and has, here or over SSH
+
+# Host to probe
+HostProbeReq = {
+  ssh?:     str  # [user@]host[:port]; ?=this host
+  ssh_key?: str  # hero_proc key name; ?=default key
+}
+
+# What a host is and has, to prepare it
+HostProbe = {
+  os_id:             str   # os-release ID: ubuntu, debian, alpine; macos on a Mac
+  os_version_id:     str   # 24.04 on Ubuntu 24.04
+  os_codename:       str   # noble on Ubuntu 24.04; ""=none
+  os_pretty:         str   # os-release PRETTY_NAME: Ubuntu 24.04.1 LTS
+  kernel:            str   # uname -r
+  arch:              str   # uname -m: aarch64 | x86_64 | arm64
+  platform:          str   # build farm platform: linux-musl-x86_64 | linux-musl-arm64 | macos-arm64; ""=farm builds none
+  libc:              str   # gnu | musl; ""=not Linux
+  user:              str   # login user
+  is_root:           bool
+  sudo:              str   # root | nopasswd | none
+  package_manager:   str   # apt | apk | dnf | pacman | zypper | brew; ""=none
+  engine_kind:       str   # docker | podman; ""=no engine answers
+  engine_socket:     str   # ""=none
+  lab_path:          str   # ""=no lab on PATH, /usr/local/bin, ~/hero/bin, ~/.local/bin
+  hero_proc_running: bool  # a hero_proc process runs (any user)
+  ssh:               str   # user@host:port; ""=this host
+}

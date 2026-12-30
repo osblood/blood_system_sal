@@ -1,0 +1,13 @@
+namespace sal.engine
+
+test "members that are null go, and nothing else" {
+    assert without_nulls("{\"a\":null,\"b\":1}") == "{\"b\":1}"
+    assert without_nulls("{\"a\":1,\"b\":null}") == "{\"a\":1}"
+    assert without_nulls("{\"a\":null}") == "{}"
+    assert without_nulls("{\"x\":{\"a\":null,\"c\":null},\"b\":[null,2]}") == "{\"x\":{},\"b\":[null,2]}"
+    assert without_nulls("{\"a\":\"\\\":null,é\"}") == "{\"a\":\"\\\":null,é\"}"
+}
+
+test "every class of error comes back as itself" {
+    for c in [machine.Code.InvalidInput, .NotFound, .AlreadyExists, .Forbidden, .PathDenied, .NotSupported, .Conflict, .InputRequired, .DependencyUnavailable, .ToolMissing, .ProcessFailed, .Timeout, .Cancelled, .Interrupted, .OpNotFinished, .Disabled, .Internal] { assert code_from(code_of(c)) == c }
+}

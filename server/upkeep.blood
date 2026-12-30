@@ -1,0 +1,156 @@
+/// What goes on beside the calls: time limits, what is over and may go, lines to the table, and who follows live.
+namespace sal.engine
+
+/// Somebody who follows an operation, or the log of the service (then `op_id` is ""). Each has a topic of its own, so
+/// that each gets all from its beginning, and no line twice.
+pub struct Feed { pub topic: str, pub op_id: str, pub seq: u64 = 0, pub items: u64 = 0, pub state: str = "", pub step: str = "", pub since_ms: u64 }
+
+/// Whether somebody follows a topic.
+pub shareable service Audience { fn hears(topic: str) -> bool }
+pub layer Audience.Of(state: std.sync.Mutex<rpcbin.BusState>): Audience { fn hears(topic: str) -> bool { rpcbin.is_followed(state, topic) } }
+
+/// The time in which who asked has to become a follower.
+priv const COMES_MS: u64 = 5000
+/// Lines in one look.
+priv const AT_ONCE: u64 = 500
+
+pub fn follow(op_id: str) -> rpcbin.Follow needs { Engine, std.sys.Clock, std.sys.Random } {
+    let topic = new_id(if op_id == "" { "log" } else { "ops" })
+    let ms = now_ms()
+    Engine.feeds() { mut all => all.push(Feed { topic: topic.clone(), op_id: op_id.clone(), since_ms: ms }) }
+    rpcbin.Follow { topic }
+}
+
+/// Until the server stops.
+pub fn look_after() needs { Engine, Audience, rpcbin.Live, sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let (swept, saved, trimmed): (u64, u64, u64) = (0, 0, 0)
+    while (try std.tasks.sleep(std.time.millis(40))) is .Ok(_) {
+        let ms = now_ms()
+        limits(ms)
+        feed(ms)
+        if ms >= saved + 250 { saved = ms; write_down() }
+        if ms >= swept + 5000 { swept = ms; sweep() }
+        if ms >= trimmed + 600000 { trimmed = ms; tidy() }
+    }
+    write_down()
+}
+
+priv fn limits(ms: u64) needs { Engine, std.sys.Clock, std.sys.Random, sql.Db } {
+    let after = setting("op.abandon_ms") + setting("exec.kill_grace_ms")
+    let (late, stuck): (Vec<str>, Vec<str>) = ([], [])
+    Engine.book() { mut b => late = b.time_out(ms); stuck = b.stuck(ms, after) }
+    let now = now_s()
+    for id in late { Engine.book() { mut b => let n: u64 = 0; if b.ops.get_view(id) is .Some(o) { n = o.timeout_ms }; let _ = b.log(id, .Error, .Log, "sal.op", "timeout after $n ms", now) } }
+    for id in stuck {
+        Engine.book() { mut b => b.abandon(id) }
+        let msg = "the work did not stop $after ms after it was told to; abandoned: its slot is released, its locks stay held until it returns"
+        finish(id, .Err(machine.Trouble { message: msg, ..machine.cancelled() }))
+        kick()
+    }
+}
+
+priv fn sweep() needs { Engine, std.sys.Clock } {
+    let (most, bytes) = (setting("op.max_finished"), setting("op.log_total_bytes"))
+    let now = now_s()
+    Engine.book() { mut b => b.sweep(now, most, bytes) }
+}
+
+priv fn tidy() needs { Engine, sql.Db, std.sys.Clock } {
+    let days = setting("op.archive_max_age_d")
+    try { trim_journal()?; if days > 0 { for a in archives(0, now_s() - days.to_i64() * 86400)? { let _ = drop_archive(a.op_id)? } } } catch { e => tell_always(.Error, "sal.op", "the tables are not tidied: $e") }
+}
+
+/// Lines of the service, and those of what runs, to the tables: all in one write.
+pub fn write_down() needs { Engine, sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let fresh: Vec<sal.log.Entry> = []
+    Engine.journal() { mut j => fresh = std.mem.take(mut j.fresh) }
+    let now = now_s()
+    let new: Vec<(str, Vec<sal.shared.OpLogLine>)> = []
+    Engine.book() { mut b => b.ops.for_each_mut() { id, mut o =>
+        if (o.state is .Running || o.state is .Cancelling) && o.lines.last() > o.saved {
+            new.push((id.clone(), [line_out(l) for l in o.lines.after(o.saved, 5000)]))
+            o.saved = o.lines.last()
+        }
+    } }
+    if fresh.is_empty() && new.is_empty() { return }
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { keep_lines(fresh)?; for (id, lines) in new { note_lines(id, lines, now)? } } }? } catch { e => std.sys.Stdio.eprintln("lines are not written: $e") }
+}
+
+priv fn feed(ms: u64) needs { Engine, Audience, rpcbin.Live } {
+    let news: Vec<sal.log.LogLine> = []
+    Engine.journal() { mut j => news = std.mem.take(mut j.live) }
+    let all: Vec<Feed> = []
+    Engine.feeds() { mut f => all = f.clone() }
+    if all.is_empty() { return }
+    let left: Map<str, Feed> = Map.new()
+    for x in all {
+        let f = x.clone()
+        if !Audience.hears(f.topic) { if ms < f.since_ms + COMES_MS { left.insert(f.topic.clone(), f) }; continue }
+        if f.op_id == "" { for l in news { rpcbin.Live.publish(f.topic, "log.line", std.json.encode(l)) }; left.insert(f.topic.clone(), f); continue }
+        if feed_op(mut f, ms) { left.insert(f.topic.clone(), f) }
+    }
+    // One that came while we looked stays as it is.
+    Engine.feeds() { mut now => let next: Vec<Feed> = []; for f in now { if left.lookup(f.topic) is .Some(n) { next.push(n) } else if !had(all, f.topic) { next.push(f.clone()) } }; now = next }
+}
+priv fn had(all: Vec<Feed>, topic: str) -> bool { for f in all { if f.topic == topic { return true } }; false }
+
+/// What is new of one operation. False: it is over, and so is the stream.
+priv fn feed_op(mut f: Feed, ms: u64) -> bool needs { Engine, rpcbin.Live } {
+    let info: Option<sal.op.OpInfo> = .None
+    let (lines, items): (Vec<machine.Line>, Vec<str>) = ([], [])
+    let last: Option<sal.shared.OpRef> = .None
+    let gap: u64 = 0
+    Engine.book() { mut b =>
+        if b.ops.get_view(f.op_id) is .Some(o) {
+            info = .Some(o.info(ms, false))
+            gap = o.lines.dropped_after(f.seq)
+            lines = o.lines.after(f.seq, AT_ONCE)
+            let from = if f.items > o.items_gone { f.items - o.items_gone } else { 0 }
+            items = o.items.slice(std.num.min(from, o.items.len()), o.items.len())
+            f.items = o.items_gone + o.items.len()
+            if o.settled && lines.len() < AT_ONCE { last = .Some(o.reference()) }
+        }
+    }
+    let .Some(i) = info else {
+        rpcbin.Live.finish(f.topic, "op.done", std.json.encode(sal.shared.OpRef { op_id: f.op_id.clone(), state: .Failed, done: true, error: .Some(op_error(unknown(f.op_id))) }))
+        return false
+    }
+    let state = state_word(i.state)
+    if state != f.state { rpcbin.Live.publish(f.topic, "op.state", std.json.encode(i)); f.state = state }
+    if gap > 0 && f.seq > 0 { rpcbin.Live.publish(f.topic, "op.lagged", "{\"dropped\":$gap}") }
+    for l in lines { rpcbin.Live.publish(f.topic, "op.log", std.json.encode(line_out(l))); f.seq = l.seq }
+    if i.progress is .Some(p) { let step = std.json.encode(p); if step != f.step { rpcbin.Live.publish(f.topic, "op.progress", step); f.step = step } }
+    for x in items { rpcbin.Live.publish(f.topic, "op.item", x) }
+    if last is .Some(r) { rpcbin.Live.finish(f.topic, "op.done", std.json.encode(r)); return false }
+    true
+}
+
+/// At the start: what ran when the server ended is cut off. Its programs may still run, and are stopped when they are
+/// surely the same ones.
+pub fn recover() needs { Engine, sql.Db, std.sys.Fs, std.sys.ProcSys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    for g in left_groups()? {
+        let pid = g.pid.to_i32()
+        if g.born != "" && machine.born(pid) == g.born { let _ = machine.signal_group(pid, machine.SIGKILL) }
+        drop_group(g.pid)?
+    }
+    for r in left_running()? {
+        if (try std.json.decode<sal.op.OpInfo>(r.json)) is .Ok(i) {
+            let lines = archive_lines(r.op_id)?
+            i.state = .Failed
+            i.finished_at = .Some(rpcbin.Time { secs: r.at })
+            if i.started_at is .Some(s) { i.duration_ms = .Some((std.num.max(r.at - s.secs, 0) * 1000).to_u64()) }
+            i.error = .Some(op_error(machine.trouble(.Interrupted, "the server restarted while the operation was running")))
+            let a = archive_of(i, new_id("ar"), .Interrupted, lines.len(), (lines.len() + 999) / 1000, r.at)
+            keep_archive(a, lines, 1000)?
+            tell(.Warning, "sal.op", "${r.op_id} ${i.kind} failed [interrupted] archive_sid=${a.sid}", [])
+        }
+        note_over(r.op_id, true)?
+    }
+}
+
+/// The server stops: nothing new starts, and the programs of what runs end now. What was cut off is archived at the next start.
+pub fn drain() needs { Engine, std.sys.ProcSys } {
+    let groups: Vec<i32> = []
+    Engine.book() { mut b => b.draining = true; b.ops.for_each_mut() { _, mut o => o.cancel_ms = 1; for g in o.groups { groups.push(g) } } }
+    for g in groups { let _ = machine.signal_group(g, machine.SIGKILL) }
+}

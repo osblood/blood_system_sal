@@ -1,0 +1,13 @@
+# hero_system_sal.log — RPCs
+
+service LogService {
+  version:     "0.1.0"
+  description: "SAL service log: write, ring tail, live SSE stream, level and persisted search."
+
+  log_tail(req: LogTailReq)             -> [LogLine]                                                                   # last lines from the in-memory ring (newest 5000), filtered by level and source
+  log_search(req: LogSearchReq)         -> LogSearchResult                                                            # search the persisted Hero log by source, time range and text
+  log_level_get()                       -> shared:LogLevel                                                             # current minimum level kept
+  log_level_set(level: shared:LogLevel) -> shared:LogLevel                                                             # persists to config log.level
+  log_write(req: LogWriteReq)           -> LogWriteResult                                                              # write one line via tracing: ring, live stream and hero_logger, tagged with the caller's flow
+  log_events()                          -> str @sse(emits = ["log.line", "log.lagged"], endpoint = "/api/log/events")  # SSE stream of new log lines
+}

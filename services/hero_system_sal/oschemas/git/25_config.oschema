@@ -1,0 +1,27 @@
+# hero_system_sal.git — repo config (allowed sections: user, branch, remote, pull, push, fetch, merge, init; no program/helper keys)
+
+service GitServiceConfig {
+  description: "Read and write allowed repository git config sections."
+
+  config_get(input: GitConfigGetReq) -> GitMaybe  # read one config key; allowed sections only
+  config_set(input: GitConfigSetReq) -> bool      # write or unset a config key; allowed sections only
+}
+
+# effective=merged config, local=repo file only
+GitConfigScope = "effective" | "local"
+
+# Config key to read
+GitConfigGetReq = {
+  at:     GitAt           # repository
+  key:    str             # e.g. "user.name"
+  scope?: GitConfigScope  # ?="effective"
+}
+
+# Config key to write
+GitConfigSetReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  key:    str
+  value?: str    # ?=unset key
+  add?:   bool   # append multi-valued; ?=false
+}

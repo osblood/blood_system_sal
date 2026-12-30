@@ -1,0 +1,116 @@
+# Operations: live and archived hero_system_sal operations with structured LogView.
+view ops "Operations"
+
+import "widgets/shell"
+
+use hero_system_sal.op
+
+state tab: string = "live"
+state selected_op: string = ""
+
+query stats_q = hero_system_sal.op.op_stats()
+    refresh every 5s
+
+query ops_q = hero_system_sal.op.op_list(filter={limit=200})
+    refresh every 5s
+
+query archive_q = hero_system_sal.op.op_archive_find(q={limit=100})
+    when tab == "archive"
+
+query logs_q = hero_system_sal.op.op_logs(req={op_id=selected_op, limit=500})
+    when selected_op != ""
+
+action cancel_op(op_id: string) = call hero_system_sal.op.op_cancel(op_id=op_id)
+    confirm {title="Cancel the operation " + op_id + "?", effect="Stops the operation where it is; what it already did stays done.", verb="Cancel operation"}
+    on ok
+        toast success ("Cancelled " + op_id)
+        reload ops_q
+        reload stats_q
+    on err: toast danger err.message
+
+action delete_op(op_id: string) = call hero_system_sal.op.op_delete(op_id=op_id)
+    confirm {title="Delete the operation " + op_id + "?", effect="Removes the operation and its result from the list. This cannot be undone.", verb="Delete"}
+    on ok
+        toast success ("Deleted " + op_id)
+        if selected_op == op_id: set selected_op = ""
+        reload ops_q
+        reload stats_q
+    on err: toast danger err.message
+
+let live_ops = ops_q.?value.orValue([])
+let arch_ops = archive_q.?value.orValue([])
+let log_lines = logs_q.?value.?lines.orValue([]).map(l, {at=l.at, level=string(l.level), source=(l.src != "" ? l.src : string(l.stream)), text=l.msg})
+
+fn state_tone(s: string) -> string = s == "succeeded" ? "success" : s == "failed" ? "danger" : s == "running" || s == "queued" ? "info" : "warning"
+
+SystemShell page="ops"
+    PageHead "Operations" sub="Live and archived SAL background operations and logs"
+        Button "Refresh" size=sm
+            on click
+                reload stats_q
+                reload ops_q
+                if selected_op != "": reload logs_q
+                if tab == "archive": reload archive_q
+
+    LoadError of=ops_q title="Could not load operations" method="hero_system_sal.op.op_list" retry=true
+        on retry: reload ops_q
+
+    Dashboard columns=4 min=180
+        StatCard "Running" value=string(stats_q.?value.?running.orValue(0)) tone=(stats_q.?value.?running.orValue(0) > 0 ? "info" : "") loading=stats_q.loading
+        StatCard "Queued" value=string(stats_q.?value.?queued.orValue(0)) loading=stats_q.loading
+        StatCard "Finished" value=string(stats_q.?value.?finished.orValue(0)) loading=stats_q.loading
+        StatCard "Archive Pending" value=string(stats_q.?value.?archive_pending.orValue(0)) loading=stats_q.loading
+
+    Tabs value<=>tab
+        Tab "Live" value="live"
+            Table live_ops as o key=o.op_id selected=selected_op
+                on select: set selected_op = key
+                Col "ID" by=o.op_id width="130px"
+                    ShortId o.op_id keep=14
+                Col "Kind" by=o.kind
+                    Text o.kind mono=true
+                Col "Title" by=o.title
+                    Text o.title
+                Col "State" by=string(o.state) filter=true width="110px"
+                    Pill string(o.state) tone=(string(o.state) == "succeeded" ? "success" : string(o.state) == "failed" ? "danger" : string(o.state) == "running" ? "info" : "warning")
+                Col "Logs" by=o.log_lines align=right width="80px"
+                    Text string(o.log_lines) mono=true
+                Col "" width="160px"
+                    Row gap=1
+                        if string(o.state) == "running" || string(o.state) == "queued"
+                            Button "Cancel" size=sm tone=danger disabled=cancel_op.running
+                                on click: cancel_op(op_id=o.op_id)
+                        else
+                            Button "Delete" size=sm disabled=delete_op.running
+                                on click: delete_op(op_id=o.op_id)
+                empty
+                    EmptyState "No operations in memory"
+
+        Tab "Archive" value="archive"
+            LoadError of=archive_q title="Could not load archived operations" method="hero_system_sal.op.op_archive_find" retry=true
+                on retry: reload archive_q
+            Table arch_ops as a key=a.op_id selected=selected_op
+                on select: set selected_op = key
+                Col "ID" by=a.op_id width="130px"
+                    ShortId a.op_id keep=14
+                Col "Kind" by=a.kind
+                    Text a.kind mono=true
+                Col "Title" by=a.title
+                    Text a.title
+                Col "State" by=string(a.state) filter=true width="110px"
+                    Pill string(a.state) tone=(string(a.state) == "succeeded" ? "success" : string(a.state) == "failed" ? "danger" : "warning")
+                Col "Duration" by=a.duration_ms align=right width="100px"
+                    Duration a.duration_ms unit="ms"
+                Col "Finished" by=a.finished_at width="130px"
+                    Time at=a.finished_at
+                empty
+                    EmptyState "No archived operations"
+
+    if selected_op != ""
+        Card title=("Operation Logs · " + selected_op)
+            slot actions
+                Button "Reload Logs" size=sm
+                    on click: reload logs_q
+            LoadError of=logs_q title="Could not load operation logs" method="hero_system_sal.op.op_logs" retry=true
+                on retry: reload logs_q
+            LogView log_lines height=320 empty="No log lines recorded for this operation"

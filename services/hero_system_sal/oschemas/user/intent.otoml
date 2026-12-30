@@ -1,0 +1,261 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "user"
+summary = "OS accounts/groups; Hero user provisioning, limits and repair (Linux)."
+source_hash = "sha256:bf06df4b17b6fd7275e77d670b790b1c6f73f59fb3c19d7e654210c409b7daf9"
+
+purposes = [
+  "Create a new user account for the deployment service",
+  "Delete the hero user for the old developer",
+  "Reset the login shell for user jane",
+  "Set a memory limit of 4G on the user maria",
+  "How can I see all the OS users on this machine?",
+  "Which hero users have unhealthy issues?",
+  "Is the host ready to provision hero users?",
+  "The user 'builder' cannot log in with SSH keys",
+  "The memory limit I set on user 'web' is not applied",
+  "I see 'not found' when I try to get info on user 'test'",
+  "I need to prepare the host for hero user management",
+  "I want to make sure all hero users have correct shells",
+  "Add a new user to the system with a home directory",
+  "Remove an old user from the server",
+  "Provision a new developer user with sudo and mycelium",
+  "Repair all broken user shells",
+  "Bootstrap the user host for hero provisioning on node-42",
+  "Check the health of user 'deployer' after reset",
+  "In the deployment script, create user 'runner' if not exists",
+  "Confirm the server is ready for hero user provisioning after fresh OS install",
+]
+
+[[method]]
+name    = "user_current"
+summary = "── OS accounts ── the account the SAL service runs as"
+purposes = [
+  "Show me the current OS user of the system service",
+  "I need the OS user of the system service for monitoring setup",
+  "The system service user seems to be nobody, is that normal?",
+  "What OS account is executing the user service?",
+  "In the startup script, check the current user of the daemon",
+]
+[[method.not_for]]
+text = "list all operating system accounts"
+see  = "hero_system_sal.user.user_os_list"
+
+[[method]]
+name    = "user_os_list"
+summary = "Sorted by uid"
+purposes = [
+  "List all OS accounts on this server",
+  "For the security audit, list every OS user on this machine",
+  "Show me every system account on this machine for compliance",
+  "During CI, retrieve all operating system accounts for validation",
+]
+[[method.not_for]]
+text = "list the Hero users with limits"
+see  = "hero_system_sal.user.user_list"
+
+[[method]]
+name    = "user_os_groups"
+summary = "Sorted by gid"
+purposes = [
+  "Show me the members of the 'sudo' system group",
+  "I want to see all system groups that have no members",
+]
+[[method.not_for]]
+text = "list accounts"
+see  = "hero_system_sal.user.user_os_list"
+
+[[method]]
+name    = "user_list"
+summary = "── Hero users (Linux) ── Hero users (uid >= 1000) with limits and health"
+purposes = [
+  "List all hero users with their health status",
+  "Are there any unhealthy hero users?",
+  "I need a report of all hero users with their resource caps",
+  "In the monitoring dashboard, show all hero users",
+]
+[[method.not_for]]
+text = "all os accounts including system ones"
+see  = "hero_system_sal.user.user_os_list"
+
+[[method]]
+name    = "user_info"
+summary = "One Hero user"
+purposes = [
+  "The health status of user 'web' is unknown, show me details",
+  "Is user 'worker' healthy and what are its issues?",
+  "Show me the resource limits and health of user 'app'",
+  "Check the memory limit of user 'web' after update",
+]
+[[method.not_for]]
+text = "all Hero users"
+see  = "hero_system_sal.user.user_list"
+
+[[method]]
+name    = "user_create"
+summary = "Provision a Hero user account with limits, keys and optional overlay network (Linux)"
+purposes = [
+  "Add a new hero user with sudo access",
+  "Create a hero user with a custom home directory and SSH keys",
+  "Create a hero user and set its password at creation time",
+  "I need to provision a hero user with mycelium overlay",
+  "Provision a hero user without any SSH keys, just for local login",
+]
+[[method.not_for]]
+text = "repair an existing user"
+see  = "hero_system_sal.user.user_repair"
+
+[[method]]
+name    = "user_create_result"
+summary = "User created by a finished user_create"
+purposes = [
+  "Fetch the result of the create operation for user 'bot'",
+  "Did the user creation succeed?",
+  "The create result shows an error, what went wrong?",
+  "The create operation completed, but I still need the user's limits and health",
+  "Pull the outcome of the new user provisioning task for logging",
+]
+[[method.not_for]]
+text = "start creating the user"
+see  = "hero_system_sal.user.user_create"
+
+[[method]]
+name    = "user_delete"
+summary = "Remove a Hero user account and its resources"
+purposes = [
+  "Remove the hero user 'old' completely",
+  "How do I remove a hero user and its resources?",
+  "I accidentally created a hero user, I need to delete it right away",
+  "I need to remove the hero user of a former employee",
+]
+[[method.not_for]]
+text = "wipe and recreate with defaults"
+see  = "hero_system_sal.user.user_reset"
+
+[[method]]
+name    = "user_delete_result"
+summary = "True when a finished user_delete removed the user"
+purposes = [
+  "Check if the delete of user 'old' completed",
+  "Was the user deletion successful?",
+  "The delete result says false but the user is gone",
+  "Confirm that the user account has been removed",
+  "Check the deletion status of user 'jane' to ensure it was removed",
+]
+[[method.not_for]]
+text = "start deleting the user"
+see  = "hero_system_sal.user.user_delete"
+
+[[method]]
+name    = "user_reset"
+summary = "ASYNC→user_reset_result"
+purposes = [
+  "Reset the hero user 'broken' to factory settings",
+  "Can I reset a user's limits and shell?",
+  "The user reset operation failed with an error",
+  "Restore user 'default' to its initial configuration",
+  "After a misconfiguration, reinitialize user 'test'",
+]
+[[method.not_for]]
+text = "delete the user for good"
+see  = "hero_system_sal.user.user_delete"
+
+[[method]]
+name    = "user_reset_result"
+summary = "User after a finished user_reset"
+purposes = [
+  "Get the result of the reset for user 'broken'",
+  "After reset, what are the user's limits and shell?",
+  "The reset result shows the user still has the old limits",
+  "The reset operation finished, but the user's shell did not change",
+  "In the automation script, check the reset outcome for user 'ci'",
+]
+[[method.not_for]]
+text = "start the reset"
+see  = "hero_system_sal.user.user_reset"
+
+[[method]]
+name    = "user_repair"
+summary = "Fix a Hero user's login shell and shell env block, or all users"
+purposes = [
+  "Repair the shell of user 'john'",
+  "Are there any users with broken login shells?",
+  "User 'alice' cannot login due to broken shell",
+  "Fix all broken user shells across the system",
+  "In the maintenance window, run a dry-run repair on all users",
+]
+[[method.not_for]]
+text = "recreate the user from scratch"
+see  = "hero_system_sal.user.user_reset"
+
+[[method]]
+name    = "user_repair_result"
+summary = "Per-user repair reports of a finished user_repair"
+purposes = [
+  "Get the repair report for user 'web' from the last fix run",
+  "List the fixes applied by the last shell repair",
+  "The shell repair completed but reported no changes for user 'dev'",
+  "Which user accounts were corrected by the shell fix operation?",
+  "Once the shell repair task completes, retrieve the fix report for each user",
+]
+[[method.not_for]]
+text = "start the repair"
+see  = "hero_system_sal.user.user_repair"
+
+[[method]]
+name    = "user_limits_set"
+summary = "Set memory and/or cpu cap of a user"
+purposes = [
+  "Set memory limit to 2G for user 'worker'",
+  "Can I change the cpu limit without restarting?",
+  "The cpu limit change for user 'batch' hasn't taken effect",
+  "Update the resource cap for user 'heavy'",
+  "In the scaling script, set cpu=200% for user 'batch'",
+]
+[[method.not_for]]
+text = "create a user"
+see  = "hero_system_sal.user.user_create"
+
+[[method]]
+name    = "user_host_bootstrap"
+summary = "ASYNC→user_host_bootstrap_result"
+purposes = [
+  "Bootstrap the host for hero user provisioning",
+  "Is the host ready to support hero users?",
+  "The bootstrap operation failed with dependency unavailable",
+  "Prepare a new server to manage hero users",
+  "Set up the server environment for hero user accounts",
+]
+[[method.not_for]]
+text = "check readiness without changing anything"
+see  = "hero_system_sal.user.user_host_verify"
+
+[[method]]
+name    = "user_host_bootstrap_result"
+summary = "Report of a finished user_host_bootstrap"
+purposes = [
+  "Check the bootstrap result for host 'prod-1'",
+  "Did the host bootstrap succeed?",
+  "The bootstrap result shows problems with cgroup",
+  "The bootstrap completed, but I need to confirm the host is ready",
+  "The host bootstrap result should show that cgroup v2 is enabled",
+]
+[[method.not_for]]
+text = "start the host bootstrap"
+see  = "hero_system_sal.user.user_host_bootstrap"
+
+[[method]]
+name    = "user_host_verify"
+summary = "Read-only host readiness check"
+purposes = [
+  "Verify if the host is ready for hero users",
+  "Is the host configuration correct for hero provisioning?",
+  "I need to verify that the host has /etc/hero directory before provisioning",
+  "Check that the server has all required features for hero users",
+  "Run a readiness check on the server before user provisioning",
+]
+[[method.not_for]]
+text = "prepare the host"
+see  = "hero_system_sal.user.user_host_bootstrap"

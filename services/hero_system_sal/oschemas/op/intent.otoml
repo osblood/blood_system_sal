@@ -1,0 +1,183 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "op"
+summary = "Operation registry: list, inspect, wait, cancel, keep, stream and archive."
+source_hash = "sha256:cb23920ed9011ef3e6683574e794d9672e4acd47ab64c2c496dc0cfa98a76f05"
+
+purposes = [
+  "The operation list shows no running operations even though a build is active",
+  "How many operations failed today?",
+  "Can I abort an operation that has been running for hours?",
+  "Show me operations that are safe to delete from the archive",
+  "What is the count of currently running operations?",
+  "Fetch the log lines from operation abc-123",
+  "Display every operation that is waiting in the queue",
+  "An operation has been at 0% progress for ten minutes",
+  "I want to see the last few lines of the operation log",
+  "When an operation is stuck in cancelling, what action should I take?",
+  "Check the final status of the deployment operation",
+  "Delete operations that completed over 30 days ago",
+  "See the current status of the long-running build operation",
+  "Is there a way to know when my operation is done?",
+  "Filter the operation list to show only active operations",
+  "op archive prune older=30d",
+  "Retrieve the archived details of the build operation that ran yesterday",
+  "Stream the progress updates of the deployment operation live",
+  "Pause my script until the operation is done",
+  "Mark all failed operations from yesterday for archiving",
+]
+
+[[method]]
+name    = "op_list"
+summary = "── live ops ── memory only"
+purposes = [
+  "List the operations that have the tag 'deploy'",
+  "Have all operations from the batch finished?",
+]
+[[method.not_for]]
+text = "search finished operations kept in the archive"
+see  = "hero_system_sal.op.op_archive_find"
+
+[[method]]
+name    = "op_get"
+summary = "Memory else OSIS archive"
+purposes = [
+  "I need the details of operation abc-123",
+  "why is operation abc-123 missing from the list",
+]
+[[method.not_for]]
+text = "list all operations"
+see  = "hero_system_sal.op.op_list"
+
+[[method]]
+name    = "op_wait"
+summary = "Memory only"
+purposes = [
+  "wait for operation abc-123 to finish",
+  "why hasn't the operation finished after 30 seconds",
+  "wait for the deployment operation to succeed",
+  "Wait for the test run operation to complete before proceeding",
+]
+[[method.not_for]]
+text = "read the state once without waiting"
+see  = "hero_system_sal.op.op_get"
+
+[[method]]
+name    = "op_cancel"
+summary = "Memory only"
+purposes = [
+  "cancel operation deploy-2025",
+  "Abort the running backup operation",
+  "abort the ongoing migration operation",
+]
+[[method.not_for]]
+text = "delete the record of a finished operation"
+see  = "hero_system_sal.op.op_delete"
+
+[[method]]
+name    = "op_keep"
+summary = "Archive the op when it finishes (keep=true) or drop its archive"
+purposes = [
+  "keep the archive of my build operation after it finishes",
+  "Do I need to mark the test run operation to keep its archive?",
+  "Did the operation archive get deleted automatically?",
+  "ensure the operation log is archived after completion",
+  "skip archiving the cleanup operation's log",
+]
+[[method.not_for]]
+text = "stop a running operation"
+see  = "hero_system_sal.op.op_cancel"
+
+[[method]]
+name    = "op_delete"
+summary = "Conflict while running"
+purposes = [
+  "delete operation abc-123 from memory",
+  "remove the finished operation from the list",
+  "the operation cannot be deleted because it is running",
+  "clean up finished operations to free memory",
+  "purge the build operation from the list",
+]
+[[method.not_for]]
+text = "stop an operation that is still running"
+see  = "hero_system_sal.op.op_cancel"
+
+[[method]]
+name    = "op_logs"
+summary = "Memory else archive"
+purposes = [
+  "how many log entries did the build operation produce",
+  "why did the build operation produce no logs",
+]
+[[method.not_for]]
+text = "follow the log live"
+see  = "hero_system_sal.op.op_events"
+
+[[method]]
+name    = "op_stats"
+summary = "How many ops run, wait and finished"
+purposes = [
+  "show operation statistics",
+  "how many ops are running and queued?",
+  "check the buffer size in operation statistics",
+  "check how many ops are pending archive",
+  "get op stats for monitoring script",
+]
+[[method.not_for]]
+text = "list the individual operations"
+see  = "hero_system_sal.op.op_list"
+
+[[method]]
+name    = "op_archive_find"
+summary = "── archive (OSIS) ── search archived ops by kind, state, error, time and text"
+purposes = [
+  "search for archived operations from yesterday",
+  "which operations were archived with status failed?",
+  "the archive search returned no results for last week",
+  "find all operations that failed with timeout error",
+  "Search for archived operations with kind image build",
+]
+[[method.not_for]]
+text = "list operations still in memory"
+see  = "hero_system_sal.op.op_list"
+
+[[method]]
+name    = "op_archive_get"
+summary = "One archived op by archive sid"
+purposes = [
+  "fetch the archived operation record using its sid",
+  "show the archived details for a given sid",
+  "why is the archive record for sid 123 missing",
+  "get the complete details of an archived operation",
+  "load the archived operation record for a specific sid",
+]
+[[method.not_for]]
+text = "search the archive by text or state"
+see  = "hero_system_sal.op.op_archive_find"
+
+[[method]]
+name    = "op_prune"
+summary = "Deleted count"
+purposes = [
+  "prune archived operations older than 30 days",
+  "how many archived operations will be deleted if I prune older than last month?",
+  "the archive has too many old operations taking space",
+  "remove all archived ops with reason 'keep' from before March",
+  "delete archived ops finished before 2025-01-01",
+]
+[[method.not_for]]
+text = "remove one operation"
+see  = "hero_system_sal.op.op_delete"
+
+[[method]]
+name    = "op_events"
+summary = "SSE stream of one op's state, log and progress events"
+purposes = [
+  "Watch the live event stream of my deployment operation",
+  "Listen to progress events from the build operation",
+]
+[[method.not_for]]
+text = "read the stored log lines page by page"
+see  = "hero_system_sal.op.op_logs"

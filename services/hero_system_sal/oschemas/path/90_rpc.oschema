@@ -1,0 +1,44 @@
+# hero_system_sal.path — RPCs (paths expand ~/$PATH_*, subject to path policy)
+
+service PathService {
+  version:     "0.1.0"
+  description: "Filesystem operations: stat, list, read, write, copy, move, remove, find, grep, hash, watch."
+
+  # ── inspect ──
+  path_exists(path: str)            -> bool @readonly  # true if the path exists (links are not followed); subject to path policy
+  path_stat(req: StatInput)         -> PathStat @readonly  # size, kind, mode, owner and times of one path
+  path_list(req: ListInput)         -> ListPage @readonly  # entries of one directory, sorted and paged; not recursive, use path_find to search a tree
+  path_resolve(req: ResolveInput)   -> str @readonly  # expands ~/$PATH_* and symlinks
+
+  # ── read / write ──
+  path_read(req: ReadInput)         -> FileContent @readonly  # read text or base64 bytes from a file; for big files read in chunks via offset/length
+  path_write(req: WriteInput)       -> PathStat     # write a file; atomic=true writes via temp+rename
+  path_touch(req: TouchInput)       -> PathStat     # create an empty file or bump mtime
+  path_mkdir(req: MkdirInput)       -> PathStat     # create a directory; parents=true is mkdir -p
+
+  # ── copy / move / remove ──
+  path_copy(req: CopyInput)         -> shared:OpRef    # copy a file or directory tree; ASYNC→path_copy_result
+  path_copy_result(op_id: str)      -> TransferResult  # totals of a finished path_copy
+  path_move(req: MoveInput)         -> shared:OpRef    # move or rename a file or tree; ASYNC→path_move_result
+  path_move_result(op_id: str)      -> TransferResult  # totals of a finished path_move
+  path_remove(req: RemoveInput)     -> shared:OpRef    # delete a file or directory tree, irreversible; ASYNC→path_remove_result
+  path_remove_result(op_id: str)    -> TransferResult  # totals of a finished path_remove
+
+  # ── links / permissions ──
+  path_symlink(req: SymlinkInput)   -> PathStat  # create a symlink at link pointing to target
+  path_chmod(req: ChmodInput)       -> u64       # changed count (max 100k)
+  path_chown(req: ChownInput)       -> u64       # changed count (max 100k)
+
+  # ── search / measure ──
+  path_find(req: FindInput)         -> shared:OpRef  # ASYNC→path_find_result; streams op.item
+  path_find_result(op_id: str)      -> FindResult    # matches of a finished path_find
+  path_grep(req: GrepInput)         -> shared:OpRef  # ASYNC→path_grep_result; streams op.item
+  path_grep_result(op_id: str)      -> GrepResult    # matches of a finished path_grep
+  path_hash(req: HashInput)         -> shared:OpRef  # blake3, sha256, sha512 or md5 digest of a file; ASYNC→path_hash_result
+  path_hash_result(op_id: str)      -> HashResult    # digest of a finished path_hash
+  path_du(req: DuInput)             -> shared:OpRef  # ASYNC→path_du_result; SLOW tree walk
+  path_du_result(op_id: str)        -> DuResult      # usage of a finished path_du
+
+  # ── watch ──
+  path_watch(path: str)             -> str @sse(emits = ["path.watching", "path.change", "path.lagged"], filter = "path", endpoint = "/api/path/events")  # SSE stream of create/modify/remove events under a path
+}

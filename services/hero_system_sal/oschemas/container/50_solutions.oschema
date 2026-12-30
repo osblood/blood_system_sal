@@ -1,0 +1,115 @@
+# hero_system_sal.container — Hero solution image build types
+
+# Parents first: alpine → builder → complete → core → starter/provider
+HeroImage = "alpine" | "builder" | "complete" | "core" | "starter" | "provider"
+
+# A custom solution image to build on a Hero base
+SolutionCustom = {
+  name:      str        # [a-z0-9_-] → <name>:development
+  base?:     HeroImage  # ?="core" (core|starter|provider only)
+  services:  [str]      # "repo" (lhumina_code) or "org/repo"
+  test_box?: bool       # --public unauth hero_router, never pushed; ?=false
+}
+
+# Build the Hero solution images
+SolutionBuildReq = {
+  target?:    ContainerTarget   # engine
+  services:   [str]             # core set always added
+  custom?:    [SolutionCustom]  # extra custom images
+  compile:    bool              # true=compile release | false=download binaries
+  production: bool              # UPX-pack runtime binaries
+  reset:      bool              # wipe images/boxes/records (keeps cache volumes)
+  push?:      str               # registry prefix e.g. "docker.io/myorg"
+  auth?:      RegistryAuth      # registry login for push
+}
+
+# One job of a solution build
+SolutionJob = {
+  name:         str
+  state:        str  # hero_proc state, or done/skipped
+  detail?:      str
+  duration_ms?: u64  # ms
+  error?:       str
+}
+
+# A solution build run in hero_proc
+SolutionRun = {
+  sid:             str            # hero_proc run id
+  state:           str
+  active:          bool
+  already_running: bool
+  admin_url:       str            # rel hero_proc Runs tab link
+  started?:        otime
+  finished?:       otime
+  jobs:            [SolutionJob]  # [] in history list
+}
+
+# One solution image and whether it exists
+SolutionImage = {
+  image:       str
+  role:        str  # alpine|builder|complete|core|starter|provider|custom
+  exists:      bool
+  size_bytes?: u64  # bytes
+  created?:    otime
+}
+
+# Solution build runs and images
+SolutionStatus = {
+  run?:       SolutionRun
+  runs:       [SolutionRun]
+  images:     [SolutionImage]
+  builds_dir: str  # ~/hero/var/builds/<platform>/development
+  request?:   SolutionBuildReq
+}
+
+# A service that can go into a solution image
+SolutionService = {
+  name:        str
+  description: str
+  default:     bool  # in starter or provider set
+}
+
+# hero_router (:9998) published on host loopback only (unauthenticated).
+SolutionStartReq = {
+  target?:      ContainerTarget   # engine; ?=auto-discovered local engine
+  image:        str
+  name:         str
+  router_port?: u32               # ?=first free from 19998; 0=unpublished
+  reset:        bool              # remove existing box of same name first
+  op?:          shared:OpOptions  # async options (wait, keep, title)
+}
+
+# A running solution box
+SolutionBox = {
+  name:         str
+  container_id: str
+  image:        str
+  state:        ContainerState
+  router_url?:  str
+  services:     [str]
+}
+
+# Set exactly one of name or image.
+SolutionExportReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  name?:     str               # container to commit & export
+  image?:    str               # image to export
+  dest?:     str               # ?=~/hero/var/container_solutions/exports/<name>.tgz
+  overwrite: bool
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Import a solution tgz
+SolutionImportReq = {
+  target?: ContainerTarget   # engine; ?=auto-discovered local engine
+  src:     str               # path or http(s) URL
+  sha256?: str               # ?=<src>.sha256 if present
+  op?:     shared:OpOptions  # async options (wait, keep, title)
+}
+
+# One build stage run by the internal runner
+SolutionStageReq = {
+  target?: ContainerTarget   # engine; ?=auto-discovered local engine
+  stage:   str
+  op?:     shared:OpOptions  # async options (wait, keep, title)
+}

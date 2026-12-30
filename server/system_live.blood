@@ -1,0 +1,19 @@
+/// What the domain `system` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.system
+
+pub layer SystemApi.Live: SystemApi {
+    fn system_info() -> SystemInfo fails { rpcbin.Fault } { rpcbin.not_made("system_info")? }
+    fn system_stats() -> SystemStats fails { rpcbin.Fault } { rpcbin.not_made("system_stats")? }
+    fn system_disks() -> std.Vec<DiskInfo> fails { rpcbin.Fault } { rpcbin.not_made("system_disks")? }
+    fn system_paths() -> HeroPaths fails { rpcbin.Fault } { rpcbin.not_made("system_paths")? }
+    fn system_env() -> std.Vec<EnvVar> fails { rpcbin.Fault } { rpcbin.not_made("system_env")? }
+    fn system_now() -> SystemNow fails { rpcbin.Fault } { rpcbin.not_made("system_now")? }
+    fn system_history(req: HistoryInput) -> std.Vec<SystemSample> fails { rpcbin.Fault } { rpcbin.not_made("system_history")? }
+    fn system_space(refresh: std.Option<bool>) -> SpaceReport fails { rpcbin.Fault } { rpcbin.not_made("system_space")? }
+    fn system_free(req: FreeInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("system_free")? }
+    fn system_free_result(op_id: str) -> FreeResult fails { rpcbin.Fault } { rpcbin.not_made("system_free_result")? }
+    fn system_benchmark(req: BenchmarkInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("system_benchmark")? }
+    fn system_benchmark_result(op_id: str) -> BenchmarkResult fails { rpcbin.Fault } { rpcbin.not_made("system_benchmark_result")? }
+    fn system_watch() -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("system_watch")? }
+    fn host_probe(req: HostProbeReq) -> HostProbe fails { rpcbin.Fault } { rpcbin.not_made("host_probe")? }
+}

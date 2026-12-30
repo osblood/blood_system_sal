@@ -1,0 +1,14 @@
+target/
+.blood/
+.blood-db/
+server/gen/
+server/stamp.blood
+*.sqlite
+*.sqlite-*
+*.log
+*.sock
+__pycache__/
+
+# The libraries: `make libs` brings them from ../blood_lib.
+/lib/*
+!/lib/machine/

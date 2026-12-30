@@ -1,0 +1,22 @@
+# hero_system_sal.git — multi-call write leases
+
+service GitServiceLock {
+  description: "Acquire and release multi-call write leases on a repository."
+
+  lock_acquire(input: GitLockAcquireReq) -> GitLease  # take a multi-call write lease; blocks up to wait_ms; release with lock_release
+  lock_release(lease: str)               -> bool      # release a lease before its ttl
+}
+
+# Take a write lease on a repo
+GitLockAcquireReq = {
+  at:       GitAt  # repository
+  ttl_ms?:  u64    # ms; ?=0=60000, max 3600000
+  wait_ms?: u64    # ms; ?=30000, 0=no wait, max 3600000
+}
+
+# A held write lease; pass its id as lease to writes
+GitLease = {
+  lease:      str  # pass to write reqs
+  path:       str  # lock key dir
+  expires_at: otime
+}

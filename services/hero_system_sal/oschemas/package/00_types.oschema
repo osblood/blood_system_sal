@@ -1,0 +1,35 @@
+# hero_system_sal.package — OS package manager types
+
+# apt, apk, pacman or brew
+PackageManagerKind = "apt" | "apk" | "pacman" | "brew"
+
+# The OS package manager in use
+PackageManagerInfo = {
+  name:       PackageManagerKind  # which manager
+  version:    str                 # manager version
+  needs_sudo: bool                # apt/apk/pacman when non-root; brew never
+}
+
+# A package name with installed flag and version (installed or candidate)
+PackageInfo = {
+  name:         str   # package name
+  version?:     str   # installed (list) or candidate (search)
+  installed:    bool  # true=installed now
+  description?: str   # one line; ?=none
+}
+
+# Package names for install, remove or upgrade
+PackagesInput = {
+  names:         [str]             # plain names only; []=all (upgrade only)
+  ssh?:          str               # [user@]host[:port]: apt/apk/dnf/pacman/zypper there, sudo -n when not root; ?=this host
+  ssh_key?:      str               # hero_proc key name; ?=default key
+  update_index?: bool              # refresh the index first (apt-get update); ?=false
+  op?:           shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Per-package outcome
+PackageOpResult = {
+  changed:   [str]  # installed, removed or upgraded
+  unchanged: [str]  # [] after upgrade-all
+  failed:    [str]  # could not be processed
+}

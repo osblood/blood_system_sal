@@ -1,0 +1,82 @@
+# hero_system_sal.user — OS & Hero user types (Linux provisioning)
+
+# An operating-system account
+OsUser = {
+  name:   str
+  uid:    u32
+  gid:    u32
+  home:   str    # ""=none
+  shell:  str    # ""=none
+  groups: [str]  # primary + secondary, sorted
+}
+
+# An operating-system group
+OsGroup = {
+  name:    str
+  gid:     u32
+  members: [str]  # incl. primary group accounts, sorted
+}
+
+# Linux Hero user provisioning.
+HeroUserCreateInput = {
+  name:          str               # [a-z_][a-z0-9_-]*, max 32
+  sudo:          bool              # passwordless /etc/sudoers.d/<name>
+  password?:     str               # redacted from op logs; ?=random discarded
+  ssh_pub?:      [str]             # public keys to authorize; ?=none (Forge keys are fetched unless no_forge_keys)
+  forge_user?:   str               # ?=name
+  no_forge_keys: bool              # skip Forge .keys; generates ed25519 if no keys given
+  memory?:       str               # cgroup cap e.g. "8G" | bytes
+  cpu?:          str               # e.g. "200%" (invalid_input otherwise)
+  mycelium:      bool              # dedicated netns + common overlay
+  reset:         bool              # delete existing first
+  op?:           shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Account with uid >= 1000 (excl. "nobody").
+HeroUserInfo = {
+  name:           str
+  uid:            u32
+  home:           str
+  memory_limit?:  str    # cgroup memory.max bytes
+  cpu_limit?:     str    # cgroup cpu.max "<quota_us> <period_us>"
+  netns?:         str    # network namespace; ?=none
+  mycelium_addr?: str    # overlay address; ?=none
+  healthy:        bool   # issues empty
+  issues:         [str]  # what is wrong when healthy=false
+}
+
+# Names one Hero user for delete/reset
+HeroUserOpReq = {
+  name: str
+  op?:  shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Set exactly one of name or all=true.
+RepairInput = {
+  name?:   str               # user to repair
+  all:     bool              # name must be None
+  dry_run: bool              # true=report only
+  op?:     shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Repairs login shell and shell env block only.
+RepairReport = {
+  user:      str    # user name
+  fixed:     [str]  # repairs done
+  would_fix: [str]  # dry_run only
+  failed:    [str]  # repairs that failed
+}
+
+# Set memory, cpu, or both.
+LimitsInput = {
+  name:    str
+  memory?: str  # e.g. "8G" | bytes; ?=unchanged
+  cpu?:    str  # e.g. "200%"; ?=unchanged
+}
+
+# Result of a host readiness check or bootstrap
+HostReport = {
+  ok:       bool   # true=ready for Hero users
+  checks:   [str]  # checks that passed
+  problems: [str]  # what is missing
+}

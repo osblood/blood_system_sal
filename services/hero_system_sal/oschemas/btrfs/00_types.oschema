@@ -1,0 +1,70 @@
+# hero_system_sal.btrfs — Linux btrfs types
+
+# A mounted btrfs filesystem
+BtrfsMount = {
+  mount_path: str  # mount point
+  device:     str  # block device
+  uuid?:      str  # filesystem uuid
+  label?:     str  # filesystem label
+  subvolume:  str  # "/"=top level
+}
+
+# Space of one allocation group
+BtrfsGroupUsage = {
+  profile: str  # single|dup|raid1
+  total:   u64  # bytes
+  used:    u64  # bytes
+}
+
+# Btrfs space usage by allocation group
+BtrfsUsage = {
+  path:           str              # path queried
+  data:           BtrfsGroupUsage  # file data
+  metadata:       BtrfsGroupUsage  # metadata
+  system:         BtrfsGroupUsage  # system chunks
+  global_reserve: BtrfsGroupUsage  # global reserve
+}
+
+# A subvolume in a listing
+BtrfsSubvolumeEntry = {
+  id:         u64  # subvolume id
+  generation: u64  # last change generation
+  top_level:  u64  # 5=top level
+  path:       str  # rel to top level
+}
+
+# Details of one subvolume
+BtrfsSubvolume = {
+  id:               u64  # subvolume id
+  path:             str  # abs
+  name:             str  # name
+  uuid?:            str  # uuid
+  parent_id?:       u64  # ?=not snapshot
+  top_level_id:     u64  # parent subvolume id
+  generation:       u64  # last change generation
+  gen_at_creation?: u64  # generation at creation
+  created?:         str  # creation time as reported by btrfs
+}
+
+# Quota usage and limits of one subvolume
+BtrfsQuotaGroup = {
+  qgroup:          str  # "<level>/<id>"
+  path?:           str  # level-0 only
+  referenced:      u64  # bytes (incl. shared)
+  exclusive:       u64  # bytes unique to subvolume
+  max_referenced?: u64  # bytes; ?=∞
+  max_exclusive?:  u64  # bytes; ?=∞
+}
+
+# Snapshot a subvolume
+SnapshotInput = {
+  source:    str   # subvolume to copy
+  dest:      str   # must not exist; same fs
+  readonly?: bool  # ?=false
+}
+
+# Set a subvolume size limit
+QuotaLimitInput = {
+  path:       str  # quotas must be enabled
+  max_bytes?: u64  # bytes; ?=remove limit
+}

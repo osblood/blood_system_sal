@@ -1,0 +1,52 @@
+# hero_system_sal.container — engine deploy & SSH forward types
+
+# auto=docker
+EngineChoice = "auto" | "docker" | "podman"
+
+# done, skipped=not needed, failed
+EngineDeployStepState = "done" | "skipped" | "failed"
+
+# probe=look for an engine, pick, install, enable=start service, configure, user=docker group, forward=SSH socket forward, verify
+EngineDeployStepName = "probe" | "pick" | "install" | "enable" | "configure" | "user" | "forward" | "verify"
+
+# unhealthy=tunnel up but local socket missing
+ForwardStatus = "pending" | "running" | "retrying" | "stopped" | "unhealthy" | "unknown"
+
+# One step of engine_deploy and its outcome
+EngineDeployStep = {
+  name:   EngineDeployStepName
+  state:  EngineDeployStepState
+  detail: str
+}
+
+# Local or remote (SSH) engine probe/install + socket forward. macOS/Windows never install (not_supported).
+EngineDeployReq = {
+  ssh?:       str               # "[user@]host[:port]"; ?=local
+  ssh_key?:   str               # hero_proc SshKey name; ?=default
+  engine:     EngineChoice      # used only if no engine found
+  install:    bool              # false=probe only (not_found if missing)
+  user_group: bool              # add user to docker group
+  name?:      str               # forward name; ?=host (dots→_)
+  op?:        shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Engine found or installed, forward created, steps taken
+EngineDeployResult = {
+  info:      EngineInfo          # engine facts
+  installed: bool                # true=this call installed it
+  engine:    EngineKind          # engine kind in use
+  ssh?:      str                 # normalized "user@host:port"
+  name?:     str                 # forward name
+  forward?:  EngineForward       # the socket forward; ?=local engine
+  steps:     [EngineDeployStep]  # what was done, in order
+}
+
+# Host engine socket forwarded locally via hero_proc ssh tunnel job.
+EngineForward = {
+  name:          str            # forward name
+  ssh:           str            # "user@host:port"
+  local_socket:  str            # pass as ContainerTarget.socket
+  remote_socket: str            # socket path on the remote host
+  job_sid:       str            # hero_proc job
+  status:        ForwardStatus  # tunnel state
+}

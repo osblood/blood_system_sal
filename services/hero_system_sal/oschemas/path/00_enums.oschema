@@ -1,0 +1,13 @@
+# hero_system_sal.path — path enums
+
+# sort key for listings
+ListSort = "name" | "size" | "modified" | "kind"
+
+# utf8=text, base64=binary-safe
+Encoding = "utf8" | "base64"
+
+# create_new=already_exists if exists
+WriteMode = "create_new" | "overwrite" | "append"
+
+# Lowercase hex digest.
+HashAlgo = "blake3" | "sha256" | "sha512" | "md5"

@@ -1,0 +1,22 @@
+/// What the domain `user` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.user
+
+pub layer UserApi.Live: UserApi {
+    fn user_current() -> OsUser fails { rpcbin.Fault } { rpcbin.not_made("user_current")? }
+    fn user_os_list() -> std.Vec<OsUser> fails { rpcbin.Fault } { rpcbin.not_made("user_os_list")? }
+    fn user_os_groups() -> std.Vec<OsGroup> fails { rpcbin.Fault } { rpcbin.not_made("user_os_groups")? }
+    fn user_list() -> std.Vec<HeroUserInfo> fails { rpcbin.Fault } { rpcbin.not_made("user_list")? }
+    fn user_info(name: str) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_info")? }
+    fn user_create(req: HeroUserCreateInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_create")? }
+    fn user_create_result(op_id: str) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_create_result")? }
+    fn user_delete(req: HeroUserOpReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_delete")? }
+    fn user_delete_result(op_id: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("user_delete_result")? }
+    fn user_reset(req: HeroUserOpReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_reset")? }
+    fn user_reset_result(op_id: str) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_reset_result")? }
+    fn user_repair(req: RepairInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_repair")? }
+    fn user_repair_result(op_id: str) -> std.Vec<RepairReport> fails { rpcbin.Fault } { rpcbin.not_made("user_repair_result")? }
+    fn user_limits_set(req: LimitsInput) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_limits_set")? }
+    fn user_host_bootstrap(op: sal.shared.OpOptions) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_host_bootstrap")? }
+    fn user_host_bootstrap_result(op_id: str) -> HostReport fails { rpcbin.Fault } { rpcbin.not_made("user_host_bootstrap_result")? }
+    fn user_host_verify() -> HostReport fails { rpcbin.Fault } { rpcbin.not_made("user_host_verify")? }
+}

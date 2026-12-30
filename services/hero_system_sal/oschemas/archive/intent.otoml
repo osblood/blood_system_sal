@@ -1,0 +1,115 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "archive"
+summary = "Create, list and extract tar, tar.gz, tar.zst and zip archives."
+source_hash = "sha256:e24ec05c4af140628b91ffb5d89ea2045c85945042fc3c8581af99bcf79217bd"
+
+purposes = [
+  "archive the daily logs into a tar.gz file",
+  "extract the release archive to /opt",
+  "list the files in the backup.zip archive",
+  "unpack the archive with overwrite enabled",
+  "how many files are in that tar archive?",
+  "can I get the extraction totals for the archive?",
+  "which format should I use for the archive?",
+  "the archive creation result shows zero files",
+  "extracting the zip archive left some files behind",
+  "the list of archive entries is incomplete",
+  "need the uncompressed size of the archive I just created",
+  "want to see the directory tree inside the archive",
+  "compress my project folder into an archive",
+  "tell me how many files came out of the archive",
+  "archive the build artifacts into a tar.gz file",
+  "unzip the release archive",
+  "compress the /data folder from last week into archive-2024-01-20.tar.gz",
+  "extract the archive /tmp/backup.zip to /home/user/restore with overwrite",
+  "check result of archive creation for /var/log",
+  "display the archive entries in release-v2.tar.gz filtered by size",
+]
+
+[[method]]
+name    = "archive_create"
+summary = "Pack a directory into tar, tar.gz, tar.zst or zip, with include/exclude globs"
+purposes = [
+  "I want to compress the /var/log folder excluding the debug subfolder",
+  "how do I create an archive from a folder excluding a subfolder?",
+  "permission error when creating the archive from /data",
+  "I need a compressed archive backup of the project directory",
+  "compress the /var/log from yesterday into an archive excluding .tmp files",
+]
+[[method.not_for]]
+text = "unpack this archive into a folder"
+see  = "hero_system_sal.archive.archive_extract"
+[[method.not_for]]
+text = "copy a whole folder tree to another place without packing it"
+see  = "hero_system_sal.path.path_copy"
+
+[[method]]
+name    = "archive_create_result"
+summary = "Totals of a finished archive_create"
+purposes = [
+  "show me the result of the archive creation",
+  "what were the totals of the archive creation?",
+  "the result of the archive creation shows zero bytes",
+  "I want the file count from the last archive pack",
+  "get the totals for archive create op abc123",
+]
+[[method.not_for]]
+text = "start packing a folder into an archive"
+see  = "hero_system_sal.archive.archive_create"
+[[method.not_for]]
+text = "check whether a background job is still running"
+see  = "hero_system_sal.op.op_get"
+
+[[method]]
+name    = "archive_extract"
+summary = "Unpack a tar, tar.gz, tar.zst or zip into a directory, refusing path traversal"
+purposes = [
+  "retrieve the files from data.tar.gz into /tmp/restore",
+  "can I extract only the config files from the tar?",
+  "the extraction of archive.tar.gz was blocked by path traversal checks",
+  "I need to unpack the release tarball into the app directory",
+  "replace existing files when extracting the release archive",
+]
+[[method.not_for]]
+text = "pack a folder into an archive"
+see  = "hero_system_sal.archive.archive_create"
+[[method.not_for]]
+text = "see what is in an archive without unpacking it"
+see  = "hero_system_sal.archive.archive_list"
+
+[[method]]
+name    = "archive_extract_result"
+summary = "Totals of a finished archive_extract"
+purposes = [
+  "give me the archive extraction totals",
+  "what is the extraction result?",
+  "the extraction result for the archive shows zero directories",
+  "tell me the uncompressed byte count from the archive extraction",
+  "display the extraction totals for the archive I just unpacked",
+]
+[[method.not_for]]
+text = "start unpacking an archive"
+see  = "hero_system_sal.archive.archive_extract"
+[[method.not_for]]
+text = "follow the progress and log lines of a running job"
+see  = "hero_system_sal.op.op_logs"
+
+[[method]]
+name    = "archive_list"
+summary = "Members of an archive without extracting it"
+purposes = [
+  "show the files inside archive.tar.gz",
+  "list the contents of the archive without extracting it",
+  "the archive listing shows only a few files but I expected more",
+  "I want to see the directory structure inside the tarball",
+  "I need only the first 100 entries from the archive listing",
+]
+[[method.not_for]]
+text = "actually unpack the archive onto disk"
+see  = "hero_system_sal.archive.archive_extract"
+[[method.not_for]]
+text = "list the files in a plain directory"
+see  = "hero_system_sal.path.path_list"

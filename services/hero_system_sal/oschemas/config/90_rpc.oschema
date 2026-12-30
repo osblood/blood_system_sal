@@ -1,0 +1,12 @@
+# hero_system_sal.config — RPCs
+
+service ConfigService {
+  version:     "0.1.0"
+  description: "SAL settings: defaults with OSIS-persisted overrides."
+
+  config_get()                  -> SalConfig @readonly  # every setting in effect as one typed record; use config_list for ranges and descriptions
+  config_list()                 -> [ConfigEntry] @readonly  # every setting with default, override, bounds and whether it is live
+  config_set(req: ConfigSetReq) -> ConfigEntry    # invalid_input|not_found
+  config_reset(key: str)        -> ConfigEntry    # remove the override of one key
+  config_reset_all()            -> u32            # removed count
+}

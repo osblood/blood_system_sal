@@ -1,0 +1,126 @@
+# hero_system_sal.container — image types
+
+# List row of an image
+ImageSummary = {
+  id:         str
+  tags:       [str]  # repo:tag names
+  digests:    [str]  # repo digests
+  size_bytes: u64    # bytes
+  created:    otime
+  labels:     {str: str}
+}
+
+# Full image inspect
+ImageDetail = {
+  summary:       ImageSummary  # list row
+  architecture:  str           # CPU arch
+  os:            str           # OS
+  cmd:           [str]
+  entrypoint:    [str]
+  env:           [str]         # "KEY=value"
+  workdir:       str           # default working dir
+  exposed_ports: [str]         # e.g. "80/tcp"
+  layers:        u32           # layer count
+}
+
+# Image listing filters
+ImageListReq = {
+  target?:    ContainerTarget  # engine; ?=auto-discovered local engine
+  all:        bool             # include intermediate
+  reference?: str
+}
+
+# Names one image by reference or id
+ImageRef = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  image:   str              # ref or id
+}
+
+# Image reference or id to delete from the engine; force removes even if used
+ImageRemoveReq = {
+  target?:       ContainerTarget  # engine; ?=auto-discovered local engine
+  image:         str              # ref or id
+  force:         bool             # remove even if used
+  prune_parents: bool             # also drop untagged parents
+}
+
+# Add a tag to an image
+ImageTagReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  image:   str
+  repo:    str
+  tag?:    str              # ?="latest"
+}
+
+# Download an image
+ImagePullReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  image:     str
+  platform?: str               # e.g. "linux/amd64"
+  auth?:     RegistryAuth
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Upload an image to its registry
+ImagePushReq = {
+  target?: ContainerTarget   # engine; ?=auto-discovered local engine
+  image:   str
+  auth?:   RegistryAuth
+  op?:     shared:OpOptions  # async options (wait, keep, title)
+}
+
+# An image produced or fetched
+ImageResult = {
+  image:      str
+  id:         str
+  digest?:    str  # ?=none known
+  size_bytes: u64  # bytes
+}
+
+# Write images to a tar
+ImageSaveReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  images:    [str]
+  dest:      str               # .tar or .tar.gz/.tgz
+  overwrite: bool
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Load images from a docker-archive tar
+ImageLoadReq = {
+  target?: ContainerTarget   # engine; ?=auto-discovered local engine
+  src:     str               # docker-archive tar/tgz
+  op?:     shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Create an image from a rootfs tar
+ImageImportReq = {
+  target?:   ContainerTarget   # engine; ?=auto-discovered local engine
+  src:       str               # rootfs .tar/.tar.gz/.tgz
+  repo:      str
+  tag?:      str               # ?="latest"
+  changes?:  [str]             # Dockerfile instructions
+  message?:  str
+  platform?: str
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Build an image from a Dockerfile
+ImageBuildReq = {
+  target?:     ContainerTarget   # engine; ?=auto-discovered local engine
+  context:     str               # dir (path policy)
+  dockerfile?: str               # rel to context; ?="Dockerfile"
+  tags:        [str]
+  build_args?: {str: str}
+  labels?:     {str: str}
+  platform?:   str
+  no_cache:    bool
+  pull:        bool              # always pull base
+  op?:         shared:OpOptions  # async options (wait, keep, title)
+}
+
+# What a prune removed
+PruneResult = {
+  removed:         [str]  # ids removed
+  reclaimed_bytes: u64    # bytes
+}

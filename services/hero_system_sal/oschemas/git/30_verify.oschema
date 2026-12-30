@@ -1,0 +1,18 @@
+# hero_system_sal.git — commit signature extraction (caller verifies signature over payload)
+
+service GitServiceVerify {
+  description: "Extract commit signature and signed payload."
+
+  signature_get(input: GitRevReq) -> GitSignature  # commit signature and signed payload for the caller to verify
+}
+
+# gpg, ssh, x509, unknown
+GitSignatureKind = "gpg" | "ssh" | "x509" | "unknown"
+
+# Signature and signed payload of a commit; verify them yourself
+GitSignature = {
+  signed:     bool
+  kind?:      GitSignatureKind
+  signature?: str  # armored gpgsig header
+  payload?:   str  # commit bytes without gpgsig
+}

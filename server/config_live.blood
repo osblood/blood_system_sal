@@ -1,0 +1,42 @@
+/// The settings: look, change, and back to what is built in. Each change is in the log, with who made it.
+namespace sal.config
+
+priv fn known(key: str) -> Key fails { rpcbin.Fault } { key_of(key) ?? fail sal.engine.fault(machine.missing("unknown config key `$key`")) }
+
+/// What a changed setting does at once.
+priv fn in_force() needs { sal.engine.Engine, std.sys.Clock } {
+    let l: machine.Level = .Info
+    sal.engine.Engine.settings() { mut s => l = s.level() }
+    sal.engine.Engine.journal() { mut j => j.level = l }
+    sal.engine.kick()
+}
+
+/// Changes a setting; the built-in value takes the change away.
+pub fn change(key: str, value: str, note: str) -> ConfigEntry needs { sal.engine.Engine, rpcbin.Caller, sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let k = known(key)?
+    let good = check_value(k, value) catch { t => fail sal.engine.fault(t) }
+    let by = sal.engine.caller()
+    let old = ""
+    let out: Option<ConfigEntry> = .None
+    if good == k.first { sal.engine.drop_change(key) catch { e => fail store.broken(e) } } else { sal.engine.keep_change(Change { key: key.clone(), value: good.clone(), changed_by: by.clone(), note: note.clone() }) catch { e => fail store.broken(e) } }
+    sal.engine.Engine.settings() { mut s => old = s.get(key); if good == k.first { let _ = s.changes.remove(key) } else { s.changes.insert(key.clone(), good.clone()) }; out = .Some(s.entry(k)) }
+    in_force()
+    sal.engine.tell_always(.Notice, "sal.config", "$key: $old -> $good by $by")
+    out ?? fail sal.engine.fault(machine.internal("no entry for $key"))
+}
+
+pub layer ConfigApi.Live: ConfigApi needs { sal.engine.Engine, rpcbin.Caller, sql.Db, std.sys.Clock } {
+    fn config_get() -> SalConfig fails { rpcbin.Fault } { let out: Option<SalConfig> = .None; sal.engine.Engine.settings() { mut s => out = .Some(s.all()) }; out ?? fail sal.engine.fault(machine.internal("no settings")) }
+    fn config_list() -> std.Vec<ConfigEntry> fails { rpcbin.Fault } { let out: Vec<ConfigEntry> = []; sal.engine.Engine.settings() { mut s => out = [s.entry(k) for k in KEYS] }; out }
+    fn config_set(req: ConfigSetReq) -> ConfigEntry fails { rpcbin.Fault } { change(req.key, req.value, req.note ?? "")? }
+    fn config_reset(key: str) -> ConfigEntry fails { rpcbin.Fault } { change(key, known(key)?.first, "")? }
+    fn config_reset_all() -> u32 fails { rpcbin.Fault } {
+        let keys: Vec<str> = []
+        sal.engine.Engine.settings() { mut s => keys = s.changes.keys() }
+        for k in keys { sal.engine.drop_change(k) catch { e => fail store.broken(e) } }
+        sal.engine.Engine.settings() { mut s => s.changes.clear() }
+        in_force()
+        sal.engine.tell_always(.Notice, "sal.config", "all ${keys.len()} overrides reset by ${sal.engine.caller()}")
+        keys.len().to_u32()
+    }
+}

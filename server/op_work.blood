@@ -1,0 +1,13 @@
+/// All work that an operation can be. A task cannot take a closure with it, so what is to be done is a value.
+namespace sal.engine
+
+pub enum Work {
+    Command { spec: machine.Spec, good: Vec<i32> },
+}
+
+/// Does it. The result is JSON, as the caller gets it.
+pub fn do_work(w: Work) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
+    match w {
+        .Command { spec, good } => std.json.encode(sal.cmd.run_command(spec, good)?),
+    }
+}

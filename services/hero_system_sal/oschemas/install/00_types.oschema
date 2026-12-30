@@ -1,0 +1,162 @@
+# hero_system_sal.install — build toolchain types
+
+# Pinned: base=git/curl/jq/rsync/unzip, rust=1.99, sccache=0.19.0, dioxus=0.7.10, musl_cross
+ToolName = "base" | "rust" | "sccache" | "dioxus" | "musl_cross"
+
+# Installed state of one build tool
+ToolStatus = {
+  name:      ToolName  # tool name
+  installed: bool      # true=present
+  path?:     str       # binary path; ?=not installed
+  version?:  str       # probe timeout 10s
+}
+
+# Tool to install
+ToolInput = {
+  name: ToolName          # tool name
+  op?:  shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Install a repo published build from the build farm, as `lab service <repo>` and `update` do
+ReleaseInstallReq = {
+  repo:     str               # owner/repo, or a bare name tried in lhumina_code, geomind_code
+  channel?: str               # ?="development"
+  report?:  str               # install report drop id; ?=""=the farm latest-<channel> for this host
+  bins?:    [str]             # ?=[]=every binary and bundle
+  start?:   bool              # register long-running binaries with hero_proc and run them; ?=true
+  restart?: bool              # restart services whose bytes did not change too; ?=false
+  op?:      shared:OpOptions  # async options (wait, keep, title)
+}
+
+# What the farm serves of a repo on a channel
+ReleaseLatestReq = {
+  repo:     str  # owner/repo, or a bare name tried in lhumina_code, geomind_code
+  channel?: str  # ?="development"
+}
+
+# One farm build of a repo for one platform
+ReleaseBuild = {
+  repo:     str  # owner/repo the farm built
+  commit:   str  # built commit
+  platform: str  # e.g. linux-x86_64
+  report:   str  # install report drop id in the build pool
+  sid:      str  # the farm build id
+}
+
+# One file an install placed
+ReleasePlaced = {
+  name:    str   # file name
+  kind:    str   # bin or bundle
+  path:    str   # where it went
+  changed: bool  # false=it was already this file
+  source:  str   # store or pool
+}
+
+# Put one farm-built binary into a directory here, or on a host over SSH
+ReleasePlaceReq = {
+  repo:      str               # owner/repo: lhumina_code/hero_lab
+  binary:    str               # file name: lab
+  channel?:  str               # ?="development"
+  platform?: str               # linux-musl-arm64 | linux-musl-x86_64 | macos-arm64; ?=the target's (host_probe)
+  ssh?:      str               # [user@]host[:port]; ?=this host
+  ssh_key?:  str               # hero_proc key name; ?=default key
+  dest_dir:  str               # absolute: /usr/local/bin; made when missing
+  farm_url?: str               # ?=HERO_BUILD_FARM_URL, else https://herobuilds.gent02.grid.tf
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Outcome of a finished release_place
+ReleasePlaceResult = {
+  path:     str  # <dest_dir>/<binary>
+  platform: str  # platform placed
+  commit:   str  # built commit; ""=farm named none
+  bytes:    u64  # unpacked size
+  sha256:   str  # unpacked, checked on the target
+  ssh:      str  # user@host:port; ""=this host
+}
+
+# What hero_proc did with one installed binary
+# outcome: updated=registered and (re)started, restarted=new bytes, unchanged=running as it was,
+# not_a_service=a tool, adopted=another service runs it, supervisor=hero_proc itself, not restarted
+ReleaseService = {
+  name:    str  # service name
+  outcome: str  # updated | restarted | unchanged | not_a_service | adopted | supervisor
+  detail:  str  # ""=none; the adopting service for adopted
+}
+
+# Outcome of a finished release_install
+ReleaseInstalled = {
+  repo:     str               # owner/repo installed
+  commit:   str               # built commit
+  tag:      str               # e.g. latest-development
+  platform: str               # platform of the report
+  report:   str               # install report drop id
+  changed:  bool              # true=a file on disk changed
+  placed:   [ReleasePlaced]   # every file placed
+  services: [ReleaseService]  # []=start false
+}
+
+# Update one repo, as `lab service <repo> update`
+ReleaseUpdateReq = {
+  repo:     str               # owner/repo, or a bare name tried in lhumina_code, geomind_code
+  channel?: str               # ?="development"
+  op?:      shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Update every repo with an install record but the core
+ReleaseUpdateAllReq = {
+  channel?: str               # ?="development"
+  op?:      shared:OpOptions  # async options (wait, keep, title)
+}
+
+# auto=update-all moves it | manual=update-all notes the update available
+UpdatePolicy = "auto" | "manual"
+
+# Whether the farm serves another build than the one recorded; installs nothing
+ReleaseCheck = {
+  repo:      str           # owner/repo
+  channel:   str
+  installed: str           # commit; ""=not installed here from a published build
+  latest:    str           # commit the farm serves; ""=it waits
+  newer:     bool          # true=another build to take now
+  waiting:   str           # ""=none; why nothing is to take now
+  policy?:   UpdatePolicy  # ?=settings unreadable
+}
+
+# Outcome of one update
+ReleaseUpdated = {
+  repo:    str   # owner/repo
+  channel: str
+  from:    str   # commit before; ""=not installed here
+  to:      str   # commit after
+  moved:   bool  # true=another build runs now
+  waiting: str   # ""=none; why the farm build is not taken
+}
+
+# Outcome of a finished release_update_all
+ReleaseUpdatedAll = {
+  channel: str
+  repos:   [ReleaseUpdated]  # every repo looked up
+  failed:  [str]             # one line per failure
+  core:    [str]             # recorded core repos left out
+}
+
+# What a remove took away
+ReleaseRemoved = {
+  repo:     str    # owner/repo
+  services: [str]  # stopped and deregistered from hero_proc
+  files:    [str]  # deleted
+}
+
+# A repo's update policy here
+ReleasePolicy = {
+  repo:      str           # as asked
+  policy:    UpdatePolicy
+  available: str           # ""=none; the build a manual repo could take
+}
+
+# Set a repo's update policy
+ReleasePolicySetReq = {
+  repo:   str           # owner/repo or bare name
+  policy: UpdatePolicy  # auto also clears the update available
+}

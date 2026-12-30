@@ -1,0 +1,31 @@
+namespace sal.log
+
+test "the newest lines stay, in their order" {
+    let j = Journal.new(.Info)
+    for i in 0..12000 { j.write(if i % 2 == 0 { .Info } else { .Warning }, "sal.a", "$i", "", [], 1) }
+    j.write(.Debug, "sal.a", "too low", "", [], 1)
+    assert [l.msg.clone() for l in j.tail(2, .Trace, "")] == ["11998", "11999"]
+    assert [l.msg.clone() for l in j.tail(2, .Warning, "sal")] == ["11997", "11999"]
+    assert j.tail(9999, .Trace, "").len() == 5000
+    assert j.tail(5, .Trace, "x").is_empty()
+}
+
+test "the source of a caller" {
+    assert source_of("")? == "sal.flow"
+    assert source_of("flow.setup")? == "sal.flow.setup"
+    for bad in ["sal.x", "a.b.c", "A", "a..b", "a b"] { assert (try source_of(bad)) is .Err(_) }
+}
+
+test "tags" {
+    assert tags_of(["run:1", "run:1", " a:b "])? == ["run:1", "a:b"]
+    for bad in ["x", "x:", "op:1", "a:b c", "a:b,c", "A:b"] { assert (try tags_of([bad.clone()])) is .Err(_) }
+}
+
+test "a line with its fields" {
+    let f: Map<str, str> = Map.new()
+    f.insert("b", "two words")
+    f.insert("a", "1")
+    assert text_of(" x\ny ", f)? == "x y a=1 b=\"two words\""
+    assert (try text_of(" ", Map.new())) is .Err(_)
+    assert text_of("é".repeat(2000), Map.new())?.len() <= MSG_BYTES + 3
+}

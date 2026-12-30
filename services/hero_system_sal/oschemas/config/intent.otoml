@@ -1,0 +1,108 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "config"
+summary = "SAL settings: defaults with OSIS-persisted overrides."
+source_hash = "sha256:aa6aecec6b011f9a024e5c04830fc579c97acf1c02458e595a56573ccf16a5ea"
+
+purposes = [
+  "reset a config key to default",
+  "view all config values currently active",
+  "set the config log level to debug",
+  "update the config path allow list with a new entry",
+  "where are the default config values stored",
+  "can I set a config value without restarting",
+  "find all config overrides that differ from built-in",
+  "some config keys are missing from the cache",
+  "the config log level override is not applied yet",
+  "the built-in defaults for some config keys seem wrong",
+  "I need to restore all config to factory defaults",
+  "persist a config override so it survives restart",
+  "show me the description of every config key",
+  "quickly modify a config key without restart",
+  "add a path to the config deny list to block an endpoint",
+  "wipe one config override",
+  "increase the command default timeout config to five seconds",
+  "remove the config override for operation retention duration",
+  "get all config values as JSON for monitoring",
+  "set config value from CI pipeline",
+]
+
+[[method]]
+name    = "config_get"
+summary = "Every setting in effect as one typed record"
+purposes = [
+  "show me the active config as a typed object",
+  "retrieve the live config record as a typed object",
+  "fetch the entire config record to verify the live values",
+  "pull the active config to compare with a baseline",
+  "get the effective sal config as JSON",
+]
+[[method.not_for]]
+text = "see which settings are overridden or need a restart"
+see  = "hero_system_sal.config.config_list"
+[[method.not_for]]
+text = "change a config value"
+see  = "hero_system_sal.git.config_set"
+
+[[method]]
+name    = "config_list"
+summary = "Every setting with default, override, bounds and whether it is live"
+purposes = [
+  "show me each config key along with its range and description",
+  "show me which config keys have overrides active",
+  "display the allowed range for each config setting",
+  "get the full config list with all metadata like bounds and live flag",
+  "list all config keys with their descriptions and bounds",
+]
+[[method.not_for]]
+text = "read all settings as one typed record"
+see  = "hero_system_sal.config.config_get"
+
+[[method]]
+name    = "config_set"
+summary = "Invalid_input|not_found"
+purposes = [
+  "change the max finished operations kept in memory to 100",
+  "update the op archive chunk lines to 100",
+  "adjust the op error retention duration to 300000 ms",
+  "modify the operation spool flush interval to 1000 ms",
+]
+[[method.not_for]]
+text = "go back to the default of a setting"
+see  = "hero_system_sal.config.config_reset"
+[[method.not_for]]
+text = "read a config value"
+see  = "hero_system_sal.git.config_get"
+[[method.not_for]]
+text = "change settings of the SAL service"
+see  = "hero_system_sal.config.config_set"
+
+[[method]]
+name    = "config_reset"
+summary = "Remove the override of one key"
+purposes = [
+  "reset the config path allow list to its default",
+  "reset the op archive chunk lines config to default",
+  "fix a config mismatch by resetting one key to its default",
+  "restore a single config key to its built-in value",
+  "reset the command default timeout config to its built-in value",
+]
+[[method.not_for]]
+text = "change a setting to a new value"
+see  = "hero_system_sal.config.config_set"
+
+[[method]]
+name    = "config_reset_all"
+summary = "Removed count"
+purposes = [
+  "reset all config overrides to defaults",
+  "how many overrides got removed",
+  "the config is still using old overrides",
+  "I want to wipe all custom settings",
+  "remove all overrides from config",
+]
+[[method.not_for]]
+text = "undo the override of just one setting"
+see  = "hero_system_sal.config.config_reset"

@@ -1,0 +1,119 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "build"
+summary = "In-process repo builds, reports, logs and artifact retrieval."
+source_hash = "sha256:7f57185a0684279f5a49aa9ef031aa2ae5a831ff5e9f314233dfb75da5626be2"
+
+purposes = [
+  "build the hero_db repo",
+  "Why did the hero_web_client bundle build fail after the dependency update",
+  "run a build for the backend project",
+  "How long does a full build of hero_backend usually take?",
+  "how is my build progressing",
+  "can I download the build artifacts",
+  "which builds finished successfully",
+  "the build log is empty",
+  "build failed with a library not found error",
+  "my build is stuck at 70 percent",
+  "The hero_db binary build failed due to a linker error",
+  "get the build report for this commit",
+  "I need to build the hero_worker service",
+  "Create a build for the hero_app source",
+  "check build status",
+  "tail build logs live",
+  "rebuild the artifacts from build run 42",
+  "build hero_db at commit a1b2c3d",
+  "poll build status until done",
+  "verify build succeeded in CI",
+]
+
+[[method]]
+name    = "build_run"
+summary = "ASYNC→build_run_result"
+purposes = [
+  "Create the hero_common crate build before deploying the backend",
+  "Build hero_frontend with no default features to check minimal dependencies",
+  "Rebuild hero_notes for the release channel from scratch, skipping reuse check",
+  "I want to build only the hero_core library package, not the binaries",
+  "Build hero_db with uncommitted changes and force a full recompilation",
+]
+[[method.not_for]]
+text = "see how far a running build has got"
+see  = "hero_system_sal.build.build_status"
+[[method.not_for]]
+text = "install a build tool such as rust or sccache"
+see  = "hero_system_sal.install.install_run"
+
+[[method]]
+name    = "build_run_result"
+summary = "BuildResult of a finished build_run"
+purposes = [
+  "Get the final report for my build of hero_db",
+  "What was the outcome of the hero_notes build, including all target details",
+  "Count the built targets from my hero_worker build",
+  "Give me the full build report including every target for my last build of hero_db",
+  "Did the hero_db build result indicate any replaced reports",
+]
+[[method.not_for]]
+text = "start a build of a repo"
+see  = "hero_system_sal.build.build_run"
+
+[[method]]
+name    = "build_status"
+summary = "State, commit and progress of a build by op id"
+purposes = [
+  "What commit is my hero_db build using?",
+  "Is my hero_core build still in the compilation step?",
+  "my build of hero_parser is still queued after five minutes",
+  "tell me the current step of the hero_common build",
+  "Tell me the builder that ran my hero_db build",
+]
+[[method.not_for]]
+text = "the result with all reports of a finished build"
+see  = "hero_system_sal.build.build_run_result"
+[[method.not_for]]
+text = "read the compiler output of the build"
+see  = "hero_system_sal.build.build_logs"
+
+[[method]]
+name    = "build_logs"
+summary = "Last lines of a build's output"
+purposes = [
+  "can I see the build output?",
+  "the build log shows no output after the compile step",
+]
+[[method.not_for]]
+text = "whether the build succeeded or is still running"
+see  = "hero_system_sal.build.build_status"
+[[method.not_for]]
+text = "the service log of the SAL itself"
+see  = "hero_system_sal.log.log_tail"
+
+[[method]]
+name    = "build_artifacts"
+summary = "Requires succeeded"
+purposes = [
+  "Print the artifact details for the hero_router build",
+  "list the compiled binaries from my hero_router build",
+  "why are there no artifacts listed for my successful build of hero_common",
+  "Which built files came out of the hero_worker build?",
+]
+[[method.not_for]]
+text = "copy the built files to a folder"
+see  = "hero_system_sal.build.build_artifacts_fetch"
+
+[[method]]
+name    = "build_artifacts_fetch"
+summary = "Copy artifacts of a build into dest_dir"
+purposes = [
+  "copy build artifacts to /tmp/out",
+  "can I download the build artifacts to my workspace?",
+  "Tried to copy build artifacts to /tmp but the directory is read-only",
+  "Get the artifact files from my hero_db build and put them in /tmp/releases",
+  "Save the output files of my hero_parser build to a local folder",
+]
+[[method.not_for]]
+text = "just list what the build produced"
+see  = "hero_system_sal.build.build_artifacts"

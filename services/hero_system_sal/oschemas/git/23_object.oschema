@@ -1,0 +1,101 @@
+# hero_system_sal.git — blobs, trees, raw objects, commit_tree, archive
+
+service GitServiceObject {
+  description: "Blobs, trees, raw objects, commit-tree and git archive."
+
+  blob_get(input: GitBlobReq)                       -> GitBlob              # file content at a revision; found=false when path is missing
+  tree_list(input: GitTreeListReq)                  -> [GitTreeEntry]       # directory entries at a revision
+  tree_of(input: GitTreeOfReq)                      -> GitMaybe @readonly   # tree id of a revision or subdirectory
+  tree_from_worktree(input: GitTreeFromWorktreeReq) -> str                  # returns tree oid; real index untouched
+  object_hash(input: GitObjectHashReq)              -> str                  # returns blob oid; writes nothing
+  object_read(input: GitObjectReadReq)              -> GitObject @readonly  # raw object by id or revspec
+  commit_tree(input: GitCommitTreeReq)              -> str                  # returns commit oid; moves no ref
+  archive(input: GitArchiveReq)                     -> bool                 # export a revision as tar or directory
+}
+
+# File at a revision
+GitBlobReq = {
+  at:   GitAt  # repository
+  rev:  str    # revision
+  path: str    # rel to root
+}
+
+# File content at a revision
+GitBlob = {
+  found:   bool  # false=no such path at that revision
+  size:    u64   # bytes
+  text?:   str   # UTF-8 only
+  base64?: str   # non-UTF-8 only
+}
+
+# Directory listing at a revision
+GitTreeListReq = {
+  at:         GitAt  # repository
+  rev:        str    # revision
+  path?:      str    # subdir; ?=root
+  recursive?: bool   # -r (blobs + gitlinks only); ?=false
+}
+
+# One file, directory or submodule in a tree listing with mode and object id
+GitTreeEntry = {
+  path: str  # rel to root
+  mode: u32  # 0o100644 | 0o100755 | 0o120000 | 0o040000 | 0o160000
+  kind: str  # blob | tree | commit
+  id:   str  # object id
+}
+
+# Tree id of a revision or subdirectory
+GitTreeOfReq = {
+  at:    GitAt  # repository
+  rev:   str    # revision
+  path?: str    # subdir; ?=root
+}
+
+# Build a tree object from the work tree
+GitTreeFromWorktreeReq = {
+  at:     GitAt  # repository
+  scope?: GitScope
+  base?:  str    # ?=""="HEAD"
+}
+
+# File to hash as a blob
+GitObjectHashReq = {
+  at:   GitAt  # repository
+  path: str    # rel to at.path or abs
+}
+
+# Object to read raw
+GitObjectReadReq = {
+  at:   GitAt  # repository
+  spec: str    # oid or revspec
+}
+
+# A raw git object
+GitObject = {
+  id:      str  # object id
+  kind:    str  # commit | tree | blob | tag
+  text?:   str  # UTF-8 only
+  base64?: str  # non-UTF-8 only
+}
+
+# Create a commit object from a tree, moving no ref
+GitCommitTreeReq = {
+  at:         GitAt      # repository
+  tree:       str        # tree id
+  parents?:   [str]      # ?=root commit
+  message:    str        # commit message
+  author?:    GitPerson  # ?=committer
+  committer?: GitPerson  # ?=config identity
+}
+
+# tar=one tar file, dir=extracted directory
+GitArchiveFormat = "tar" | "dir"
+
+# Export a revision to a tar or directory
+GitArchiveReq = {
+  at:      GitAt             # repository
+  rev:     str               # revision
+  out:     str               # abs tar file or dir
+  format?: GitArchiveFormat  # ?="tar"
+  subdir?: str               # ?=whole tree
+}

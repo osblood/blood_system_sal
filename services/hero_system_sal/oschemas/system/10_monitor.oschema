@@ -1,0 +1,168 @@
+# hero_system_sal.system — live sampling & history types
+
+# normal, warning, critical, unknown=not measurable here
+MemoryPressure = "normal" | "warning" | "critical" | "unknown"
+
+# low=<15% or <25 GiB | critical=<5% or <10 GiB
+SpaceLevel = "ok" | "low" | "critical"
+
+# All counts in bytes.
+MemoryNow = {
+  total:      u64             # physical memory
+  used:       u64             # used incl. caches that are not reclaimable
+  available:  u64             # usable by apps without swapping
+  app:        u64             # 0=unreported
+  wired:      u64             # 0=unreported
+  compressed: u64             # 0=unreported/none
+  cached:     u64             # 0=unreported
+  free:       u64             # completely unused
+  swap_total: u64             # 0=no swap
+  swap_used:  u64             # swap in use
+  pressure:   MemoryPressure  # OS memory pressure
+}
+
+# Throughput of one network interface
+NetIface = {
+  name:     str  # interface name
+  rx_rate:  u64  # bytes/s
+  tx_rate:  u64  # bytes/s
+  rx_total: u64  # bytes
+  tx_total: u64  # bytes
+}
+
+# Network throughput now
+NetNow = {
+  rx_rate:    u64         # bytes/s (excl. loopback)
+  tx_rate:    u64         # bytes/s (excl. loopback)
+  interfaces: [NetIface]  # busiest first; idle omitted
+}
+
+# Shared-store volumes (e.g. APFS container) listed once.
+Volume = {
+  mount:     str         # mount point
+  name:      str         # volume name
+  fs:        str         # filesystem type
+  total:     u64         # bytes
+  used:      u64         # bytes
+  available: u64         # bytes
+  percent:   f32         # 0..100
+  level:     SpaceLevel  # free-space level
+  holds:     [str]       # "home" | "hero"
+  removable: bool        # removable media
+}
+
+# One heavy process
+TopProcess = {
+  pid:             u32    # process id
+  name:            str    # process name
+  cmd:             str    # max 120 chars, secrets masked
+  user?:           str    # owner; ?=unknown
+  cpu_percent:     f32    # 0..100 per core (multi-core >100)
+  rss_bytes:       u64    # bytes
+  disk_read_rate:  u64    # bytes/s
+  disk_write_rate: u64    # bytes/s
+  started_at:      otime  # start time
+  hero?:           str    # hero_proc service or job name
+  hero_service:    bool   # true=service | false=job/none
+  system:          bool   # OS/other-user process; do not stop
+}
+
+# CPU and memory of one hero_proc service
+ServiceUse = {
+  name:         str  # service name
+  pid?:         u32  # ?=not running
+  cpu_percent:  f32  # 0..100 per core
+  memory_bytes: u64  # bytes
+}
+
+# One temperature sensor
+Temperature = {
+  label:     str  # sensor name
+  celsius:   f32  # °C
+  max?:      f32  # °C since SAL start
+  critical?: f32  # °C
+}
+
+# GPU load
+Gpu = {
+  name:          str  # GPU name
+  percent:       f32  # 0..100
+  memory_used?:  u64  # bytes
+  memory_total?: u64  # bytes
+  cores?:        u32  # GPU core count
+}
+
+# Battery state
+Battery = {
+  percent:       f32   # 0..100
+  state:         str   # "charging" | "discharging" | "charged" | "not charging" | "unknown"
+  on_ac:         bool  # true=plugged in
+  remaining_ms?: u64   # ms
+}
+
+# Temperatures, GPU and battery where the host reports them
+Sensors = {
+  temperatures: [Temperature]  # sensors
+  gpu?:         Gpu            # ?=none reported
+  battery?:     Battery        # ?=no battery
+  missing:      [str]          # unreported sensors: "temperatures" | "gpu" | "battery"
+}
+
+# A condition worth a look: low disk, memory pressure, hot CPU
+Attention = {
+  level: str  # "warning" | "critical"
+  about: str  # "disk" | "memory" | "swap" | "cpu" | "load" | "temperature" | "battery"
+  text:  str  # human-readable description
+}
+
+# Full live dashboard sample: CPU, memory, network, disks, top processes, services, sensors
+SystemNow = {
+  at:              otime         # sample time
+  attention:       [Attention]   # most severe first
+  uptime_ms:       u64           # ms
+  hostname:        str           # ""=unknown
+  cpu_model:       str           # CPU model
+  cpu_cores:       u32           # physical
+  cpu_threads:     u32           # logical
+  cpu_percent:     f32           # 0..100
+  cores:           [f32]         # per logical core, 0..100
+  load1:           f32           # 1-minute load average
+  load5:           f32           # 5-minute load average
+  load15:          f32           # 15-minute load average
+  memory:          MemoryNow     # memory breakdown
+  network:         NetNow        # network throughput
+  disk_read_rate:  u64           # bytes/s
+  disk_write_rate: u64           # bytes/s
+  volumes:         [Volume]      # home volume first
+  processes:       u32           # process count
+  top_cpu:         [TopProcess]  # top 12
+  top_memory:      [TopProcess]  # top 12
+  services:        [ServiceUse]  # [] if hero_proc unreachable
+  sensors:         Sensors       # sensors
+  sample_every_ms: u64           # ms
+  history_ms:      u64           # ms
+}
+
+# One point of the history series
+SystemSample = {
+  at:              otime  # sample time
+  cpu_percent:     f32    # 0..100
+  cores:           [f32]  # 0..100
+  load1:           f32    # 1-minute load average
+  mem_used:        u64    # bytes
+  mem_cached:      u64    # bytes; 0=unreported
+  mem_compressed:  u64    # bytes; 0=unreported/none
+  swap_used:       u64    # bytes
+  rx_rate:         u64    # bytes/s
+  tx_rate:         u64    # bytes/s
+  disk_read_rate:  u64    # bytes/s
+  disk_write_rate: u64    # bytes/s
+  home_available:  u64    # bytes
+  gpu_percent?:    f32    # 0..100
+}
+
+# Window and resolution of the history
+HistoryInput = {
+  window_ms?: u64  # ms; ?=10m, max history_ms
+  points?:    u32  # ?=300 (downsampled by averaging)
+}

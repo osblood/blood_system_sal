@@ -1,0 +1,116 @@
+# hero_system_sal.git — clone, fetch, pull, push, ls_remote
+
+service GitServiceTransport {
+  description: "Clone, fetch, pull, push and ls-remote (sync and async ops)."
+
+  repo_clone(input: GitCloneReq)    -> GitProbe                  # blocking clone; for big repos use op_repo_clone
+  fetch(input: GitFetchReq)         -> GitFetchResult            # blocking fetch; for slow remotes use op_fetch
+  pull(input: GitPullReq)           -> GitPullResult             # blocking fetch plus merge/rebase; use op_pull for slow remotes
+  push(input: GitPushReq)           -> GitPushResult             # blocking push; use op_push for slow remotes; rejected refs are reported per ref
+  ls_remote(input: GitLsRemoteReq)  -> [GitRemoteRef] @readonly  # refs of a remote url without cloning
+  op_repo_clone(input: GitCloneReq) -> shared:OpRef              # clone a remote repo into an empty path, in the background; ASYNC→op_repo_clone_result
+  op_repo_clone_result(op_id: str)  -> GitProbe                  # typed result of a finished op_repo_clone
+  op_fetch(input: GitFetchReq)      -> shared:OpRef              # fetch from a remote in the background, for slow or big remotes; ASYNC→op_fetch_result
+  op_fetch_result(op_id: str)       -> GitFetchResult            # typed result of a finished op_fetch
+  op_pull(input: GitPullReq)        -> shared:OpRef              # fetch and merge or rebase in the background; ASYNC→op_pull_result
+  op_pull_result(op_id: str)        -> GitPullResult             # typed result of a finished op_pull
+  op_push(input: GitPushReq)        -> shared:OpRef              # push refs to a remote in the background; ASYNC→op_push_result
+  op_push_result(op_id: str)        -> GitPushResult             # typed result of a finished op_push
+}
+
+# Clone a repository
+GitCloneReq = {
+  url:     str   # remote url
+  path:    str   # abs dest (must be missing or empty)
+  branch?: str   # branch/tag/commit; ?=remote default
+  depth?:  u32   # ?=0=full history
+  bare?:   bool  # ?=false
+}
+
+# Download refs and objects from a remote
+GitFetchReq = {
+  at:        GitAt  # repository
+  lease?:    str    # ?=wait <=30s
+  remote?:   str    # name or URL; ?="origin" (ignored if all=true)
+  all?:      bool   # ?=false
+  refspecs?: [str]  # ?=remote default
+  prune?:    bool   # ?=false
+  depth?:    u32    # ?=0=unlimited
+}
+
+# Refs updated by a fetch
+GitFetchResult = {
+  updates: [str]  # "<old>..<new> <ref>" | "[new] ..." | "[deleted] ..."
+  head?:   str    # FETCH_HEAD oid
+}
+
+# Fetch and integrate (merge or rebase)
+GitPullReq = {
+  at:           GitAt            # repository
+  lease?:       str              # ?=wait <=30s
+  remote?:      str              # ?=branch remote else "origin"
+  branch?:      str              # ?=upstream or same-named branch
+  rebase?:      bool             # ?=false
+  ff?:          GitFastForward   # ?="allow"
+  draft?:       bool             # build draft in memory; ?=false
+  resolutions?: [GitResolution]  # content chosen per conflicted file
+  take?:        GitSide          # auto-resolve conflicts
+  message?:     str              # merge commit message
+  author?:      GitPerson        # merge commit author
+}
+
+# Outcome of a pull
+GitPullResult = {
+  branch:      str             # local branch
+  upstream:    str             # upstream pulled from
+  remote_tip?: str             # ?=no matching remote branch
+  before:      str             # ""=unborn
+  after:       str             # HEAD after
+  commits:     u32             # commits integrated
+  merge:       GitMergeResult  # merge outcome
+}
+
+# Upload refs to a remote
+GitPushReq = {
+  at:                GitAt  # repository
+  lease?:            str    # ?=wait <=30s
+  remote?:           str    # name or URL; ?=branch remote else "origin"
+  branch?:           str    # ?=current branch
+  refspecs?:         [str]  # overrides branch
+  source?:           str    # commit to push to remote branch (never forced)
+  delete?:           str    # remote ref to delete
+  tag?:              str    # single tag (exclusive w/ all_tags)
+  all_tags?:         bool   # ?=false
+  force?:            bool   # ?=false
+  force_with_lease?: bool   # ?=false
+  set_upstream?:     bool   # ?=false
+  follow_tags?:      bool   # ?=false
+}
+
+# Per-ref push result
+GitPushedRef = {
+  refname:   str  # full ref name
+  rejected?: str  # ?=accepted
+}
+
+# Outcome of a push
+GitPushResult = {
+  remote:  str             # remote used
+  refs:    [GitPushedRef]  # per-ref status
+  before:  str             # ""=new
+  after:   str             # remote tip after
+  commits: u32             # commits sent
+}
+
+# List refs of a remote without cloning
+GitLsRemoteReq = {
+  url:       str    # remote url
+  patterns?: [str]  # full names or "/"-aligned tails; ?=all
+}
+
+# A ref advertised by a remote with its commit id and, for HEAD, the branch it points to
+GitRemoteRef = {
+  name:           str  # full ref e.g. "refs/heads/main"
+  oid:            str  # commit id
+  symref_target?: str  # HEAD target
+}

@@ -1,0 +1,17 @@
+# hero_system_sal.btrfs — RPCs (Linux only)
+
+service BtrfsService {
+  version:     "0.1.0"
+  description: "Btrfs mounts, usage, subvolumes, snapshots and quotas (Linux only)."
+
+  btrfs_mounts()                          -> [BtrfsMount]           # mounted btrfs filesystems
+  btrfs_usage(path: str)                  -> BtrfsUsage             # data, metadata and system usage of the filesystem at path
+  btrfs_subvolume_list(path: str)         -> [BtrfsSubvolumeEntry]  # subvolumes under a path
+  btrfs_subvolume_info(path: str)         -> BtrfsSubvolume         # one subvolume's ids, generations and parent
+  btrfs_subvolume_create(path: str)       -> BtrfsSubvolume         # create a subvolume at path
+  btrfs_subvolume_delete(path: str)       -> bool                   # space freed async in bg
+  btrfs_snapshot(req: SnapshotInput)      -> BtrfsSubvolume         # copy-on-write snapshot of a subvolume
+  btrfs_quota_enable(path: str)           -> bool                   # turn on quota accounting for the filesystem
+  btrfs_quota_list(path: str)             -> [BtrfsQuotaGroup]      # conflict if quotas off
+  btrfs_quota_limit(req: QuotaLimitInput) -> BtrfsQuotaGroup        # cap a subvolume's size; no max_bytes removes the cap
+}

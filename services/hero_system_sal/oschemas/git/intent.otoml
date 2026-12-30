@@ -1,0 +1,1419 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "git"
+summary = "In-process git (libgit2): repo, status, index, checkout, commit, log, diff, refs, merge, stash, worktree, remote, transport, object, snapshot, config, LFS, lock, submodule, notes, verify, gc, grep."
+source_hash = "sha256:cdd1481cd72e0c45297d1e5d337e21965dea2f7e9d93bf92722e2780de7dcb4c"
+
+purposes = [
+  "restore the deleted file from the last commit in git",
+  "apply a unified diff patch to my working directory",
+  "commit the staged changes with a message",
+  "show the git log with file changes",
+  "how can I see what changed in a commit",
+  "which branches contain this commit",
+  "is there a tag close to this commit",
+  "my git index is locked, I cannot commit",
+  "the diff output is too long, it is cut off",
+  "I get an error nothing to commit but I changed files",
+  "I want to know the common ancestor of two branches",
+  "need the exact number of commits between two revisions",
+  "save my changes in git",
+  "what is a git commit",
+  "check the merge base of feature and main",
+  "Can you resolve the git revision HEAD~3 to its full sha",
+  "diff the file src/main.rs between v1.0 and v2.0",
+  "list the commits in the last week for the project",
+  "run git status and capture the fingerprint",
+  "push all tags after the build",
+]
+
+[[method]]
+name    = "checkout_paths"
+summary = "Returns paths written"
+purposes = [
+  "restore the file 'settings.ini' from commit 5a6b7c to the work tree",
+  "bring back the file 'data.csv' from commit 5a6b7c to my working tree",
+  "I need the file 'index.html' back from the previous commit",
+  "restore the tests/ folder to the state from commit abc123",
+]
+[[method.not_for]]
+text = "switch to another branch"
+see  = "hero_system_sal.git.checkout"
+[[method.not_for]]
+text = "unstage files and keep my edits"
+see  = "hero_system_sal.git.index_reset"
+
+[[method]]
+name    = "patch_apply"
+summary = "Returns paths touched"
+purposes = [
+  "apply the patch file fix.patch to the working tree",
+  "dry-run the patch fix.patch to see if it applies cleanly",
+  "the patch file fix.patch created conflicts in my working directory",
+  "Apply the reverse of patch fix.patch to revert the work tree changes",
+  "Put the changes from patch fix.patch into the index",
+]
+[[method.not_for]]
+text = "merge another branch"
+see  = "hero_system_sal.git.merge"
+
+[[method]]
+name    = "commit_create"
+summary = "Git commit of staged (or selected) changes"
+purposes = [
+  "commit the staged changes with message fix bug",
+  "need to amend the last commit message",
+]
+[[method.not_for]]
+text = "prepare a commit someone else signs"
+see  = "hero_system_sal.git.commit_build"
+[[method.not_for]]
+text = "stage files without committing"
+see  = "hero_system_sal.git.index_add"
+
+[[method]]
+name    = "commit_build"
+summary = "Stateless draft for external signing"
+purposes = [
+  "build a commit draft for signing",
+  "Generate a draft commit for the staged changes",
+  "the commit build returned no draft, nothing to commit",
+  "I need a draft commit to sign externally",
+  "create a draft commit for the staged changes",
+]
+[[method.not_for]]
+text = "create the commit directly"
+see  = "hero_system_sal.git.commit_create"
+
+[[method]]
+name    = "commit_write"
+summary = "Returns commit id"
+purposes = [
+  "write the signed commit draft to the repository",
+  "can I write a commit with an external signature",
+  "the commit write failed because HEAD changed since draft",
+  "I want to finalize a signed commit",
+  "persist the signed commit draft to the git database",
+]
+[[method.not_for]]
+text = "build the unsigned draft"
+see  = "hero_system_sal.git.commit_build"
+
+[[method]]
+name    = "commit_get"
+summary = "One commit by revision with parents, trailers and signature flag"
+purposes = [
+  "get the parent shas of the HEAD commit",
+  "I need to see the author and committer of a commit",
+  "get commit information for the revision HEAD~2",
+]
+[[method.not_for]]
+text = "the history of many commits"
+see  = "hero_system_sal.git.log"
+
+[[method]]
+name    = "config_get"
+summary = "Read one config key"
+purposes = [
+  "read the git config key user.name",
+  "what is the current user email in git config",
+  "the config key for remote origin is missing",
+  "I need the value of the remote origin url",
+  "get the config key pull.rebase from the local scope",
+]
+[[method.not_for]]
+text = "change a config value"
+see  = "hero_system_sal.git.config_set"
+[[method.not_for]]
+text = "see which settings are overridden or need a restart"
+see  = "hero_system_sal.config.config_list"
+
+[[method]]
+name    = "config_set"
+summary = "Write or unset a config key"
+purposes = [
+  "set the git config user.email to my address",
+  "Remove the git config setting for user.email",
+  "the git config I set for remote origin is not being used",
+  "I want to add a second remote url to the config",
+  "update the remote origin url in git config",
+]
+[[method.not_for]]
+text = "read a config value"
+see  = "hero_system_sal.git.config_get"
+[[method.not_for]]
+text = "change settings of the SAL service"
+see  = "hero_system_sal.config.config_set"
+[[method.not_for]]
+text = "go back to the default of a setting"
+see  = "hero_system_sal.config.config_reset"
+
+[[method]]
+name    = "diff"
+summary = "Capped at 4 MiB"
+purposes = [
+  "Compare my working tree with the previous commit",
+  "Compare src/main.c between tag v1.0 and v2.0",
+]
+[[method.not_for]]
+text = "only the list of changed files"
+see  = "hero_system_sal.git.diff_files"
+[[method.not_for]]
+text = "the status of the work tree"
+see  = "hero_system_sal.git.status"
+
+[[method]]
+name    = "diff_files"
+summary = "Files changed between two sides with line counts"
+purposes = [
+  "list the files changed between two commits",
+  "show the files modified in the most recent commit",
+  "Enumerate the files that changed between tag v1.0 and v2.0",
+  "get the file changes between revisions a and b for the docs path",
+]
+[[method.not_for]]
+text = "the full patch text"
+see  = "hero_system_sal.git.diff"
+
+[[method]]
+name    = "grep"
+summary = "Regex search of tracked files in work tree or at a revision"
+purposes = [
+  "find all lines containing FIXME in the tracked files",
+  "can I search case-insensitively in git tracked files",
+  "search for 'init' in the current revision's tracked files",
+  "search for the pattern 'error.' in the tracked files",
+]
+[[method.not_for]]
+text = "search files that are not tracked by git"
+see  = "hero_system_sal.path.path_grep"
+[[method.not_for]]
+text = "find which commit introduced a line"
+see  = "hero_system_sal.git.blame"
+
+[[method]]
+name    = "index_add"
+summary = "Stage paths (git add)"
+purposes = [
+  "stage the file src/main.rs for commit",
+  "can I stage all changed files with one command",
+  "My modified files were not staged when I tried to add them",
+  "add all modified tracked files to the staging area",
+  "stage the entire src/ directory",
+]
+[[method.not_for]]
+text = "commit the staged changes"
+see  = "hero_system_sal.git.commit_create"
+
+[[method]]
+name    = "index_reset"
+summary = "Unstage paths (keeps work tree)"
+purposes = [
+  "unstage the file src/main.rs",
+  "Unstage the file 'README.md' that I accidentally staged",
+  "remove all files from the staging area",
+  "unstage all files under the tests/ directory",
+]
+[[method.not_for]]
+text = "discard work tree changes"
+see  = "hero_system_sal.git.checkout_paths"
+[[method.not_for]]
+text = "move the branch back to an older commit"
+see  = "hero_system_sal.git.reset"
+
+[[method]]
+name    = "index_list"
+summary = "Staged entries with mode and merge stage"
+purposes = [
+  "show the staged files and their modes",
+  "which files are currently staged",
+  "I want to see the index entries with merge stage info",
+  "list the index for path src/ with merge stages",
+]
+[[method.not_for]]
+text = "the status of changed files"
+see  = "hero_system_sal.git.status"
+
+[[method]]
+name    = "lfs_pull"
+summary = "Download LFS objects for a revision and check pointers"
+purposes = [
+  "download the LFS objects for the current HEAD",
+  "Fetch the LFS content for all files in the current revision",
+  "get the LFS content for all files in the current HEAD",
+  "fetch the LFS objects for commit abc123",
+  "pull LFS objects for the revision release-1.0",
+]
+[[method.not_for]]
+text = "check LFS state without downloading"
+see  = "hero_system_sal.git.lfs_verify"
+
+[[method]]
+name    = "lfs_verify"
+summary = "True when sound"
+purposes = [
+  "check if all LFS files are properly checked out",
+  "is my git LFS setup sound",
+  "the LFS verification failed with missing objects",
+  "verify that the LFS pointers in my checkout are resolved",
+  "verify LFS objects in the repository",
+]
+[[method.not_for]]
+text = "download the LFS objects"
+see  = "hero_system_sal.git.lfs_pull"
+
+[[method]]
+name    = "lock_acquire"
+summary = "Take a multi-call write lease"
+purposes = [
+  "acquire a write lock on the repository",
+  "can I get a lease for writing to this repo",
+  "the write operation failed because the repo is locked",
+  "I need a lease to perform multiple git writes",
+  "get a write lease on the repository for 60 seconds",
+]
+[[method.not_for]]
+text = "release the lease"
+see  = "hero_system_sal.git.lock_release"
+
+[[method]]
+name    = "lock_release"
+summary = "Release a lease before its ttl"
+purposes = [
+  "give up the write lease I obtained earlier",
+  "I want to release the write lease on the repo",
+  "the write lease will expire before I finish my git operations",
+  "let go of the write lease so other processes can write",
+  "release the write lease with id xyz789",
+]
+[[method.not_for]]
+text = "take a write lease"
+see  = "hero_system_sal.git.lock_acquire"
+
+[[method]]
+name    = "log"
+summary = "Commit history for a range with filters"
+purposes = [
+  "display the last 10 commits along with the files they changed",
+  "show all commits that modified the file Dockerfile",
+  "get the list of commits from last week until now",
+]
+[[method.not_for]]
+text = "details of one commit"
+see  = "hero_system_sal.git.commit_get"
+[[method.not_for]]
+text = "who wrote each line of a file"
+see  = "hero_system_sal.git.blame"
+
+[[method]]
+name    = "rev_parse"
+summary = "Resolve a revision to a full sha"
+purposes = [
+  "resolve the revision HEAD to its full sha",
+  "the revision feature-branch does not resolve",
+  "convert 'HEAD~3' into a complete SHA",
+  "turn the branch name 'main~2' into a SHA",
+]
+[[method.not_for]]
+text = "find the nearest tag name for a commit"
+see  = "hero_system_sal.git.describe"
+
+[[method]]
+name    = "rev_count"
+summary = "Number of commits in a range"
+purposes = [
+  "count the commits between v1.0 and v2.0",
+  "how many commits are in the feature branch",
+  "the count seems too high, I expected fewer commits",
+  "I need the exact number of commits since the last release",
+  "calculate the commit count for the range origin/main..HEAD",
+]
+[[method.not_for]]
+text = "list the commits themselves"
+see  = "hero_system_sal.git.log"
+
+[[method]]
+name    = "merge_base"
+summary = "Common ancestor of two revisions"
+purposes = [
+  "find the merge base of main and feature",
+  "find the common ancestor of branches develop and release",
+  "the merge base is not what I expected",
+  "get the branch point where feature diverged from main",
+  "get the merge base for revisions abc123 and def456",
+]
+[[method.not_for]]
+text = "check whether one commit contains another"
+see  = "hero_system_sal.git.is_ancestor"
+
+[[method]]
+name    = "is_ancestor"
+summary = "True when ancestor is reachable from descendant"
+purposes = [
+  "check if commit abc is an ancestor of def",
+  "test whether commit abc123 is in the ancestry of release",
+  "is commit def456 an ancestor of the current HEAD",
+  "verify that commit abc123 is part of development branch history",
+  "test if HEAD is an ancestor of origin/main",
+]
+[[method.not_for]]
+text = "find the common ancestor commit"
+see  = "hero_system_sal.git.merge_base"
+
+[[method]]
+name    = "describe"
+summary = "Nearest tag name like v1.2-3-gabc"
+purposes = [
+  "give me a human-readable name for the current commit using tags",
+  "find the closest tag to the commit at HEAD",
+  "the tag description for the current commit came back empty",
+  "provide a tag-based description for commit abc123",
+  "get the tag name for commit abc123",
+]
+[[method.not_for]]
+text = "resolve a revision to a sha"
+see  = "hero_system_sal.git.rev_parse"
+[[method.not_for]]
+text = "list all tags"
+see  = "hero_system_sal.git.tag_list"
+
+[[method]]
+name    = "blame"
+summary = "Who last changed each line of a file"
+purposes = [
+  "Identify the last author who changed line 10 in src/main.c",
+  "Display the line-by-line authorship of src/auth.rs from the start",
+]
+[[method.not_for]]
+text = "the commit history of a file"
+see  = "hero_system_sal.git.log"
+
+[[method]]
+name    = "cherry"
+summary = "Which commits of head are already upstream by patch id"
+purposes = [
+  "Check which local commits are already in the upstream branch",
+  "which of my commits on feature are already in the upstream",
+  "Why are some commits on my branch already known to the remote?",
+  "list the commits on my branch that are not yet in the remote",
+  "compare my feature branch commits with main to see which are already upstream",
+]
+[[method.not_for]]
+text = "list commits between two refs"
+see  = "hero_system_sal.git.log"
+
+[[method]]
+name    = "reflog"
+summary = "Newest first"
+purposes = [
+  "What was the previous position of HEAD before the last operation?",
+  "What happened to my branch after the last reset?",
+  "Find the previous state of my branch before I messed up",
+]
+[[method.not_for]]
+text = "the normal commit history"
+see  = "hero_system_sal.git.log"
+
+[[method]]
+name    = "gc"
+summary = "Pack loose objects, optionally prune them"
+purposes = [
+  "pack loose objects in the repository",
+  "How many loose objects are in the repo?",
+  "The repository is getting slow, probably too many loose objects",
+  "reduce the repository size by packing loose objects",
+  "Pack loose objects and prune them in the repository",
+]
+[[method.not_for]]
+text = "free disk space of a build cache"
+see  = "hero_system_sal.system.system_free"
+
+[[method]]
+name    = "merge"
+summary = "Merge a revision into the current branch"
+purposes = [
+  "Will merging feature-x cause conflicts?",
+  "I need to integrate the changes from the release branch",
+  "Incorporate revision 7a3f2b1 into my current branch",
+]
+[[method.not_for]]
+text = "preview the merge without changing anything"
+see  = "hero_system_sal.git.merge_preview"
+[[method.not_for]]
+text = "replay my commits onto another base"
+see  = "hero_system_sal.git.rebase"
+
+[[method]]
+name    = "merge_preview"
+summary = "In-memory"
+purposes = [
+  "Preview what happens if I merge branch A into B",
+  "Preview the merge of branch feature-x into main and show conflicts",
+  "Preview of merging develop into main shows a conflict in README.md",
+  "Simulate the merge of develop into staging and show me the resulting files",
+  "Show me the result of merging develop into feature/login without committing",
+]
+[[method.not_for]]
+text = "actually perform the merge"
+see  = "hero_system_sal.git.merge"
+
+[[method]]
+name    = "merge_control"
+summary = "Continue/abort/resolve in-progress op"
+purposes = [
+  "Resolve the conflict in config.yaml and continue the merge",
+  "How do I continue the merge after resolving conflicts?",
+  "The merge is stuck waiting for me to resolve conflicts",
+  "I want to finish the merge and commit",
+  "Resolve the conflict in main.py and continue the merge",
+]
+[[method.not_for]]
+text = "start a merge"
+see  = "hero_system_sal.git.merge"
+
+[[method]]
+name    = "rebase"
+summary = "Rebase current branch onto a revision"
+purposes = [
+  "Move my feature branch commits to sit on top of main",
+  "Will rebasing cause many conflicts?",
+  "I need to reapply my commits on top of the latest main",
+]
+[[method.not_for]]
+text = "merge with a merge commit"
+see  = "hero_system_sal.git.merge"
+
+[[method]]
+name    = "rebase_replay"
+summary = "Object DB only"
+purposes = [
+  "Replay the rebase without touching the branch pointer",
+  "What would the result be if I rebase onto main without moving the branch?",
+  "I want to test the rebase without actually changing my branch",
+  "Test the rebase of HEAD onto origin/main in the object database",
+]
+[[method.not_for]]
+text = "rebase and move the branch"
+see  = "hero_system_sal.git.rebase"
+
+[[method]]
+name    = "cherry_pick"
+summary = "Apply one commit on top of HEAD"
+purposes = [
+  "Cherry-pick commit a1b2c3d into my current branch",
+  "Can I pick a single commit from another branch?",
+  "The cherry-pick of commit abc123 failed on the settings file due to overlapping changes",
+  "Copy a single commit from the release branch into my feature branch",
+  "Cherry-pick the commit from the hotfix branch that fixed the timeout",
+]
+[[method.not_for]]
+text = "merge a whole branch"
+see  = "hero_system_sal.git.merge"
+
+[[method]]
+name    = "revert"
+summary = "Create the inverse of one commit"
+purposes = [
+  "Create a new commit that undoes commit 9f8e7d6",
+  "How do I undo a commit without rewriting history?",
+  "The latest commit broke the build, I need to undo it",
+  "I want to create a new commit that undoes the changes from that bad commit",
+  "Make a commit that reverses the changes from the commit that added the broken feature",
+]
+[[method.not_for]]
+text = "move the branch back and drop commits"
+see  = "hero_system_sal.git.reset"
+
+[[method]]
+name    = "reset"
+summary = "Move HEAD"
+purposes = [
+  "Discard my uncommitted work and set the branch back to commit b5c4d3e2",
+  "Move HEAD back one commit without changing the work tree",
+  "Wipe all local changes and set the branch to the last commit",
+  "Force my local branch to match origin/main exactly, discarding all edits",
+]
+[[method.not_for]]
+text = "undo a commit by adding an inverse commit"
+see  = "hero_system_sal.git.revert"
+[[method.not_for]]
+text = "save changes aside before resetting"
+see  = "hero_system_sal.git.stash_push"
+
+[[method]]
+name    = "note_get"
+summary = "Note on a commit"
+purposes = [
+  "Show me the note attached to commit abc123",
+  "Is there a note on the latest commit?",
+  "The commit note is missing, I need to see it",
+  "I need to read the review note left on that commit",
+  "Get the note for commit 7e8f9a0",
+]
+[[method.not_for]]
+text = "list every note"
+see  = "hero_system_sal.git.note_list"
+
+[[method]]
+name    = "note_set"
+summary = "Returns note blob oid"
+purposes = [
+  "Add a note to commit def456 saying this is the release candidate",
+  "Attach a note to commit 7f8e9d explaining why the build failed",
+  "Add a note to commit a1b2c3 with the approval status",
+  "Write a note on commit def456 that it passed security review",
+]
+[[method.not_for]]
+text = "read a note"
+see  = "hero_system_sal.git.note_get"
+
+[[method]]
+name    = "note_list"
+summary = "Sorted by commit"
+purposes = [
+  "List all notes in the repository",
+  "How many commits have notes attached?",
+  "Which commits have notes in the review namespace",
+  "Display all notes attached to commits",
+  "Retrieve notes from the refs/notes/review namespace",
+]
+[[method.not_for]]
+text = "read the note of one commit"
+see  = "hero_system_sal.git.note_get"
+
+[[method]]
+name    = "note_remove"
+summary = "Delete the note attached to a commit in a notes ref"
+purposes = [
+  "Remove the note from commit 123abc",
+  "Delete the note on commit abc that I added for testing",
+  "The note on commit 9f8e7d is no longer accurate, remove it",
+  "I want to clean up stale notes from old commits",
+  "Delete the note on the commit that fixed the memory leak",
+]
+[[method.not_for]]
+text = "change a note text"
+see  = "hero_system_sal.git.note_set"
+
+[[method]]
+name    = "blob_get"
+summary = "File content at a revision"
+purposes = [
+  "Get the old version of the readme file from commit a1b2c3",
+  "The file is missing from the current revision, I need its old version",
+  "I need to retrieve the old version of the license file",
+]
+[[method.not_for]]
+text = "read a file from the work tree"
+see  = "hero_system_sal.path.path_read"
+[[method.not_for]]
+text = "list a directory at a revision"
+see  = "hero_system_sal.git.tree_list"
+
+[[method]]
+name    = "tree_list"
+summary = "Directory entries at a revision"
+purposes = [
+  "List the files and folders inside the src directory for revision def456",
+  "Examine the directory tree at tag v2.0",
+  "The src folder is empty in revision def, show me its tree",
+  "Get the tree entries for revision 7f8e9d at the tests directory",
+]
+[[method.not_for]]
+text = "read the content of one file"
+see  = "hero_system_sal.git.blob_get"
+
+[[method]]
+name    = "tree_of"
+summary = "Tree id of a revision or subdirectory"
+purposes = [
+  "What is the tree hash of the current HEAD?",
+  "Retrieve the tree hash that commit a1b2c3 refers to",
+  "I need the tree id to verify the snapshot integrity",
+  "Get the tree id for the docs folder at tag v3.0",
+  "Get the tree of HEAD at subdirectory docs/",
+]
+[[method.not_for]]
+text = "list the entries of the tree"
+see  = "hero_system_sal.git.tree_list"
+
+[[method]]
+name    = "tree_from_worktree"
+summary = "Returns tree oid"
+purposes = [
+  "Build a tree from the current work tree",
+  "Can I get a tree object representing the current state without staging?",
+  "The index is dirty but I need a tree of the work tree as is",
+  "I want to create a tree from the work tree for a temporary commit",
+  "Create a tree from the work tree with scope limited to src/",
+]
+[[method.not_for]]
+text = "tree id of an existing commit"
+see  = "hero_system_sal.git.tree_of"
+
+[[method]]
+name    = "object_hash"
+summary = "Returns blob oid"
+purposes = [
+  "Compute the git object hash of this file",
+  "Compute the git object id of README.md in the work tree",
+  "Hash a file to see if it matches an existing blob",
+  "Get the sha of a file without adding it to the repo",
+  "Compute the blob hash of the file at /home/user/data.json",
+]
+[[method.not_for]]
+text = "read a stored object"
+see  = "hero_system_sal.git.object_read"
+
+[[method]]
+name    = "object_read"
+summary = "Raw object by id or revspec"
+purposes = [
+  "Retrieve the raw bytes of git object abc123",
+  "Determine the type of git object 9f8e7d",
+  "Inspect the raw content of object abc123 to check for corruption",
+  "I want to extract the raw bytes of a tree object",
+  "Fetch the raw data of object a1b2c3d4e5f6 from the repo",
+]
+[[method.not_for]]
+text = "hash a file without storing it"
+see  = "hero_system_sal.git.object_hash"
+
+[[method]]
+name    = "commit_tree"
+summary = "Returns commit oid"
+purposes = [
+  "Create a commit from tree abc123 with message 'Initial commit'",
+  "How do I make a commit object without updating any branch?",
+  "I need a commit object but I don't want to change the current branch",
+  "Dangle a commit from tree 9b8c7d6 for a test scenario",
+  "Commit tree 7e8f9a0 with parents none and message 'test'",
+]
+[[method.not_for]]
+text = "create a normal commit from staged changes"
+see  = "hero_system_sal.git.commit_create"
+
+[[method]]
+name    = "archive"
+summary = "Export a revision as tar or directory"
+purposes = [
+  "Export the project as a tar ball for a colleague",
+  "Pack the repository revision r3 into a directory",
+  "Export the repository as a tar file excluding the .git directory",
+  "Generate a tar file from the repo for distribution",
+  "Create a tar ball of the repository at the latest commit",
+]
+[[method.not_for]]
+text = "pack a plain folder into an archive"
+see  = "hero_system_sal.archive.archive_create"
+
+[[method]]
+name    = "branch_list"
+summary = "Local, remote or all branches with upstream and current flag"
+purposes = [
+  "Fetch the list of local branches in my project",
+  "Show me the remote branches available in my repository",
+  "I can't see the feature branch in the list of local branches",
+  "Tell me which branches are available locally",
+  "List branches that contain commit a1b2c3",
+]
+[[method.not_for]]
+text = "list tags"
+see  = "hero_system_sal.git.tag_list"
+[[method.not_for]]
+text = "list refs of a remote without cloning"
+see  = "hero_system_sal.git.ls_remote"
+
+[[method]]
+name    = "branch_create"
+summary = "Create a branch at a start point"
+purposes = [
+  "Create a branch named fix-login starting from develop",
+  "Create a new branch at commit abc123 for my experimental changes",
+  "Create a branch starting from the v1.0 tag",
+  "Make a new branch called hotfix-234 from the current commit",
+]
+[[method.not_for]]
+text = "switch to the branch"
+see  = "hero_system_sal.git.checkout"
+
+[[method]]
+name    = "branch_delete"
+summary = "Delete a branch"
+purposes = [
+  "why can't I delete this branch?",
+  "The branch I want to delete is not fully merged",
+  "Get rid of the stale branch test-branch",
+  "force delete branch junk-collection",
+]
+[[method.not_for]]
+text = "delete a tag"
+see  = "hero_system_sal.git.tag_delete"
+
+[[method]]
+name    = "branch_rename"
+summary = "Change a local branch's name"
+purposes = [
+  "rename branch dev to develop",
+  "how do I rename a branch and keep its upstream?",
+  "I typed the wrong branch name",
+  "change my current branch name from fix-typo to fix-typo-v2",
+  "Rename the local branch from abc to xyz",
+]
+[[method.not_for]]
+text = "set which upstream a branch tracks"
+see  = "hero_system_sal.git.branch_set_upstream"
+
+[[method]]
+name    = "branch_set_upstream"
+summary = "?=unset upstream"
+purposes = [
+  "set upstream of feature-x to origin/feature-x",
+  "how do I track a remote branch?",
+  "my branch doesn't know its upstream",
+  "make my local branch follow the remote one",
+  "unset upstream for branch local-only",
+]
+[[method.not_for]]
+text = "rename the branch"
+see  = "hero_system_sal.git.branch_rename"
+
+[[method]]
+name    = "checkout"
+summary = "Switch branch or detach at a revision"
+purposes = [
+  "switch to main branch",
+  "how do I move to another branch?",
+  "Switch to the branch staging",
+]
+[[method.not_for]]
+text = "restore files from a revision"
+see  = "hero_system_sal.git.checkout_paths"
+[[method.not_for]]
+text = "create a new branch"
+see  = "hero_system_sal.git.branch_create"
+
+[[method]]
+name    = "ref_list"
+summary = "Refs matching a prefix with targets"
+purposes = [
+  "show all refs under refs/heads",
+  "what refs exist in this repo?",
+  "Display all refs in the repository",
+  "Find all refs with feature in the name",
+  "I need the full list of refs under refs/heads",
+]
+[[method.not_for]]
+text = "list branches with upstream info"
+see  = "hero_system_sal.git.branch_list"
+
+[[method]]
+name    = "ref_set"
+summary = "Create or force-move a ref to a target"
+purposes = [
+  "set refs/heads/test to point to commit 123",
+  "Update ref refs/heads/test to point to a new commit",
+  "Move the branch reference to a new commit",
+  "create ref refs/experiment at abc",
+]
+[[method.not_for]]
+text = "create a tag with a message"
+see  = "hero_system_sal.git.tag_create"
+
+[[method]]
+name    = "ref_delete"
+summary = "Remove a ref such as a tag or custom ref"
+purposes = [
+  "delete the ref refs/heads/obsolete",
+  "how to remove a reference without losing data?",
+  "I have a stale reference I want to clean up",
+  "get rid of the custom ref old-feature",
+  "Remove the reference refs/tags/bad-tag from the repo",
+]
+[[method.not_for]]
+text = "delete a branch safely"
+see  = "hero_system_sal.git.branch_delete"
+
+[[method]]
+name    = "symbolic_ref"
+summary = "Read or set"
+purposes = [
+  "set HEAD to refs/heads/main",
+  "what is HEAD pointing to?",
+  "HEAD is detached and I want to attach it to a branch",
+  "point HEAD to a branch",
+  "read the symbolic ref HEAD",
+]
+[[method.not_for]]
+text = "switch branch and update the work tree"
+see  = "hero_system_sal.git.checkout"
+
+[[method]]
+name    = "tag_list"
+summary = "Sorted -version:refname"
+purposes = [
+  "List all tags in the repository sorted by version",
+  "Find tags that match the release pattern v*",
+  "Locate the release tag for version 2.0",
+  "Retrieve the list of tags in the repo",
+  "list tags matching v2*",
+]
+[[method.not_for]]
+text = "list branches"
+see  = "hero_system_sal.git.branch_list"
+
+[[method]]
+name    = "tag_create"
+summary = "Lightweight or annotated tag"
+purposes = [
+  "how do I tag a commit?",
+  "I need to mark a release but git tag fails",
+  "Add an annotated tag with a message to this commit",
+  "tag the current commit as release-2023",
+]
+[[method.not_for]]
+text = "move an arbitrary ref"
+see  = "hero_system_sal.git.ref_set"
+
+[[method]]
+name    = "tag_delete"
+summary = "Delete a local tag"
+purposes = [
+  "delete tag v0.9",
+  "How do I delete a tag from the local repository?",
+  "Get rid of the tag v2.0-beta because it is incorrect",
+  "remove the tag old-release",
+  "Erase the tag test-tag from the local repo",
+]
+[[method.not_for]]
+text = "delete a branch"
+see  = "hero_system_sal.git.branch_delete"
+
+[[method]]
+name    = "remote_list"
+summary = "Remotes with urls (credentials stripped)"
+purposes = [
+  "Display the remote names and URLs",
+  "What is the push URL of the remote upstream for this repo",
+  "List the fetch URLs of all remotes for this repo",
+  "I want to see the remote called origin details",
+]
+[[method.not_for]]
+text = "list the refs on the remote"
+see  = "hero_system_sal.git.ls_remote"
+
+[[method]]
+name    = "remote_set"
+summary = "Add a remote or change its url"
+purposes = [
+  "add a new remote called upstream pointing to https://example.com/repo.git",
+  "how do I change the URL of origin?",
+  "my remote URL is wrong",
+  "Modify the remote origin fetch URL",
+  "Update the remote origin url to git@github.com:user/repo.git",
+]
+[[method.not_for]]
+text = "download from the remote"
+see  = "hero_system_sal.git.fetch"
+
+[[method]]
+name    = "remote_remove"
+summary = "Drop a remote and its remote-tracking refs from the repo config"
+purposes = [
+  "remove the remote named broken",
+  "how to delete a remote?",
+  "I have a stale remote I want to get rid of",
+  "delete the remote 'old-fork'",
+  "Drop the remote test-remote from the configuration",
+]
+[[method.not_for]]
+text = "change the remote url"
+see  = "hero_system_sal.git.remote_set"
+
+[[method]]
+name    = "repo_probe"
+summary = "Find the repo at a path and report root, HEAD, bare/shallow, state (merge/rebase) and origin"
+purposes = [
+  "Inspect the repository at /data/myrepo for its details",
+  "Probe the repository at /tmp/test for its details",
+]
+[[method.not_for]]
+text = "list what changed in the work tree"
+see  = "hero_system_sal.git.status"
+
+[[method]]
+name    = "repo_init"
+summary = "Git init"
+purposes = [
+  "initialize a new git repo in /newproject",
+  "how do I create a git repository?",
+  "Create a new git repository with an initial branch named main",
+  "make this directory a git repository",
+  "init a bare repo at /srv/git/repo.git",
+]
+[[method.not_for]]
+text = "clone an existing remote repository"
+see  = "hero_system_sal.git.repo_clone"
+
+[[method]]
+name    = "repo_discover"
+summary = "Sorted repo roots"
+purposes = [
+  "find all git repositories under /workspace",
+  "Where are all the git repos on this filesystem?",
+  "I have many projects but can't locate their .git folders",
+  "list every git repository in my home directory",
+  "discover repos in /home with depth 3",
+]
+[[method.not_for]]
+text = "check one known path for a repo"
+see  = "hero_system_sal.git.repo_probe"
+
+[[method]]
+name    = "repo_clean"
+summary = "Dry_run=true by default"
+purposes = [
+  "clean untracked files from the worktree",
+  "How do I remove all untracked files from the work tree?",
+  "Clean out untracked files from the repository",
+  "delete all untracked files and directories",
+  "Perform a dry run cleanup of the repo including ignored files",
+]
+[[method.not_for]]
+text = "restore modified tracked files"
+see  = "hero_system_sal.git.checkout_paths"
+[[method.not_for]]
+text = "stash my changes instead of deleting"
+see  = "hero_system_sal.git.stash_push"
+
+[[method]]
+name    = "snapshot_capture"
+summary = "Index & work tree untouched"
+purposes = [
+  "Create a dangling snapshot of the work tree for backup",
+  "Take a snapshot of the repo before risky changes",
+  "Save a restore point for the work tree without altering history",
+  "Capture a snapshot of my changes in the repo",
+  "snapshot the repo with message 'before risky change'",
+]
+[[method.not_for]]
+text = "restore the snapshot"
+see  = "hero_system_sal.git.snapshot_restore"
+[[method.not_for]]
+text = "save changes aside in a stash"
+see  = "hero_system_sal.git.stash_push"
+
+[[method]]
+name    = "snapshot_restore"
+summary = "Returns paths written"
+purposes = [
+  "Restore the work tree from snapshot abc123",
+  "how do I go back to a snapshot?",
+  "Apply a snapshot to revert the work tree to an earlier state",
+  "Load the work tree from the snapshot taken at checkpoint",
+  "Put back the files from snapshot abc into the work tree",
+]
+[[method.not_for]]
+text = "take a snapshot"
+see  = "hero_system_sal.git.snapshot_capture"
+
+[[method]]
+name    = "stash_push"
+summary = "Message"
+purposes = [
+  "Put the current uncommitted changes into the stash",
+  "Hide my work in progress using the stash",
+  "Stash only the tracked changes in the config directory and ignore untracked files",
+  "save my work in progress to the stash",
+  "Store the current changes with a message and include untracked files",
+]
+[[method.not_for]]
+text = "list stashed entries"
+see  = "hero_system_sal.git.stash_list"
+
+[[method]]
+name    = "stash_list"
+summary = "Newest first"
+purposes = [
+  "Get the index and message of all stash entries in this repo",
+  "what is in the stash?",
+  "Show the contents of all stash entries",
+  "see the list of stash entries",
+  "list stashes for this repository",
+]
+[[method.not_for]]
+text = "bring a stash back"
+see  = "hero_system_sal.git.stash_apply"
+
+[[method]]
+name    = "stash_apply"
+summary = "Apply a stash entry"
+purposes = [
+  "Apply stash entry stash@{0} to my working tree",
+  "The changes I popped from the stash vanished",
+  "My stashed work is still there after I tried to apply it",
+  "Need to pop the latest stash and apply it",
+  "Pop stash stash@{2} from /home/user/project",
+]
+[[method.not_for]]
+text = "save current changes aside"
+see  = "hero_system_sal.git.stash_push"
+
+[[method]]
+name    = "stash_drop"
+summary = "Drop one entry or all"
+purposes = [
+  "Delete stash entry stash@{1}",
+  "How do I remove a specific stash from the list?",
+  "The stash list is too long, need to clean up old stashes",
+  "Want to clear all stashes in the repository",
+  "Drop stash stash@{0} from /repo",
+]
+[[method.not_for]]
+text = "apply the stash and keep it"
+see  = "hero_system_sal.git.stash_apply"
+
+[[method]]
+name    = "status"
+summary = "Changed, staged and untracked paths with branch, ahead/behind and clean flag"
+purposes = [
+  "Check if the working tree has any modified tracked files since the last commit",
+  "List all untracked files that are not ignored in the work tree",
+]
+[[method.not_for]]
+text = "what changed between two commits"
+see  = "hero_system_sal.git.diff_files"
+[[method.not_for]]
+text = "which branch am I on and the repo state"
+see  = "hero_system_sal.git.repo_probe"
+
+[[method]]
+name    = "status_fingerprint"
+summary = "Short hash of the work tree state to detect change"
+purposes = [
+  "Fingerprint the current work tree state",
+  "Compute a fingerprint for the current repo state",
+  "No short hash to detect work tree changes",
+  "My deployment pipeline needs a quick hash to detect repo changes",
+  "Create a short hash to compare repo states",
+]
+[[method.not_for]]
+text = "the list of changed files"
+see  = "hero_system_sal.git.status"
+
+[[method]]
+name    = "submodule_list"
+summary = "Submodules from .gitmodules"
+purposes = [
+  "List submodules in this repo",
+  "What submodules are defined in .gitmodules?",
+  "Not sure which submodules are in the project",
+  "Need to see submodules with their URLs",
+  "Get submodule list for /home/user/work",
+]
+[[method.not_for]]
+text = "check whether submodules are up to date"
+see  = "hero_system_sal.git.submodule_status"
+
+[[method]]
+name    = "submodule_status"
+summary = "Up_to_date, modified or dirty per submodule"
+purposes = [
+  "Show the status of each submodule",
+  "Are all submodules up to date?",
+  "One submodule is dirty but I don't know which",
+  "Need to check which submodules have uncommitted changes",
+  "Check submodule status in /home/user/project",
+]
+[[method.not_for]]
+text = "list the declared submodules"
+see  = "hero_system_sal.git.submodule_list"
+
+[[method]]
+name    = "submodule_update"
+summary = "Update (and with init=true initialise) submodules"
+purposes = [
+  "Update all submodules to the recorded commits",
+  "How do I pull the latest submodule changes?",
+  "Submodules are not checked out after cloning",
+  "Need to initialize and update all submodules",
+  "Submodule directories are empty after I pulled the parent repo",
+]
+[[method.not_for]]
+text = "refresh urls from .gitmodules"
+see  = "hero_system_sal.git.submodule_sync"
+
+[[method]]
+name    = "submodule_sync"
+summary = "Copy .gitmodules urls into config"
+purposes = [
+  "Sync submodule URLs from .gitmodules to config",
+  "Why are my submodule URLs not matching the config?",
+  "Submodule URLs are outdated, fetch fails",
+  "Need to update submodule remote URLs in config",
+  "The submodule URLs in config don't match .gitmodules anymore",
+]
+[[method.not_for]]
+text = "check out the recorded submodule commits"
+see  = "hero_system_sal.git.submodule_update"
+
+[[method]]
+name    = "repo_clone"
+summary = "Blocking clone"
+purposes = [
+  "Clone a repository from GitHub to /tmp",
+  "How do I make a local copy of a remote git repo?",
+  "I want a full copy of the repository on my machine",
+  "Make a full copy of a remote git repository to a local path",
+  "Download a full clone of the repo to /local/path",
+]
+[[method.not_for]]
+text = "start a clone that does not block"
+see  = "hero_system_sal.git.op_repo_clone"
+[[method.not_for]]
+text = "create an empty repo"
+see  = "hero_system_sal.git.repo_init"
+
+[[method]]
+name    = "fetch"
+summary = "Blocking fetch"
+purposes = [
+  "How do I download new commits without merging?",
+  "I need the latest commits without changing my working tree",
+  "Download new commits from origin to /repo",
+]
+[[method.not_for]]
+text = "fetch and also merge"
+see  = "hero_system_sal.git.pull"
+[[method.not_for]]
+text = "fetch without blocking on a slow remote"
+see  = "hero_system_sal.git.op_fetch"
+
+[[method]]
+name    = "pull"
+summary = "Blocking fetch plus merge/rebase"
+purposes = [
+  "My branch is one commit behind the remote, I want to catch up",
+  "How do I update my branch with remote changes?",
+  "The remote main branch advanced while I was working on a feature",
+  "I want to incorporate remote changes into my local branch",
+  "Update my local branch with changes from the upstream remote",
+]
+[[method.not_for]]
+text = "only download without merging"
+see  = "hero_system_sal.git.fetch"
+[[method.not_for]]
+text = "upload my commits"
+see  = "hero_system_sal.git.push"
+
+[[method]]
+name    = "push"
+summary = "Blocking push"
+purposes = [
+  "My local branch has two commits that aren't on the server yet",
+  "My local commits are not on the remote yet",
+]
+[[method.not_for]]
+text = "download remote changes"
+see  = "hero_system_sal.git.pull"
+[[method.not_for]]
+text = "push in the background"
+see  = "hero_system_sal.git.op_push"
+
+[[method]]
+name    = "ls_remote"
+summary = "Refs of a remote url without cloning"
+purposes = [
+  "Inspect the refs available on a remote without cloning",
+  "What branches are available on the remote?",
+  "Unsure what branches exist on the remote",
+  "Need to inspect remote refs without cloning",
+  "Show remote refs for the repo at the URL",
+]
+[[method.not_for]]
+text = "list the remotes configured locally"
+see  = "hero_system_sal.git.remote_list"
+
+[[method]]
+name    = "op_repo_clone"
+summary = "Clone a remote repo into an empty path, in the background"
+purposes = [
+  "Start a background clone of the repository",
+  "Can you clone the repo in the background so I don't wait?",
+  "The clone is too large to do synchronously",
+  "Run a clone operation asynchronously to avoid blocking",
+  "Initiate a background clone of the repository and notify me on completion",
+]
+[[method.not_for]]
+text = "clone and wait for the result right now"
+see  = "hero_system_sal.git.repo_clone"
+
+[[method]]
+name    = "op_repo_clone_result"
+summary = "Typed result of a finished op_repo_clone"
+purposes = [
+  "Is the background clone of the big repository finished yet?",
+  "Did the async clone finish successfully?",
+  "The background clone seems stuck, what is its status?",
+  "Check the status of my earlier background clone operation",
+  "Was the asynchronous clone of the remote repository successful",
+]
+[[method.not_for]]
+text = "start the clone"
+see  = "hero_system_sal.git.op_repo_clone"
+
+[[method]]
+name    = "op_fetch"
+summary = "Fetch from a remote in the background, for slow or big remotes"
+purposes = [
+  "Fetch from the remote while I continue coding",
+  "Can you fetch updates in the background?",
+  "Fetching from the remote is too slow to wait for",
+  "Need to fetch without blocking my current work",
+  "The fetch is slow, please run it in the background",
+]
+[[method.not_for]]
+text = "fetch and wait here"
+see  = "hero_system_sal.git.fetch"
+
+[[method]]
+name    = "op_fetch_result"
+summary = "Typed result of a finished op_fetch"
+purposes = [
+  "Get the result of the background fetch",
+  "What is the outcome of the background fetch I started",
+  "The background fetch hasn't finished yet",
+  "Need to see what was fetched by the background job",
+  "What did the background fetch download?",
+]
+[[method.not_for]]
+text = "start the fetch"
+see  = "hero_system_sal.git.op_fetch"
+
+[[method]]
+name    = "op_pull"
+summary = "Fetch and merge or rebase in the background"
+purposes = [
+  "Start a background pull from the remote",
+  "Execute a background pull that fetches and merges remote changes",
+  "Pulling from the remote takes too long, want it async",
+  "Perform a pull in the background so I can continue working",
+  "Run the pull operation in the background so I can keep working",
+]
+[[method.not_for]]
+text = "pull and wait here"
+see  = "hero_system_sal.git.pull"
+
+[[method]]
+name    = "op_pull_result"
+summary = "Typed result of a finished op_pull"
+purposes = [
+  "Get the result of the background pull",
+  "Did the background pull succeed?",
+  "Find out if the background pull merged any commits",
+  "Need to know if the background pull merged cleanly",
+  "The async pull finished, what was the result?",
+]
+[[method.not_for]]
+text = "start the pull"
+see  = "hero_system_sal.git.op_pull"
+
+[[method]]
+name    = "op_push"
+summary = "Push refs to a remote in the background"
+purposes = [
+  "Push my changes to the remote without waiting for the upload",
+  "I want to push my commits but the network is slow",
+  "Pushing is too slow, want to continue working",
+  "Initiate a push to the remote without blocking my workflow",
+  "Start a non-blocking push of my commits to the remote",
+]
+[[method.not_for]]
+text = "push and wait here"
+see  = "hero_system_sal.git.push"
+
+[[method]]
+name    = "op_push_result"
+summary = "Typed result of a finished op_push"
+purposes = [
+  "Did the background push complete without errors?",
+  "Get the result of my asynchronous push operation",
+  "The async push failed, need details",
+  "The background push failed, show me the error details",
+  "Was the background push of my branch accepted by the remote?",
+]
+[[method.not_for]]
+text = "start the push"
+see  = "hero_system_sal.git.op_push"
+
+[[method]]
+name    = "signature_get"
+summary = "Commit signature and signed payload for the caller to verify"
+purposes = [
+  "Get the signature of the latest commit",
+  "How do I verify the GPG signature of a commit?",
+  "The commit says it's signed but I can't see the signature",
+  "Pull the signature data from commit abc123",
+  "Extract GPG signature from commit abcdef",
+]
+[[method.not_for]]
+text = "see who authored a commit"
+see  = "hero_system_sal.git.commit_get"
+
+[[method]]
+name    = "worktree_list"
+summary = "Linked worktrees of the repo"
+purposes = [
+  "List all linked worktrees of the repository",
+  "What worktrees are attached to this repo?",
+  "Too many worktrees, need a list",
+  "Need to see the paths of all worktrees",
+  "Show worktrees of /home/user/main-repo",
+]
+[[method.not_for]]
+text = "list branches"
+see  = "hero_system_sal.git.branch_list"
+
+[[method]]
+name    = "worktree_add"
+summary = "Create a linked worktree at an abs path"
+purposes = [
+  "Add a new worktree for the feature branch",
+  "Spin up a linked worktree for the release branch in /srv/git/release",
+  "Create a new worktree for the hotfix branch at /tmp/hotfix",
+  "Set up a linked worktree so I can work on two versions at once",
+  "Make a new worktree for the bugfix branch at /home/dev/bugfix",
+]
+[[method.not_for]]
+text = "clone the repo again"
+see  = "hero_system_sal.git.repo_clone"
+
+[[method]]
+name    = "worktree_remove"
+summary = "Remove a linked worktree"
+purposes = [
+  "remove the linked worktree at /home/user/project-worktree",
+  "how do I delete a git worktree from the repo",
+  "my linked worktree folder still exists after I deleted the branch",
+  "The worktree at /home/user/feature is no longer needed",
+  "delete worktree at /tmp/temp-worktree from the project repo",
+]
+[[method.not_for]]
+text = "delete stale worktree records only"
+see  = "hero_system_sal.git.worktree_prune"
+
+[[method]]
+name    = "worktree_prune"
+summary = "Returns pruned names"
+purposes = [
+  "prune stale worktree entries from the repo",
+  "are there any worktrees to prune in this repository",
+  "My git config still references worktrees that don't exist on disk",
+  "clean out stale worktree links from the repo config",
+  "run worktree prune on /srv/git/repo",
+]
+[[method.not_for]]
+text = "remove a specific worktree"
+see  = "hero_system_sal.git.worktree_remove"

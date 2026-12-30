@@ -1,0 +1,67 @@
+# hero_system_sal.container — shared engine, port, mount & auth types
+
+# which container engine answers: docker, orbstack, docker_desktop, colima, podman, unknown
+EngineKind = "docker" | "orbstack" | "docker_desktop" | "colima" | "podman" | "unknown"
+
+# tcp, udp or sctp
+PortProto = "tcp" | "udp" | "sctp"
+
+# created, running, paused, restarting, removing, exited=stopped after running, dead=failed removal, unknown
+ContainerState = "created" | "running" | "paused" | "restarting" | "removing" | "exited" | "dead" | "unknown"
+
+# Engine selector; ?=auto-discover. ssh wins over socket.
+ContainerTarget = {
+  socket?: str  # unix socket path
+  ssh?:    str  # "[user@]host[:port]" from engine_deploy
+}
+
+# Facts about a container engine and its host
+EngineInfo = {
+  kind:            EngineKind
+  socket:          str  # unix socket the engine listens on
+  name:            str  # engine product name
+  version:         str  # engine version
+  api_version:     str  # Docker API version in use
+  min_api_version: str  # oldest API it supports
+  os:              str  # host OS
+  arch:            str  # CPU architecture
+  kernel:          str  # kernel version
+  host_name:       str  # engine host's hostname
+  cpus:            u32  # CPU count
+  memory_bytes:    u64  # bytes
+  containers:      u32  # all containers
+  running:         u32  # running containers
+  images:          u32  # image count
+  storage_driver:  str  # e.g. overlay2
+}
+
+# Published port: container port to host port
+PortMap = {
+  container_port: u32        # port inside the container
+  host_port?:     u32        # ?=ephemeral
+  host_ip?:       str        # ?=0.0.0.0
+  proto?:         PortProto  # ?="tcp"
+}
+
+# Bind mount or named volume
+Mount = {
+  source:    str   # host path (bind) or volume name
+  target:    str   # container path
+  read_only: bool  # true=mounted read-only
+  volume:    bool  # true=named volume | false=bind (path policy)
+}
+
+# A host device made available inside the container
+DeviceMap = {
+  host:         str  # device path on the host, e.g. "/dev/net/tun"
+  container?:   str  # path inside the container; ?=host
+  permissions?: str  # cgroup permissions, letters of "rwm"; ?="rwm"
+}
+
+# Registry login for pull/push; empty fields=anonymous
+RegistryAuth = {
+  username?:       str  # ?=anonymous
+  password?:       str  # secret; never logged
+  server?:         str  # ?=image registry
+  identity_token?: str  # registry token used instead of password
+}

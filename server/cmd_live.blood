@@ -1,0 +1,88 @@
+/// Runs a program by its arguments. No shell, so nothing in an argument is ever more than text.
+namespace sal.cmd
+
+priv const KIND: str = "cmd.cmd_exec"
+/// So much input can wait for a program that does not read it.
+priv const INPUT_MOST: u64 = 1048576
+priv const INPUT_MS: u64 = 10000
+
+pub fn run_command(spec: machine.Spec, good: Vec<i32>) -> CmdResult needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = machine.run(spec)?
+    if o.cancelled { fail machine.cancelled() }
+    CmdResult { argv: o.argv.clone(), pid: o.pid, exit_code: o.code, signal: o.signal, success: if o.code is .Some(c) { good.contains(c) } else { false }, stdout: o.stdout(), stderr: o.stderr(), stdout_truncated: o.out_cut, stderr_truncated: o.err_cut, duration_ms: o.ms }
+}
+
+priv fn bad(msg: str) -> rpcbin.Fault { sal.engine.fault(machine.invalid(msg)) }
+
+/// The process group of a command that runs, and whether it takes input.
+priv fn running(id: str) -> (i32, bool) needs { sal.engine.Engine } fails { rpcbin.Fault } {
+    let (kind, over, group, open): (str, bool, i32, bool) = ("", false, 0, false)
+    sal.engine.Engine.book() { mut b => if b.ops.get_view(id) is .Some(o) { kind = o.kind.clone(); over = o.settled; open = o.input_open; if !o.groups.is_empty() { group = o.groups[0] } } }
+    if kind == "" { fail sal.engine.fault(machine.missing("no operation $id")) }
+    if kind != KIND { fail bad("$id is a $kind, not a $KIND") }
+    if over { fail sal.engine.fault(machine.trouble(.Conflict, "$id has already finished")) }
+    if group == 0 { fail sal.engine.fault(machine.trouble(.Conflict, "$id has not started its process yet")) }
+    (group, open)
+}
+
+/// `Probe` is no signal: it only asks whether somebody is there.
+pub fn number_of(s: sal.shared.Signal) -> i32 {
+    match s { .Probe => 0, .Hup => 1, .Int => 2, .Quit => 3, .Kill => 9, .Usr1 => 10, .Usr2 => 12, .Pipe => 13, .Alrm => 14, .Term => 15, .Cont => 18, .Stop => 19, .Tstp => 20, .Winch => 28 }
+}
+
+pub layer CmdApi.Live: CmdApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Fs, std.sys.ProcSys, std.sys.Clock, std.sys.Random } {
+    fn cmd_exec(req: CmdInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        if req.program.trim() == "" { fail bad("program is empty") }
+        if req.stdin is .Some(_) && req.stdin_base64 is .Some(_) { fail bad("stdin and stdin_base64 are exclusive") }
+        let cwd = if req.cwd is .Some(c) { sal.engine.path(c, .Read)? } else { machine.Places.all().home }
+        let input: Option<Vec<u8>> = if req.stdin is .Some(t) { .Some(std.bytes.of_str(t)) } else { .None }
+        if req.stdin_base64 is .Some(t) { input = .Some(std.enc.base64_decode_vec(std.bytes.of_str(t.trim()), .Standard) catch { _ => fail bad("stdin_base64: not base64") }) }
+        let longest = sal.engine.setting("cmd.max_timeout_ms")
+        let ms = req.timeout_ms ?? sal.engine.setting("cmd.default_timeout_ms")
+        if ms == 0 { fail bad("timeout_ms must be positive") }
+        if ms > longest { fail bad("timeout_ms $ms exceeds cmd.max_timeout_ms $longest") }
+        let cap = sal.engine.setting("cmd.max_output_bytes")
+        let good = req.ok_exit_codes.clone() ?? []
+        if good.is_empty() { good = [0] }
+        let argv: Vec<str> = [req.program.clone()]
+        for a in req.args { argv.push(a.clone()) }
+        let shown = machine.shell_display(argv)
+        sal.engine.tell(.Notice, "sal.cmd", "exec $shown cwd=$cwd caller=${sal.engine.caller()}", sal.engine.trail())
+        let spec = machine.Spec {
+            program: req.program.clone(), args: req.args.clone(), cwd, env: req.env.clone() ?? Map.new(), clean: req.env_clear, open_stdin: req.keep_stdin_open && input is .None, stdin: input,
+            most_bytes: std.num.min(std.num.max(req.max_output_bytes ?? cap, 1), cap), merge: req.merge_stderr, grace_ms: sal.engine.setting("exec.kill_grace_ms"),
+        }
+        // A program that is not there fails the call itself, not only its operation.
+        let _ = spec.resolve() catch { t => fail sal.engine.fault(t) }
+        sal.engine.submit(sal.engine.Order { kind: KIND, title: "exec $shown", options: req.op.clone(), timeout_ms: ms, work: .Command { spec, good } })
+    }
+    fn cmd_exec_result(op_id: str) -> CmdResult fails { rpcbin.Fault } { sal.engine.result<CmdResult>(op_id, KIND)? }
+    fn cmd_stdin(req: CmdStdinReq) -> bool fails { rpcbin.Fault } {
+        let begun = sal.engine.now_ms()
+        let sent = false
+        while true {
+            // It took all and closed its input, or ended: then the data has arrived.
+            let look: Option<(i32, bool)> = .None
+            if sent { look = try running(req.op_id) } else { look = .Some(running(req.op_id)?) }
+            let open = if look is .Some((_, o)) { o } else { false }
+            if sent && !open { return true }
+            if !open { fail sal.engine.fault(machine.trouble(.Conflict, "stdin of this process is closed (start it with keep_stdin_open)")) }
+            let waits: u64 = 0
+            sal.engine.Engine.book() { mut b => let _ = b.ops.modify(req.op_id) { mut o =>
+                if !sent && o.input.len() < INPUT_MOST { o.input.append_copy(std.bytes.of_str(req.data)); if req.close { o.input_ends = true }; sent = true }
+                waits = o.input.len()
+            } }
+            if sent && waits == 0 { return true }
+            if sal.engine.now_ms() - begun >= INPUT_MS { fail sal.engine.fault(machine.trouble(.Timeout, "stdin did not take the data within 10 s").hinted("the process is not reading its input; some data may have been written")) }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        true
+    }
+    fn cmd_signal(req: CmdSignalReq) -> bool fails { rpcbin.Fault } {
+        let (group, _) = running(req.op_id)?
+        if req.signal is .Probe { fail bad("probe sends nothing: name the signal to send") }
+        if !machine.signal_group(group, number_of(req.signal)) { fail sal.engine.fault(machine.missing("process group $group is gone")) }
+        true
+    }
+    fn cmd_which(program: str) -> str fails { rpcbin.Fault } { machine.which(program, machine.Places.all().path) catch { t => fail sal.engine.fault(machine.missing(t.message)) } }
+}

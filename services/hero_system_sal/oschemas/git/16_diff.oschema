@@ -1,0 +1,38 @@
+# hero_system_sal.git — diffs
+
+service GitServiceDiff {
+  description: "Compare trees, index and work tree in git diff formats."
+
+  diff(input: GitDiffReq)       -> str @readonly              # capped at 4 MiB
+  diff_files(input: GitDiffReq) -> [GitFileChange] @readonly  # files changed between two sides with line counts
+}
+
+# what a diff side is: rev, index, worktree, empty, or an external file
+GitDiffSideKind = "rev" | "index" | "worktree" | "empty" | "file"
+
+# One side of a diff: a revision, the index, the work tree, an empty tree, or an external file
+GitDiffSide = {
+  kind:  GitDiffSideKind
+  rev?:  str  # kind="rev"
+  file?: str  # kind="file" (abs path)
+}
+
+# patch=unified diff, name_only, name_status, numstat, shortstat
+GitDiffFormat = "patch" | "name_only" | "name_status" | "numstat" | "shortstat"
+
+# Compare two sides (default HEAD to work tree)
+GitDiffReq = {
+  at:                 GitAt          # repository
+  from?:              GitDiffSide    # ?=HEAD
+  to?:                GitDiffSide    # ?=worktree
+  paths?:             [str]          # rel to at.path
+  scope?:             GitScope
+  context?:           u32            # -U<n>; ?=3
+  format?:            GitDiffFormat  # ?="patch"
+  renames?:           bool           # -M; ?=false
+  include_untracked?: bool           # ?=false
+  ignore_whitespace?: bool           # -w; ?=false
+  patience?:          bool           # ?=false
+  stage?:             [str]          # intent-to-add paths
+  line_counts?:       bool           # diff_files only; ?=false
+}

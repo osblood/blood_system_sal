@@ -1,0 +1,78 @@
+# hero_system_sal.system — benchmark types
+
+# which benchmark parts to run
+BenchmarkSection = "cpu" | "memory" | "disk" | "network"
+
+# What to benchmark and how
+BenchmarkInput = {
+  sections?:       [BenchmarkSection]  # ?=[]=all
+  disk_path?:      str                 # needs 2 GiB free; ?=$PATH_VAR/hero_system_sal/benchmark
+  network_server?: str                 # iperf3 host; ?=localhost latency only
+  cpu_threads?:    u32                 # ?=all logical CPUs
+  op?:             shared:OpOptions    # async options (wait, keep, title)
+}
+
+# Host facts at benchmark time
+BenchmarkHost = {
+  hostname:       str  # hostname
+  os_name:        str  # OS name
+  os_version:     str  # OS version
+  kernel_version: str  # kernel version
+  cpu_model:      str  # CPU model
+  cpu_cores:      u32  # physical cores
+  cpu_threads:    u32  # cgroup-aware
+  memory_bytes:   u64  # bytes
+  numa_nodes?:    u32  # NUMA node count
+}
+
+# CPU scores; higher is better
+BenchmarkCpu = {
+  single_thread_score: f64  # one-thread score
+  integer_score:       f64  # integer workload score
+  float_score:         f64  # floating point workload score
+  multi_thread_score?: f64  # all-thread score
+  threads?:            u32  # threads used
+}
+
+# Memory bandwidth
+BenchmarkMemory = {
+  read_gbps:    f64  # GB/s
+  write_gbps:   f64  # GB/s
+  copy_gbps:    f64  # GB/s
+  buffer_bytes: u64  # bytes
+}
+
+# Disk throughput, IOPS and latency
+BenchmarkDisk = {
+  path:                 str  # directory tested
+  seq_read_mbps:        f64  # MB/s
+  seq_write_mbps:       f64  # MB/s
+  rand_read_iops:       f64  # 4 KiB IOPS
+  rand_write_iops:      f64  # 4 KiB IOPS
+  read_latency_p50_us:  f64  # us
+  read_latency_p99_us:  f64  # us
+  write_latency_p50_us: f64  # us
+  write_latency_p99_us: f64  # us
+}
+
+# Network latency and bandwidth
+BenchmarkNetwork = {
+  host:            str  # peer tested
+  latency_avg_ms:  f64  # ms
+  latency_max_ms:  f64  # ms
+  packet_loss_pct: f64  # %
+  bandwidth_mbps?: f64  # Mbit/s (iperf3; ?=no network_server)
+}
+
+# Result of a benchmark run
+BenchmarkResult = {
+  benchmark_id: str               # run id
+  started:      otime             # start time
+  duration_ms:  u64               # ms
+  host:         BenchmarkHost     # host facts
+  cpu?:         BenchmarkCpu      # ?=not run
+  memory?:      BenchmarkMemory   # ?=not run
+  disk?:        BenchmarkDisk     # ?=not run
+  network?:     BenchmarkNetwork  # ?=not run
+  report_json:  str               # full report as JSON
+}

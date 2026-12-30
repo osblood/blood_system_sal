@@ -1,0 +1,35 @@
+namespace sal.config
+
+priv fn checked(key: str, value: str) -> Option<str> { let .Some(k) = key_of(key) else { return .None }; .Some(check_value(k, value) catch { _ => return .None }) }
+
+test "every built-in value is a good one, and no key is there twice" {
+    let seen: Map<str, bool> = Map.new()
+    for k in KEYS { assert checked(k.key, k.first) is .Some(_); assert !seen.contains(k.key); seen.insert(k.key.clone(), true) }
+    assert seen.len() == 43
+}
+
+test "limits and kinds" {
+    assert checked("op.retention_s", " 60 ") == .Some("60")
+    for v in ["9", "86401", "-1", "x", ""] { assert checked("op.retention_s", v) is .None }
+    assert checked("log.level", "WARNING") == .Some("warning")
+    assert checked("log.level", "loud") is .None
+}
+
+test "what is denied from the start stays denied" {
+    assert checked("path.deny", "/x") is .None
+    let first = Settings.new([]).paths("path.deny")
+    first.push("/x")
+    assert checked("path.deny", std.json.encode(first)) is .Some(_)
+    assert checked("path.allow", "/a, /b") == .Some("[\"/a\",\"/b\"]")
+}
+
+test "a setting that needs a restart waits for it" {
+    let s = Settings.new([Change { key: "runtime.blocking_threads", value: "32", changed_by: "", note: "" }, Change { key: "gone.key", value: "1", changed_by: "", note: "" }])
+    assert s.num("runtime.blocking_threads") == 32
+    assert s.changes.len() == 1
+    s.changes.insert("runtime.blocking_threads", "48")
+    assert s.num("runtime.blocking_threads") == 32
+    let .Some(k) = key_of("runtime.blocking_threads") else { return }
+    assert s.entry(k).pending_restart
+    assert s.entry(k).value == "48"
+}

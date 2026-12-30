@@ -1,0 +1,10 @@
+/// What the domain `archive` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.archive
+
+pub layer ArchiveApi.Live: ArchiveApi {
+    fn archive_create(req: ArchiveCreateReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("archive_create")? }
+    fn archive_create_result(op_id: str) -> ArchiveResult fails { rpcbin.Fault } { rpcbin.not_made("archive_create_result")? }
+    fn archive_extract(req: ArchiveExtractReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("archive_extract")? }
+    fn archive_extract_result(op_id: str) -> ArchiveResult fails { rpcbin.Fault } { rpcbin.not_made("archive_extract_result")? }
+    fn archive_list(req: ArchiveListReq) -> std.Vec<ArchiveEntry> fails { rpcbin.Fault } { rpcbin.not_made("archive_list")? }
+}

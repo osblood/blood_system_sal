@@ -1,0 +1,88 @@
+# Build (optional) and start a Hero solution container image on a local or
+# remote engine, waiting until its Hero router answers on loopback.
+#
+# Checks `solution_status` first. When `build` is true, submits a
+# `solution_build` run and loops on `solution_status` until the active run
+# ends. Then starts the requested Hero image via `solution_start`, waits on
+# the SAL operation, and returns the box's container id, router URL and
+# services.
+flow container_solution_deploy "Build and start a Hero solution container"
+folder hero_system_sal
+on_failure fail_fast
+
+# Hero image tag to start (e.g. hero/complete:latest or hero/starter:latest).
+input image: string = 'hero/starter:latest'
+# Container name on the engine; empty = SAL picks a name.
+input name: string = ''
+# Remote SSH engine (`[user@]host[:port]`); empty = local engine.
+input ssh: string = ''
+# Trigger solution_build before starting the container.
+input build: bool = false
+# Force a fresh container even if one with the same name already exists.
+input reset: bool = false
+# Host loopback port for the container's Hero router (0 = automatic).
+input router_port: u32 = 0
+
+# Inspect existing solution images and any running build.
+status_before = hero_system_sal.container.solution_status(target={ssh=ssh})
+
+# Decide whether to run a solution image build before starting.
+want_build = branch
+    yes: build
+    no: else
+
+# Optionally kick off the solution image build run.
+build_run = hero_system_sal.container.solution_build(req={target={ssh=ssh}})
+    when want_build.yes
+    after status_before
+
+# Poll solution_status until the active build run finishes.
+build_done = loop poll_solution_build(ssh=ssh, active=true) until !item.active
+    when want_build.yes
+    after build_run
+    max 60
+    delay 5s
+
+images_ready = join want_build
+    yes: build_done.active
+    no: false
+
+# Start the Hero solution box and wait for its router to answer.
+start_op = hero_system_sal.container.solution_start(req={image=image, name=name, reset=reset, router_port=router_port, target={ssh=ssh}})
+    after images_ready
+
+start_wait = hero_system_sal.op.op_wait(req={op_id=start_op.op_id, timeout_ms=60000})
+    timeout 75s
+    no retry
+    expect start_wait.state != 'queued' && start_wait.state != 'running' && start_wait.state != 'cancelling'
+
+start_late = hero_system_sal.op.op_get(op_id=start_op.op_id)
+    when start_wait.failed
+    retry 20 backoff 2s max 20s
+    expect start_late.state != 'queued' && start_late.state != 'running' && start_late.state != 'cancelling'
+
+start_settled = join start_wait
+    ok: start_wait
+    failed: start_late
+
+box = hero_system_sal.container.solution_start_result(op_id=start_op.op_id)
+    after start_settled
+
+output container_id = box.container_id
+output name = box.name
+output router_url = box.router_url
+output state = box.state
+output services = box.services
+
+# Check whether a solution image build run is still active.
+flow poll_solution_build "Poll solution build status"
+on_failure fail_fast
+
+# Remote SSH engine (`[user@]host[:port]`); empty = local engine.
+input ssh: string = ''
+# Loop state: true while the build run is still active.
+input active: bool = true
+
+st = hero_system_sal.container.solution_status(target={ssh=ssh})
+
+output active = active && has(st.run) && (has(st.run.active) ? st.run.active : false)

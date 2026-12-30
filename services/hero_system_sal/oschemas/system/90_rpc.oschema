@@ -1,0 +1,21 @@
+# hero_system_sal.system — RPCs
+
+service SystemService {
+  version:     "0.1.0"
+  description: "Host info, live stats/history, disk space, benchmark, Hero paths and env; probe this host or one over SSH."
+
+  system_info()                          -> SystemInfo @readonly                                                               # static host facts: OS, kernel, CPU, memory size, user
+  system_stats()                         -> SystemStats @readonly                                                              # cheap snapshot of load, CPU%, memory and processes; for the full picture use system_now
+  system_disks()                         -> [DiskInfo] @readonly                                                               # mounted filesystems with total and free bytes
+  system_paths()                         -> HeroPaths @readonly                                                                # resolved Hero directories (root, code, var, build, bin, sockets, logs, cfg)
+  system_env()                           -> [EnvVar] @readonly                                                                 # secret values redacted "***"
+  system_now()                           -> SystemNow @readonly                                                                # full live sample incl. top processes, per-service use and sensors; what dashboards poll
+  system_history(req: HistoryInput)      -> [SystemSample] @readonly                                                           # oldest first
+  system_space(refresh?: bool)           -> SpaceReport                                                                        # SLOW walk when refresh=true (async bg)
+  system_free(req: FreeInput)            -> shared:OpRef                                                                       # ASYNC→system_free_result; regenerable=true only
+  system_free_result(op_id: str)         -> FreeResult                                                                         # bytes freed by a finished system_free
+  system_benchmark(req: BenchmarkInput)  -> shared:OpRef                                                                       # ASYNC→system_benchmark_result; SLOW, 1 at a time
+  system_benchmark_result(op_id: str)    -> BenchmarkResult                                                                    # scores of a finished system_benchmark
+  system_watch()                         -> str @sse(emits = ["system.stats", "system.now"], endpoint = "/api/system/events")  # SSE stream of system.stats and system.now samples
+  host_probe(req: HostProbeReq)          -> HostProbe @readonly                                                                # OS, arch, farm platform, sudo, package manager, engine, lab, hero_proc of this host or one over SSH; SLOW over SSH (s)
+}

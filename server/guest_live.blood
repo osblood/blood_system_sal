@@ -1,0 +1,12 @@
+/// What the domain `guest` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.guest
+
+pub layer GuestApi.Live: GuestApi {
+    fn guest_engine_info() -> sal.container.EngineInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_engine_info")? }
+    fn guest_create(req: GuestCreateReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("guest_create")? }
+    fn guest_start(req: GuestRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("guest_start")? }
+    fn guest_inspect(req: GuestRef) -> GuestInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_inspect")? }
+    fn guest_remove(req: GuestRemoveReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("guest_remove")? }
+    fn guest_op_get(op_id: str) -> sal.op.OpInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_op_get")? }
+    fn guest_op_wait(req: sal.op.OpWaitReq) -> sal.op.OpInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_op_wait")? }
+}

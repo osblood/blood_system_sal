@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "system_health_and_cleanup"
+title  = "Inspect host health, reclaim space and benchmark"
+line   = "Inspect host health, disk space and Hero paths in parallel, then optionally reclaim a regenerable build/cache folder or run a system benchmark"

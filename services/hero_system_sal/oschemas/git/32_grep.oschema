@@ -1,0 +1,24 @@
+# hero_system_sal.git — regex grep over tracked files
+
+service GitServiceGrep {
+  description: "Regex search across tracked files in work tree or at revision."
+
+  grep(input: GitGrepReq) -> [GitGrepMatch] @readonly  # regex search of tracked files in work tree or at a revision
+}
+
+# Regex search request
+GitGrepReq = {
+  at:           GitAt  # repository
+  pattern:      str    # regex
+  ignore_case?: bool   # -i; ?=false
+  rev?:         str    # ?=work tree
+  paths?:       [str]  # prefixes rel to at.path; ?=all
+  max_matches?: u32    # ?=0=unlimited
+}
+
+# One matching line
+GitGrepMatch = {
+  path:    str  # rel to root
+  line_no: u64  # 1-based
+  line:    str  # no trailing newline
+}

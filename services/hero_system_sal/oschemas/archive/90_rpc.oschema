@@ -1,0 +1,12 @@
+# hero_system_sal.archive — RPCs
+
+service ArchiveService {
+  version:     "0.1.0"
+  description: "Create, list and extract tar, tar.gz, tar.zst and zip archives."
+
+  archive_create(req: ArchiveCreateReq)   -> shared:OpRef    # pack a directory into tar, tar.gz, tar.zst or zip, with include/exclude globs; ASYNC→archive_create_result
+  archive_create_result(op_id: str)       -> ArchiveResult   # totals of a finished archive_create
+  archive_extract(req: ArchiveExtractReq) -> shared:OpRef    # unpack a tar, tar.gz, tar.zst or zip into a directory, refusing path traversal; ASYNC→archive_extract_result
+  archive_extract_result(op_id: str)      -> ArchiveResult   # totals of a finished archive_extract
+  archive_list(req: ArchiveListReq)       -> [ArchiveEntry]  # members of an archive without extracting it
+}

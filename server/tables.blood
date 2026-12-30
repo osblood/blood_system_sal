@@ -1,0 +1,102 @@
+/// What the service keeps on disk: changed settings, its log, the operations that failed or that somebody wants to keep,
+/// and those that run now, so that after a crash we know what was cut off.
+namespace sal.engine
+
+priv const TABLES: str = "
+CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL, changed_by TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, rank INTEGER NOT NULL, src TEXT NOT NULL, msg TEXT NOT NULL, op_id TEXT NOT NULL, tags TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS journal_at ON journal (at);
+CREATE TABLE IF NOT EXISTS archive (sid TEXT PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, finished_at INTEGER NOT NULL, reason TEXT NOT NULL, json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS archive_finished ON archive (finished_at);
+CREATE TABLE IF NOT EXISTS archive_lines (op_id TEXT NOT NULL, part INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (op_id, part));
+CREATE TABLE IF NOT EXISTS running (op_id TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS running_group (pid INTEGER PRIMARY KEY, op_id TEXT NOT NULL, born TEXT NOT NULL);
+"
+
+pub fn open_tables() needs { sql.Db } fails { sql.Error } { sql.exec_script(TABLES)? }
+
+pub fn changes() -> Vec<sal.config.Change> needs { sql.Db } fails { sql.Error } { sql"SELECT key, value, changed_by, note FROM setting".query_as<sal.config.Change>()? }
+
+pub fn keep_change(c: sal.config.Change) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO setting (key, value, changed_by, note) VALUES (${c.key}, ${c.value}, ${c.changed_by}, ${c.note}) ON CONFLICT (key) DO UPDATE SET value = excluded.value, changed_by = excluded.changed_by, note = excluded.note".exec()?
+}
+pub fn drop_change(key: str) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM setting WHERE key = $key".exec()? }
+
+/// So many lines of the log stay in the table.
+priv const JOURNAL_LINES: i64 = 200000
+
+pub fn keep_lines(lines: Vec<sal.log.Entry>) needs { sql.Db } fails { sql.Error } {
+    for e in lines {
+        let l = e.line.clone()
+        let _ = sql"INSERT INTO journal (at, rank, src, msg, op_id, tags) VALUES (${l.at.secs}, ${level_of(l.level).rank().to_i64()}, ${l.src}, ${l.msg}, ${l.op_id ?? ""}, ${std.text.join(e.tags, ",")})".exec()?
+    }
+}
+pub fn trim_journal() needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM journal WHERE id <= (SELECT MAX(id) FROM journal) - $JOURNAL_LINES".exec()? }
+
+@derive(sql.Row) priv struct Found { priv at: i64, priv rank: i64, priv src: str, priv msg: str, priv op_id: str }
+
+/// The newest first. One more than `most` tells the caller that there is more.
+pub fn search(prefix: str, r#from: i64, to: i64, least: machine.Level, words: str, most: u64) -> Vec<sal.log.LogLine> needs { sql.Db } fails { sql.Error } {
+    let low = std.text.lower(words)
+    let rows = sql"SELECT at, rank, src, msg, op_id FROM journal WHERE at >= ${r#from} AND at <= $to AND rank >= ${least.rank().to_i64()} AND substr(src, 1, length($prefix)) = $prefix AND ($low = '' OR instr(lower(msg), $low) > 0) ORDER BY id DESC LIMIT ${most.to_i64()}".query_as<Found>()?
+    [sal.log.LogLine { at: rpcbin.Time { secs: r.at }, level: ranked(r.rank), src: r.src.clone(), msg: r.msg.clone(), op_id: if r.op_id == "" { .None } else { .Some(r.op_id.clone()) } } for r in rows]
+}
+priv fn ranked(n: i64) -> sal.shared.LogLevel { match n { 0 => .Trace, 1 => .Debug, 2 => .Info, 3 => .Notice, 4 => .Warning, _ => .Error } }
+
+priv fn reason_word(r: sal.op.ArchiveReason) -> str { match r { .Error => "error", .Keep => "keep", .Interrupted => "interrupted" } }
+
+pub fn keep_archive(a: sal.op.OpArchive, lines: Vec<sal.shared.OpLogLine>, chunk: u64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT OR REPLACE INTO archive (sid, op_id, kind, finished_at, reason, json) VALUES (${a.sid}, ${a.op_id}, ${a.kind}, ${a.finished_at.secs}, ${reason_word(a.reason)}, ${std.json.encode(a)})".exec()?
+    let _ = sql"DELETE FROM archive_lines WHERE op_id = ${a.op_id}".exec()?
+    let (from, part): (u64, i64) = (0, 0)
+    while from < lines.len() {
+        let to = std.num.min(from + chunk, lines.len())
+        let _ = sql"INSERT INTO archive_lines (op_id, part, json) VALUES (${a.op_id}, $part, ${std.json.encode(lines.slice(from, to))})".exec()?
+        from = to
+        part += 1
+    }
+}
+
+priv fn archive_from(json: str) -> Option<sal.op.OpArchive> { .Some(std.json.decode<sal.op.OpArchive>(json) catch { _ => return .None }) }
+
+pub fn archive_by_sid(sid: str) -> Option<sal.op.OpArchive> needs { sql.Db } fails { sql.Error } { if sql"SELECT json FROM archive WHERE sid = $sid".scalar_opt<str>()? is .Some(j) { archive_from(j) } else { .None } }
+pub fn archive_by_op(id: str) -> Option<sal.op.OpArchive> needs { sql.Db } fails { sql.Error } { if sql"SELECT json FROM archive WHERE op_id = $id".scalar_opt<str>()? is .Some(j) { archive_from(j) } else { .None } }
+
+pub fn archive_lines(id: str) -> Vec<sal.shared.OpLogLine> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<sal.shared.OpLogLine> = []
+    for t in sql"SELECT json FROM archive_lines WHERE op_id = $id ORDER BY part".query_as<Text>()? { out.append_move(std.json.decode<Vec<sal.shared.OpLogLine>>(t.json) catch { _ => [] }) }
+    out
+}
+@derive(sql.Row) priv struct Text { priv json: str }
+
+pub fn drop_archive(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM archive_lines WHERE op_id = $id".exec()?
+    sql"DELETE FROM archive WHERE op_id = $id".exec()? > 0
+}
+
+/// Those that ended in this time, the newest first.
+pub fn archives(r#from: i64, to: i64) -> Vec<sal.op.OpArchive> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<sal.op.OpArchive> = []
+    for t in sql"SELECT json FROM archive WHERE finished_at >= ${r#from} AND finished_at <= $to ORDER BY finished_at DESC, sid".query_as<Text>()? { if archive_from(t.json) is .Some(a) { out.push(a) } }
+    out
+}
+
+pub fn note_running(i: sal.op.OpInfo, now: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"INSERT OR REPLACE INTO running (op_id, json, at) VALUES (${i.op_id}, ${std.json.encode(i)}, $now)".exec()? }
+
+/// Lines of one that runs, for when we do not see its end.
+pub fn note_lines(id: str, lines: Vec<sal.shared.OpLogLine>, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO archive_lines (op_id, part, json) VALUES ($id, (SELECT COALESCE(MAX(part), -1) + 1 FROM archive_lines WHERE op_id = $id), ${std.json.encode(lines)})".exec()?
+    let _ = sql"UPDATE running SET at = $now WHERE op_id = $id".exec()?
+}
+pub fn note_over(id: str, archived: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM running WHERE op_id = $id".exec()?
+    if !archived { let _ = sql"DELETE FROM archive_lines WHERE op_id = $id".exec()? }
+}
+
+@derive(sql.Row) pub struct Left { pub op_id: str, pub json: str, pub at: i64 }
+pub fn left_running() -> Vec<Left> needs { sql.Db } fails { sql.Error } { sql"SELECT op_id, json, at FROM running".query_as<Left>()? }
+
+@derive(sql.Row) pub struct Group { pub pid: i64, pub op_id: str, pub born: str }
+pub fn note_group(g: Group) needs { sql.Db } fails { sql.Error } { let _ = sql"INSERT OR REPLACE INTO running_group (pid, op_id, born) VALUES (${g.pid}, ${g.op_id}, ${g.born})".exec()? }
+pub fn drop_group(pid: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM running_group WHERE pid = $pid".exec()? }
+pub fn left_groups() -> Vec<Group> needs { sql.Db } fails { sql.Error } { sql"SELECT pid, op_id, born FROM running_group".query_as<Group>()? }

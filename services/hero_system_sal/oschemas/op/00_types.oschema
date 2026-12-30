@@ -1,0 +1,120 @@
+# hero_system_sal.op — operation registry types
+
+# interrupted=server restarted mid-run
+ArchiveReason = "error" | "keep" | "interrupted"
+
+# Status of one long-running operation: state, progress, error and result
+OpInfo = {
+  op_id:        str                # id returned by the ASYNC method that started it
+  kind:         str                # "<domain>.<method>"
+  title:        str                # human label
+  state:        shared:OpState     # queued, running, succeeded, failed, ...
+  progress?:    shared:OpProgress  # current step; ?=not reported
+  tags:         [str]              # caller tags
+  caller?:      str                # recorded, unchecked
+  created_at:   otime              # when queued
+  started_at?:  otime              # ?=queued/never ran
+  finished_at?: otime              # ?=running
+  duration_ms?: u64                # ms
+  error?:       shared:OpError     # why it failed; ?=none
+  archived:     bool               # true=also stored in the archive
+  archive_sid?: str                # "pending:<op_id>" while hero_db down
+  expires_at?:  otime              # memory eviction; ?=running or from archive
+  log_lines:    u64                # log lines produced
+  log_dropped:  u64                # log lines evicted from memory
+  result_json?: str                # op_get/op_wait only on succeeded
+}
+
+# Set fields are ANDed.
+OpFilter = {
+  kind_prefix?: str               # e.g. "path."
+  states?:      [shared:OpState]  # ?=[]=any
+  tag?:         str               # exact match
+  caller?:      str               # who started it
+  since?:       otime             # created_at >=
+  archived?:    bool              # ?=both
+  limit?:       u32               # newest first; ?=100, max 10000
+}
+
+# Wait for an operation to finish
+OpWaitReq = {
+  op_id:      str  # must be in memory
+  timeout_ms: u64  # ms (max 60000); 0=immediate
+}
+
+# Keep or drop an operation's archive
+OpKeepReq = {
+  op_id: str   # operation id
+  keep:  bool  # true=archive on finish; false=drop archive
+}
+
+# Delete old archived operations
+OpPruneReq = {
+  older_than: otime          # finished_at <
+  reason?:    ArchiveReason  # ?=any
+}
+
+# Page through an operation's log
+OpLogsReq = {
+  op_id:      str                 # operation id
+  from_seq?:  u64                 # seq >; ?=0
+  limit?:     u32                 # ?=1000, max 10000
+  min_level?: shared:LogLevel     # ?=all
+  streams?:   [shared:LogStream]  # ?=[]=all
+  grep?:      str                 # regex on msg
+}
+
+# A page of log lines
+OpLogPage = {
+  lines:    [shared:OpLogLine]  # seq order
+  next_seq: u64                 # pass as from_seq
+  dropped:  u64                 # evicted gap after from_seq
+  complete: bool                # true=op finished and all lines are returned
+}
+
+# Stored record of a finished operation
+OpArchive = {
+  sid:          str                # archive record id
+  op_id:        str                # original operation id
+  kind:         str                # "<domain>.<method>"
+  title:        str                # human label
+  state:        shared:OpState     # final state
+  error_code?:  shared:ErrorCode   # failure code; ?=none
+  error?:       shared:OpError     # failure detail
+  caller?:      str                # who started it
+  tags:         [str]              # caller tags
+  created_at:   otime              # when queued
+  started_at?:  otime              # ?=never ran
+  finished_at:  otime              # when it ended
+  duration_ms:  u64                # ms
+  result_json?: str                # kept succeeded ops only
+  progress?:    shared:OpProgress  # last step
+  log_lines:    u64                # lines produced
+  log_dropped:  u64                # lines evicted before archiving
+  log_chunks:   u32                # stored log chunks
+  reason:       ArchiveReason      # why it was archived
+}
+
+# Set fields are ANDed.
+OpArchiveQuery = {
+  kind_prefix?: str               # e.g. "container.image_build"
+  states?:      [shared:OpState]  # ?=[]=any
+  error_code?:  shared:ErrorCode  # failure code
+  caller?:      str               # who started it
+  tag?:         str               # exact match
+  from?:        otime             # finished_at >=
+  to?:          otime             # finished_at <=
+  text?:        str               # case-insensitive on title/error/log
+  offset?:      u32               # ?=0
+  limit?:       u32               # newest finished first; ?=100, max 10000
+}
+
+# Operation registry counters
+OpStats = {
+  running:         u32         # running now
+  queued:          u32         # waiting
+  finished:        u32         # finished and still in memory
+  archive_pending: u32         # waiting to be written to the archive
+  buffer_bytes:    u64         # bytes
+  per_domain:      {str: u32}  # running count per domain
+}

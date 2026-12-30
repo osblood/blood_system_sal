@@ -1,0 +1,67 @@
+# hero_system_sal.git — repo probe, init, discover, clean
+
+service GitServiceRepo {
+  description: "Probe, init, discover and clean repositories."
+
+  repo_probe(input: GitAt)             -> GitProbe @readonly  # find the repo at a path and report root, HEAD, bare/shallow, state (merge/rebase) and origin; error if not a repo
+  repo_init(input: GitInitReq)         -> GitProbe            # git init; creates path if missing; returns probe
+  repo_discover(input: GitDiscoverReq) -> [str] @readonly     # sorted repo roots
+  repo_clean(input: GitCleanReq)       -> [str]               # dry_run=true by default; dirs end with "/"
+}
+
+# Where HEAD points
+GitHead = {
+  commit?:   str   # ?=unborn
+  short?:    str   # ?=unborn
+  branch?:   str   # ?=detached
+  detached:  bool  # true=not on a branch
+  upstream?: str   # tracked upstream, e.g. "origin/main"
+}
+
+# Facts about a repository found at a path
+GitProbe = {
+  root:         str      # work tree root (or git dir if bare)
+  git_dir:      str      # abs
+  common_dir:   str      # main git dir (worktrees)
+  prefix:       str      # at.path rel to root; ""=root
+  bare:         bool     # no work tree
+  shallow:      bool     # history is truncated
+  head:         GitHead  # current HEAD
+  state?:       str      # merge | rebase | cherry_pick | revert
+  index_locked: bool     # true=index.lock exists, a git process is running or crashed
+  origin_url?:  str      # url of remote "origin" without credentials
+}
+
+# One git config key and value
+GitConfigEntry = {
+  key:   str
+  value: str
+}
+
+# Create a repository
+GitInitReq = {
+  path:            str               # abs; created if missing
+  git_dir?:        str               # separate git dir; ?=<path>/.git
+  bare?:           bool              # ?=false
+  initial_branch?: str               # ?=""="development"
+  config?:         [GitConfigEntry]  # allowed config_set keys only
+  exclude?:        str               # info/exclude content
+  description?:    str               # contents of the description file
+  alternates?:     str               # abs objects dir for objects/info/alternates
+}
+
+# Find repositories under a directory
+GitDiscoverReq = {
+  root:       str  # abs dir
+  max_depth?: u32  # ?=4, max 8
+  pattern?:   str  # dir name glob; ?=""=all
+}
+
+# Remove untracked files; a dry run unless dry_run=false
+GitCleanReq = {
+  at:           GitAt  # repository
+  lease?:       str    # ?=wait <=30s
+  directories?: bool   # -d; ?=false
+  ignored?:     bool   # -x; ?=false
+  dry_run?:     bool   # ?=true
+}

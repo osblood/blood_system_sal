@@ -1,0 +1,74 @@
+/// What the domain `container` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.container
+
+pub layer ContainerApi.Live: ContainerApi {
+    fn engine_info(target: ContainerTarget) -> EngineInfo fails { rpcbin.Fault } { rpcbin.not_made("engine_info")? }
+    fn engine_deploy(req: EngineDeployReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("engine_deploy")? }
+    fn engine_deploy_result(op_id: str) -> EngineDeployResult fails { rpcbin.Fault } { rpcbin.not_made("engine_deploy_result")? }
+    fn engine_forward_list() -> std.Vec<EngineForward> fails { rpcbin.Fault } { rpcbin.not_made("engine_forward_list")? }
+    fn engine_forward_close(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("engine_forward_close")? }
+    fn container_list(req: ContainerListReq) -> std.Vec<ContainerSummary> fails { rpcbin.Fault } { rpcbin.not_made("container_list")? }
+    fn container_inspect(req: ContainerRef) -> ContainerDetail fails { rpcbin.Fault } { rpcbin.not_made("container_inspect")? }
+    fn container_inspect_raw(req: ContainerRef) -> str fails { rpcbin.Fault } { rpcbin.not_made("container_inspect_raw")? }
+    fn container_stats(req: ContainerRef) -> ContainerStats fails { rpcbin.Fault } { rpcbin.not_made("container_stats")? }
+    fn container_create(req: ContainerSpec) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_create")? }
+    fn container_create_result(op_id: str) -> ContainerCreated fails { rpcbin.Fault } { rpcbin.not_made("container_create_result")? }
+    fn container_run(req: ContainerRunReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_run")? }
+    fn container_run_result(op_id: str) -> ContainerRunResult fails { rpcbin.Fault } { rpcbin.not_made("container_run_result")? }
+    fn container_start(req: ContainerRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_start")? }
+    fn container_stop(req: ContainerStopReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_stop")? }
+    fn container_restart(req: ContainerStopReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_restart")? }
+    fn container_kill(req: ContainerKillReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_kill")? }
+    fn container_pause(req: ContainerRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_pause")? }
+    fn container_unpause(req: ContainerRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_unpause")? }
+    fn container_remove(req: ContainerRemoveReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_remove")? }
+    fn container_logs(req: ContainerLogsReq) -> ContainerLogs fails { rpcbin.Fault } { rpcbin.not_made("container_logs")? }
+    fn container_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { rpcbin.not_made("container_prune")? }
+    fn container_exec(req: ContainerExecReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_exec")? }
+    fn container_exec_result(op_id: str) -> ContainerExecResult fails { rpcbin.Fault } { rpcbin.not_made("container_exec_result")? }
+    fn container_export(req: ContainerExportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_export")? }
+    fn container_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("container_export_result")? }
+    fn container_archive_get(req: ContainerArchiveGetReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_archive_get")? }
+    fn container_archive_get_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("container_archive_get_result")? }
+    fn container_archive_put(req: ContainerArchivePutReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_archive_put")? }
+    fn container_archive_put_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("container_archive_put_result")? }
+    fn container_commit(req: ContainerCommitReq) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("container_commit")? }
+    fn container_clone(req: ContainerCloneReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_clone")? }
+    fn container_clone_result(op_id: str) -> ContainerCloneResult fails { rpcbin.Fault } { rpcbin.not_made("container_clone_result")? }
+    fn image_list(req: ImageListReq) -> std.Vec<ImageSummary> fails { rpcbin.Fault } { rpcbin.not_made("image_list")? }
+    fn image_inspect(req: ImageRef) -> ImageDetail fails { rpcbin.Fault } { rpcbin.not_made("image_inspect")? }
+    fn image_inspect_raw(req: ImageRef) -> str fails { rpcbin.Fault } { rpcbin.not_made("image_inspect_raw")? }
+    fn image_pull(req: ImagePullReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_pull")? }
+    fn image_pull_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_pull_result")? }
+    fn image_push(req: ImagePushReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_push")? }
+    fn image_push_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_push_result")? }
+    fn image_tag(req: ImageTagReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("image_tag")? }
+    fn image_remove(req: ImageRemoveReq) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("image_remove")? }
+    fn image_save(req: ImageSaveReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_save")? }
+    fn image_save_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("image_save_result")? }
+    fn image_load(req: ImageLoadReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_load")? }
+    fn image_load_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("image_load_result")? }
+    fn image_import(req: ImageImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_import")? }
+    fn image_import_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_import_result")? }
+    fn image_build(req: ImageBuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_build")? }
+    fn image_build_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_build_result")? }
+    fn image_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { rpcbin.not_made("image_prune")? }
+    fn volume_list(target: ContainerTarget) -> std.Vec<VolumeInfo> fails { rpcbin.Fault } { rpcbin.not_made("volume_list")? }
+    fn volume_create(req: VolumeCreateReq) -> VolumeInfo fails { rpcbin.Fault } { rpcbin.not_made("volume_create")? }
+    fn volume_remove(req: VolumeRemoveReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("volume_remove")? }
+    fn network_list(target: ContainerTarget) -> std.Vec<NetworkInfo> fails { rpcbin.Fault } { rpcbin.not_made("network_list")? }
+    fn network_create(req: NetworkCreateReq) -> NetworkInfo fails { rpcbin.Fault } { rpcbin.not_made("network_create")? }
+    fn network_remove(req: NetworkRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("network_remove")? }
+    fn solution_services(refresh: bool) -> std.Vec<SolutionService> fails { rpcbin.Fault } { rpcbin.not_made("solution_services")? }
+    fn solution_build(req: SolutionBuildReq) -> SolutionRun fails { rpcbin.Fault } { rpcbin.not_made("solution_build")? }
+    fn solution_status(target: ContainerTarget) -> SolutionStatus fails { rpcbin.Fault } { rpcbin.not_made("solution_status")? }
+    fn solution_forget(run_sid: std.Option<str>) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("solution_forget")? }
+    fn solution_start(req: SolutionStartReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_start")? }
+    fn solution_start_result(op_id: str) -> SolutionBox fails { rpcbin.Fault } { rpcbin.not_made("solution_start_result")? }
+    fn solution_export(req: SolutionExportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_export")? }
+    fn solution_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("solution_export_result")? }
+    fn solution_import(req: SolutionImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_import")? }
+    fn solution_import_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("solution_import_result")? }
+    fn solution_stage(req: SolutionStageReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_stage")? }
+    fn solution_stage_result(op_id: str) -> SolutionJob fails { rpcbin.Fault } { rpcbin.not_made("solution_stage_result")? }
+}

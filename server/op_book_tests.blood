@@ -1,0 +1,105 @@
+namespace sal.engine
+
+priv fn op(id: str, kind: str, locks: Vec<Lock>) -> Op { Op { id: id.clone(), kind: kind.clone(), title: "t", tags: [], caller: "box", created_at: 1, locks: locks.clone(), lines: machine.Buffer.new(100, 1 << 20, 10) } }
+priv fn alone(key: str) -> Lock { Lock { key: key.clone(), alone: true } }
+priv fn shared(key: str) -> Lock { Lock { key: key.clone(), alone: false } }
+
+test "a domain has so many slots, and the next one waits" {
+    let b = Book.new()
+    for id in ["a", "b", "c"] { b.add(op(id, "cmd.x", [])) }
+    assert b.start(1, 1000) { _ => 2 } == ["a", "b"]
+    assert b.ops.lookup("c").map({ move o => o.progress is .Some(_) }) == .Some(true)
+    assert b.start(1, 1000) { _ => 2 } == []
+    b.release("a")
+    assert b.start(1, 1000) { _ => 2 } == ["c"]
+}
+
+test "a lock is for one, or for many who only read" {
+    let b = Book.new()
+    b.add(op("r1", "path.x", [shared("k")]))
+    b.add(op("r2", "path.x", [shared("k")]))
+    b.add(op("w", "path.x", [alone("k")]))
+    b.add(op("r3", "path.x", [shared("k")]))
+    b.add(op("other", "path.x", [alone("j"), shared("j")]))
+    // r3 came after w, so it does not go before it.
+    assert b.start(1, 1) { _ => 9 } == ["r1", "r2", "other"]
+    b.release("r1")
+    assert b.start(1, 1) { _ => 9 } == []
+    b.release("r2")
+    assert b.start(1, 1) { _ => 9 } == ["w"]
+    b.release("w")
+    assert b.start(1, 1) { _ => 9 } == ["r3"]
+}
+
+test "who waits for a lock takes no slot" {
+    let b = Book.new()
+    b.add(op("w1", "path.x", [alone("k")]))
+    b.add(op("w2", "path.x", [alone("k")]))
+    b.add(op("free", "path.x", []))
+    assert b.start(1, 1) { _ => 2 } == ["w1", "free"]
+}
+
+test "given up: the slot is free, the lock is not" {
+    let b = Book.new()
+    b.add(op("a", "path.x", [alone("k")]))
+    let _ = b.start(1, 1) { _ => 1 }
+    assert !b.cancel("a", 100)
+    assert b.stuck(150, 100) == []
+    assert b.stuck(300, 100) == ["a"]
+    b.abandon("a")
+    b.add(op("same", "path.x", [alone("k")]))
+    b.add(op("else", "path.x", []))
+    assert b.start(1, 1) { _ => 1 } == ["else"]
+    b.release("else")
+    b.release("a")
+    assert b.start(1, 1) { _ => 1 } == ["same"]
+}
+
+test "to cancel what waits ends it at once" {
+    let b = Book.new()
+    b.add(op("a", "cmd.x", []))
+    assert b.cancel("a", 5)
+    assert b.start(1, 1) { _ => 9 } == []
+}
+
+test "its own time limit" {
+    let b = Book.new()
+    let o = op("a", "cmd.x", [])
+    o.timeout_ms = 50
+    b.add(move o)
+    let _ = b.start(1, 1000) { _ => 9 }
+    assert b.time_out(1049) == []
+    assert b.time_out(1050) == ["a"]
+    assert b.time_out(2000) == []
+}
+
+test "secrets do not reach the log, and a level can be too low" {
+    let b = Book.new()
+    let o = op("a", "cmd.x", [])
+    o.secrets = ["hunter22"]
+    b.add(move o)
+    assert b.log("a", .Info, .Log, "s", "pw hunter22", 1)[0].msg == "pw ***"
+    assert b.log("a", .Debug, .Log, "s", "no", 1).is_empty()
+    assert b.log("a", .Debug, .Stdout, "s", "yes", 1).len() == 1
+    assert b.bytes > 0
+    b.remove("a")
+    assert b.bytes == 0
+}
+
+test "what is over goes after its time, and good ones before failures" {
+    let b = Book.new()
+    let rows: Vec<(str, i64, bool)> = [("old", 1, false), ("fail", 2, true), ("good", 3, false), ("new", 4, false)]
+    for (id, at, bad) in rows {
+        let o = op(id, "cmd.x", [])
+        o.settled = true
+        o.finished_at = .Some(at)
+        o.expires_at = .Some(if id == "old" { 10 } else { 1000 })
+        if bad { o.error = .Some(op_error(machine.internal("x"))) }
+        b.ops.insert(id.clone(), move o)
+    }
+    b.sweep(10, 100, 1 << 30)
+    assert !b.ops.contains("old")
+    assert b.ops.len() == 3
+    b.sweep(10, 1, 1 << 30)
+    assert b.ops.keys() == ["fail"]
+}

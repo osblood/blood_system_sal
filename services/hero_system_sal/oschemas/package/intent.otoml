@@ -1,0 +1,192 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "package"
+summary = "OS package manager (apt, apk, pacman, brew): install, remove, update, upgrade, search; install, remove, upgrade also on a host over SSH."
+source_hash = "sha256:3a3b96bd084818a7287626818db5a6bc9038c8604f3aaa98afb2ed663a6c2dd6"
+
+purposes = [
+  "nginx package is required for the web server setup",
+  "remove the old kernel packages",
+  "upgrade all installed packages",
+  "search for a package named python3",
+  "how do I check what package manager is used?",
+  "can I install packages on a remote host over SSH?",
+  "which packages are currently installed?",
+  "package update command is failing",
+  "a package has a newer version available",
+  "stale package repository metadata needs updating",
+  "curl package needs updating to the newest release",
+  "all package security updates should be applied immediately",
+  "get the package vlc installed on this machine",
+  "libreoffice package should be removed to free up space",
+  "refresh the package index before upgrading all packages",
+  "ffmpeg package must be installed on the build machine via brew",
+  "docker-ce package version 20.10.21 needs installation on ubuntu-20.04",
+  "remove the package named hero-agent from host 10.0.0.5",
+  "ensure the build-essential package is installed before the build step",
+  "verify that the package python3-pip is present in the CI pipeline",
+]
+
+[[method]]
+name    = "package_manager"
+summary = "Which package manager this host uses"
+purposes = [
+  "tell me which package manager this system uses",
+  "what package manager is running on this host?",
+  "the package manager type is not shown in the status",
+  "determine the package system type before running commands",
+  "verify the package system on server prod-01",
+]
+[[method.not_for]]
+text = "list packages"
+see  = "hero_system_sal.package.package_list"
+
+[[method]]
+name    = "package_list"
+summary = "Sorted by name"
+purposes = [
+  "show the complete package inventory",
+  "fetch the complete package catalogue for this host",
+  "the package list seems incomplete",
+  "I need the full list of packages to audit",
+  "retrieve the package collection on the staging server",
+]
+[[method.not_for]]
+text = "search for a package to install"
+see  = "hero_system_sal.package.package_search"
+
+[[method]]
+name    = "package_search"
+summary = "Packages matching a query with candidate version"
+purposes = [
+  "display the candidate version for the package tree",
+  "search for the package tmux shows no available version",
+  "find the package that includes the tree binary",
+]
+[[method.not_for]]
+text = "list only what is already installed"
+see  = "hero_system_sal.package.package_list"
+
+[[method]]
+name    = "package_is_installed"
+summary = "True if the package is installed"
+purposes = [
+  "test if the package nginx is installed",
+  "report whether the package curl is installed",
+  "does the system have the package python3-pip",
+  "confirm the package openssl installation status before continuing",
+  "check the package git installation on the deploy host",
+]
+[[method.not_for]]
+text = "list every installed package"
+see  = "hero_system_sal.package.package_list"
+
+[[method]]
+name    = "package_install"
+summary = "Install OS packages here or over SSH (ssh)"
+purposes = [
+  "install the package htop",
+  "install the packages from the requirements.txt file",
+]
+[[method.not_for]]
+text = "upgrade packages already installed"
+see  = "hero_system_sal.package.package_upgrade"
+
+[[method]]
+name    = "package_install_result"
+summary = "Outcome of a finished package_install"
+purposes = [
+  "tell me the result of the install operation with id abc123",
+  "did the install operation with id xyz finish without errors",
+  "the install command returned an op id but I don't know if it finished",
+  "check the install result for operation id mno",
+  "get the install result for operation id abc",
+]
+[[method.not_for]]
+text = "start installing packages"
+see  = "hero_system_sal.package.package_install"
+
+[[method]]
+name    = "package_remove"
+summary = "Uninstall OS packages here or over SSH (ssh)"
+purposes = [
+  "remove the package apache2",
+  "can I uninstall packages from a remote host?",
+  "I need to uninstall the old version of php",
+  "uninstall the old kernel package on the production server",
+]
+[[method.not_for]]
+text = "install packages"
+see  = "hero_system_sal.package.package_install"
+
+[[method]]
+name    = "package_remove_result"
+summary = "Outcome of a finished package_remove"
+purposes = [
+  "show the result of the remove operation for id def456",
+  "was the package removal successful?",
+  "check the status of the pending package removal",
+  "I want to confirm that the package was removed",
+  "fetch the removal outcome for the operation",
+]
+[[method.not_for]]
+text = "start removing packages"
+see  = "hero_system_sal.package.package_remove"
+
+[[method]]
+name    = "package_update"
+summary = "ASYNC→package_update_result"
+purposes = [
+  "update the package repository index",
+  "fetch the latest package repository index",
+  "package index is outdated and requires an update",
+  "sync the package repository metadata before install",
+  "refresh the package index on this server",
+]
+[[method.not_for]]
+text = "upgrade the packages themselves"
+see  = "hero_system_sal.package.package_upgrade"
+
+[[method]]
+name    = "package_update_result"
+summary = "True when a finished package_update refreshed the index"
+purposes = [
+  "check if the package index update succeeded",
+  "did the repository index update succeed",
+  "verify that the package index was updated",
+  "I want to verify that the repository index was refreshed",
+  "show me the result of the package index update",
+]
+[[method.not_for]]
+text = "start the index refresh"
+see  = "hero_system_sal.package.package_update"
+
+[[method]]
+name    = "package_upgrade"
+summary = "ASYNC→package_upgrade_result"
+purposes = [
+  "upgrade all packages on this system",
+  "can I upgrade packages on a remote host?",
+  "apply security patches by upgrading all packages",
+  "I want to upgrade the kernel package",
+  "run a full package upgrade on the database server",
+]
+[[method.not_for]]
+text = "refresh only the package index"
+see  = "hero_system_sal.package.package_update"
+
+[[method]]
+name    = "package_upgrade_result"
+summary = "Outcome of a finished package_upgrade"
+purposes = [
+  "show me the upgrade result for operation id789",
+  "assess whether the package upgrade succeeded",
+  "the upgrade is taking a long time, I need to see if it completed",
+  "tell me which packages were upgraded in operation id123",
+  "fetch the upgrade result for operation id456",
+]
+[[method.not_for]]
+text = "start the upgrade"
+see  = "hero_system_sal.package.package_upgrade"

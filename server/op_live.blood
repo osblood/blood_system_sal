@@ -1,0 +1,140 @@
+/// The operations: list, look, wait, stop, keep and find them again.
+namespace sal.op
+
+priv const LIST: u64 = 100
+priv const LIST_MOST: u64 = 10000
+
+priv fn upto(n: Option<u32>, usual: u64, most: u64) -> u64 { std.num.clamp((n ?? usual.to_u32()).to_u64(), 1, most) }
+priv fn one_of(states: Option<Vec<sal.shared.OpState>>, s: sal.shared.OpState) -> bool { let .Some(all) = states else { return true }; all.is_empty() || all.contains(s) }
+
+priv fn info_of(a: OpArchive) -> OpInfo {
+    OpInfo { op_id: a.op_id.clone(), kind: a.kind.clone(), title: a.title.clone(), state: a.state, progress: a.progress.clone(), tags: a.tags.clone(), caller: a.caller.clone(), created_at: a.created_at.clone(), started_at: a.started_at.clone(),
+        finished_at: .Some(a.finished_at.clone()), duration_ms: .Some(a.duration_ms), error: a.error.clone(), archived: true, archive_sid: .Some(a.sid.clone()), log_lines: a.log_lines, log_dropped: a.log_dropped, result_json: a.result_json.clone() }
+}
+
+priv fn in_memory(id: str, with_result: bool) -> Option<OpInfo> needs { sal.engine.Engine, std.sys.Clock } {
+    let ms = sal.engine.now_ms()
+    let out: Option<OpInfo> = .None
+    sal.engine.Engine.book() { mut b => if b.ops.get_view(id) is .Some(o) { out = .Some(o.info(ms, with_result)) } }
+    out
+}
+priv fn archived(id: str) -> Option<OpArchive> needs { sql.Db } fails { rpcbin.Fault } { sal.engine.archive_by_op(id) catch { e => fail store.broken(e) } }
+priv fn unknown(id: str) -> rpcbin.Fault { sal.engine.fault(sal.engine.unknown(id)) }
+
+pub fn matcher(pattern: Option<str>) -> Option<regex.Matcher> fails { machine.Trouble } {
+    let .Some(p) = pattern else { return .None }
+    if p == "" { return .None }
+    .Some(regex.Matcher.compile(p, regex.CompileOptions {}) catch { regex.Refused { why, .. } => fail machine.invalid("invalid regex `$p`: $why") })
+}
+
+pub layer OpApi.Live: OpApi needs { sal.engine.Engine, sql.Db, std.sys.Clock, std.sys.Random } {
+    fn op_list(filter: OpFilter) -> std.Vec<OpInfo> fails { rpcbin.Fault } {
+        let ms = sal.engine.now_ms()
+        let out: Vec<OpInfo> = []
+        let since = if filter.since is .Some(t) { t.secs } else { 0 }
+        sal.engine.Engine.book() { mut b => b.ops.for_each() { _, o =>
+            if o.kind.starts_with(filter.kind_prefix ?? "") && one_of(filter.states, o.state) && o.created_at >= since
+                && (filter.tag is .None || o.tags.contains(filter.tag ?? "")) && (filter.caller is .None || o.caller == (filter.caller ?? ""))
+                && (filter.archived ?? o.archive_sid.is_some()) == o.archive_sid.is_some() { out.push(o.info(ms, false)) }
+        } }
+        out.sort_by() { x, y => if x.created_at.secs != y.created_at.secs { y.created_at.secs.cmp(x.created_at.secs) } else { std.text.cmp(y.op_id, x.op_id) } }
+        out.slice(0, std.num.min(out.len(), upto(filter.limit, LIST, LIST_MOST)))
+    }
+    fn op_get(op_id: str) -> OpInfo fails { rpcbin.Fault } {
+        if in_memory(op_id, true) is .Some(i) { return i }
+        if archived(op_id)? is .Some(a) { info_of(a) } else { fail unknown(op_id) }
+    }
+    fn op_wait(req: OpWaitReq) -> OpInfo fails { rpcbin.Fault } {
+        if in_memory(req.op_id, false) is .None { fail unknown(req.op_id) }
+        sal.engine.wait(req.op_id, std.num.min(req.timeout_ms, 60000))
+        in_memory(req.op_id, true) ?? fail unknown(req.op_id)
+    }
+    fn op_cancel(op_id: str) -> OpInfo fails { rpcbin.Fault } {
+        if in_memory(op_id, false) is .None { fail unknown(op_id) }
+        sal.engine.cancel(op_id)
+        // Mostly it is over in a moment, and then the answer shows that.
+        sal.engine.wait(op_id, 200)
+        in_memory(op_id, false) ?? fail unknown(op_id)
+    }
+    fn op_keep(req: OpKeepReq) -> OpInfo fails { rpcbin.Fault } {
+        let (known, now): (bool, bool) = (false, false)
+        sal.engine.Engine.book() { mut b => let _ = b.ops.modify(req.op_id) { mut o => known = true; o.keep = req.keep; now = req.keep && o.settled && o.archive_sid is .None; if !req.keep { o.archive_sid = .None } } }
+        if now { sal.engine.archive(req.op_id, .Keep, sal.engine.setting("op.archive_chunk_lines")) }
+        let old: Option<OpArchive> = if known && req.keep { .None } else { archived(req.op_id)? }
+        if !req.keep && old is .Some(_) { let _ = sal.engine.drop_archive(req.op_id) catch { e => fail store.broken(e) } }
+        if known { return in_memory(req.op_id, false) ?? fail unknown(req.op_id) }
+        let .Some(a) = old else { fail unknown(req.op_id) }
+        if req.keep { info_of(a) } else { OpInfo { archived: false, archive_sid: .None, ..info_of(a) } }
+    }
+    fn op_delete(op_id: str) -> bool fails { rpcbin.Fault } {
+        let (there, over): (bool, bool) = (false, false)
+        sal.engine.Engine.book() { mut b => if b.ops.get_view(op_id) is .Some(o) { there = true; over = o.settled }; if over { b.remove(op_id) } }
+        if there && !over { fail sal.engine.fault(machine.trouble(.Conflict, "operation $op_id is still running; cancel it first")) }
+        let stored = sal.engine.drop_archive(op_id) catch { e => fail store.broken(e) }
+        if !there && !stored { fail unknown(op_id) }
+        true
+    }
+    fn op_logs(req: OpLogsReq) -> OpLogPage fails { rpcbin.Fault } {
+        let from = req.from_seq ?? 0
+        let most = upto(req.limit, 1000, LIST_MOST)
+        let find = matcher(req.grep) catch { t => fail sal.engine.fault(t) }
+        let (there, over): (bool, bool) = (false, true)
+        let (gap, last): (u64, u64) = (0, 0)
+        let lines: Vec<sal.shared.OpLogLine> = []
+        sal.engine.Engine.book() { mut b => if b.ops.get_view(req.op_id) is .Some(o) { there = true; over = o.settled; gap = o.lines.dropped_after(from); last = o.lines.last(); lines = [sal.engine.line_out(l) for l in o.lines.after(from, std.u64.MAX)] } }
+        if !there {
+            if archived(req.op_id)? is .None { fail unknown(req.op_id) }
+            lines = [l.clone() for l in sal.engine.archive_lines(req.op_id) catch { e => fail store.broken(e) } if l.seq > from]
+        }
+        let page = OpLogPage { next_seq: from, dropped: gap }
+        let least = sal.engine.level_of(req.min_level ?? .Trace).rank()
+        let streams = req.streams ?? []
+        let more = false
+        for l in lines {
+            if page.lines.len() >= most { more = true; break }
+            page.next_seq = l.seq
+            if sal.engine.level_of(l.level).rank() < least || (!streams.is_empty() && !streams.contains(l.stream)) { continue }
+            if find is .Some(m) && !regex.is_match(m, l.msg) { continue }
+            page.lines.push(l.clone())
+        }
+        if !more { page.next_seq = std.num.max(page.next_seq, last) }
+        page.complete = !more && over
+        page
+    }
+    fn op_stats() -> OpStats fails { rpcbin.Fault } { let s = OpStats {}; sal.engine.Engine.book() { mut b => s = b.stats() }; s }
+    fn op_archive_find(q: OpArchiveQuery) -> std.Vec<OpArchive> fails { rpcbin.Fault } {
+        let all = sal.engine.archives(if q.r#from is .Some(t) { t.secs } else { 0 }, if q.to is .Some(t) { t.secs } else { std.i64.MAX }) catch { e => fail store.broken(e) }
+        let words = std.text.lower(q.text ?? "")
+        let skip = (q.offset ?? 0).to_u64()
+        let most = upto(q.limit, LIST, LIST_MOST)
+        let out: Vec<OpArchive> = []
+        for a in all {
+            if !a.kind.starts_with(q.kind_prefix ?? "") || !one_of(q.states, a.state) || (q.error_code is .Some(_) && a.error_code != q.error_code) { continue }
+            if (q.caller is .Some(c) && (a.caller ?? "") != c) || (q.tag is .Some(t) && !a.tags.contains(t)) { continue }
+            if words != "" {
+                let hit = std.text.lower(a.title).contains(words) || (a.error is .Some(e) && std.text.lower(e.message).contains(words))
+                if !hit { for l in sal.engine.archive_lines(a.op_id) catch { e => fail store.broken(e) } { if std.text.lower(l.msg).contains(words) { hit = true; break } } }
+                if !hit { continue }
+            }
+            if skip > 0 { skip -= 1; continue }
+            if out.len() >= most { break }
+            out.push(a.clone())
+        }
+        out
+    }
+    fn op_archive_get(sid: str) -> OpArchive fails { rpcbin.Fault } {
+        let old = sal.engine.archive_by_sid(sid) catch { e => fail store.broken(e) }
+        if old is .Some(a) { a } else { fail sal.engine.fault(machine.missing("archive $sid not found")) }
+    }
+    fn op_prune(req: OpPruneReq) -> u32 fails { rpcbin.Fault } {
+        let n: u32 = 0
+        for a in sal.engine.archives(0, req.older_than.secs - 1) catch { e => fail store.broken(e) } {
+            if req.reason is .Some(r) && a.reason != r { continue }
+            let _ = sal.engine.drop_archive(a.op_id) catch { e => fail store.broken(e) }
+            sal.engine.Engine.book() { mut b => let _ = b.ops.modify(a.op_id) { mut o => o.archive_sid = .None; o.keep = false } }
+            n += 1
+        }
+        n
+    }
+    fn op_events(op_id: str) -> rpcbin.Follow fails { rpcbin.Fault } { sal.engine.follow(op_id) }
+}

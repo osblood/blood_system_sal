@@ -1,0 +1,34 @@
+# hero_system_sal.git — index staging
+
+service GitServiceIndex {
+  description: "Stage, unstage and list index entries."
+
+  index_add(input: GitIndexAddReq)   -> bool             # stage paths (git add); all=-A, update=-u
+  index_reset(input: GitPathsReq)    -> bool             # unstage paths (keeps work tree); no paths=all
+  index_list(input: GitIndexListReq) -> [GitIndexEntry]  # staged entries with mode and merge stage
+}
+
+# Stage paths (git add)
+GitIndexAddReq = {
+  at:      GitAt     # repository
+  lease?:  str       # ?=wait <=30s
+  paths?:  [str]     # rel to at.path
+  all?:    bool      # -A; ?=false
+  update?: bool      # -u; ?=false
+  scope?:  GitScope  # bounds `all`
+}
+
+# Which index entries to list
+GitIndexListReq = {
+  at:     GitAt  # repository
+  paths?: [str]  # ?=all
+}
+
+# One staged entry
+GitIndexEntry = {
+  path:          str   # rel to root
+  id:            str   # blob id
+  mode:          u32   # e.g. 0o100644
+  stage:         u32   # 0=normal | 1=base | 2=ours | 3=theirs
+  skip_worktree: bool  # sparse checkout flag
+}

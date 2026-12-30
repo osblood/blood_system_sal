@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "repo_build_and_fetch"
+title  = "Build a Hero repository and fetch artifacts"
+line   = "Verify a local git checkout, build it through `hero_system_sal.build`, list its produced binaries and optionally copy them into a target directory"

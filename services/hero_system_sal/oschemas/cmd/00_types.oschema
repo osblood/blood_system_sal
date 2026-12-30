@@ -1,0 +1,45 @@
+# hero_system_sal.cmd — argv execution types (no shell)
+
+# Run a program with an argument list; no shell, so no pipes, globs or variable expansion
+CmdInput = {
+  program:           str               # name on PATH or path
+  args:              [str]             # argv, never shell-expanded
+  cwd?:              str               # ?=$HOME
+  env?:              {str: str}        # added to inherited or empty env
+  env_clear:         bool              # start with empty env
+  stdin?:            str               # UTF-8
+  stdin_base64?:     str               # exclusive w/ stdin
+  timeout_ms?:       u64               # ms; ?=cmd.default_timeout_ms (10m), max cmd.max_timeout_ms (24h); 0=invalid_input
+  max_output_bytes?: u64               # bytes/stream; ?=cmd.max_output_bytes (4 MiB)
+  merge_stderr:      bool              # capture stderr into stdout
+  ok_exit_codes?:    [i32]             # ?=[]=[0]
+  keep_stdin_open:   bool              # for cmd_stdin; ignored if stdin/stdin_base64 set
+  op?:               shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Non-zero exit is op success with success=false.
+CmdResult = {
+  argv:             [str]  # the command as run
+  pid:              u32    # also pgid
+  exit_code?:       i32    # ?=signalled
+  signal?:          i32    # signal that ended it; ?=exited normally
+  success:          bool   # true=exit code is in ok_exit_codes
+  stdout:           str    # captured output, cut at max_output_bytes
+  stderr:           str    # "" if merge_stderr
+  stdout_truncated: bool   # true=output was cut
+  stderr_truncated: bool   # true=output was cut
+  duration_ms:      u64    # ms
+}
+
+# Data for a running command's stdin
+CmdStdinReq = {
+  op_id: str   # op of the running cmd_exec
+  data:  str   # UTF-8; ""=write nothing
+  close: bool  # true=close stdin after writing
+}
+
+# Signal for a running command
+CmdSignalReq = {
+  op_id:  str            # op of the running cmd_exec
+  signal: shared:Signal  # sent to pgid; probe refused
+}

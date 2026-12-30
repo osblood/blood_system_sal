@@ -1,0 +1,183 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "process"
+summary = "Process table: list, inspect, tree, signal, kill, wait and socket ownership."
+source_hash = "sha256:09e6955a709fc3b7d2545a1cedc9e54a7914ce9749587b2463c22b5f5c0d2f9e"
+
+purposes = [
+  "List every process with CPU over 50 percent",
+  "Show the process tree for pid 1",
+  "Find all zombie processes on this host",
+  "Inspect the sockets used by process 3000",
+  "How do I find which process is using port 443?",
+  "Can you tell me the process that has pid 1234?",
+  "Why is my process consuming so much memory?",
+  "A process is stuck in zombie state",
+  "The database backup process seems hung",
+  "There is a process using all CPU cores",
+  "I need to see the hierarchy of running processes",
+  "Get a list of processes matching a name pattern",
+  "Which process is using the most memory right now?",
+  "Is there a way to see what each process is doing?",
+  "Kill the rogue process by pid",
+  "Check the process using port 8080",
+  "Signal the hero_proc process to reload config",
+  "The process with pid 4567 opened too many sockets",
+  "Return the process list for monitoring script",
+  "Dump all process sockets to a file",
+]
+
+[[method]]
+name    = "process_list"
+summary = "Processes matching the filter (name/cmd regex, user, parent), sorted and limited"
+purposes = [
+  "Find processes owned by www-data",
+  "What is the best way to list processes by owner?",
+  "List processes with command matching 'java' sorted by memory consumption",
+  "Show all processes with a command regex pattern",
+  "List processes whose parent process ID is 1",
+]
+[[method.not_for]]
+text = "one process by pid"
+see  = "hero_system_sal.process.process_get"
+
+[[method]]
+name    = "process_get"
+summary = "One process by pid"
+purposes = [
+  "Show me the process with pid 1234",
+  "Retrieve process information for pid 7777",
+  "Fetch the process record for pid 50505",
+  "Print the complete process data for pid 11111",
+  "Return process info for pid 4321 in JSON format",
+]
+[[method.not_for]]
+text = "search processes by name or user"
+see  = "hero_system_sal.process.process_list"
+
+[[method]]
+name    = "process_tree"
+summary = "Parents first"
+purposes = [
+  "Display the process tree for pid 1",
+  "Which process is the parent of pid 123?",
+  "The process tree shows no children for this pid",
+  "Get the full process tree for pid 8888",
+  "View the process tree of all processes on this host",
+]
+[[method.not_for]]
+text = "a flat list of processes"
+see  = "hero_system_sal.process.process_list"
+
+[[method]]
+name    = "process_signal"
+summary = "Returns signalled pids"
+purposes = [
+  "Send a SIGTERM to process 1234",
+  "Deliver a SIGSTOP to process 2222",
+  "Ask process 1111 to dump its state with SIGQUIT",
+  "Ask process 3333 to terminate with SIGINT",
+  "Signal process 9999 with SIGUSR1 for debugging",
+]
+[[method.not_for]]
+text = "stop a process and wait for it to die"
+see  = "hero_system_sal.process.process_kill"
+
+[[method]]
+name    = "process_kill"
+summary = "ASYNC→process_kill_result"
+purposes = [
+  "Stop process 4444 and all its child processes with a 3 second delay",
+  "What command kills a hung process?",
+  "My process is unresponsive and needs to be terminated",
+  "Kill all processes with command containing 'python' and their child processes",
+  "Kill process 5678 and wait for result",
+]
+[[method.not_for]]
+text = "send a specific signal such as hup"
+see  = "hero_system_sal.process.process_signal"
+
+[[method]]
+name    = "process_kill_result"
+summary = "Pids killed in a finished process_kill"
+purposes = [
+  "Was the termination of process 7777 successful?",
+  "How many processes were killed in the last operation?",
+  "What processes survived the termination operation?",
+  "Tell me if process 5555 was stopped",
+]
+[[method.not_for]]
+text = "start killing a process"
+see  = "hero_system_sal.process.process_kill"
+
+[[method]]
+name    = "process_wait_exit"
+summary = "Wait until a pid exits or timeout_ms passes"
+purposes = [
+  "Begin waiting for process 7777 to exit and return a token",
+  "Start waiting for process 5678 to finish",
+  "Wait for process 1111 to finish before continuing",
+  "Halt execution until process 3333 terminates",
+  "Await exit of pid 9999 and return status",
+]
+[[method.not_for]]
+text = "kill the process"
+see  = "hero_system_sal.process.process_kill"
+
+[[method]]
+name    = "process_wait_exit_result"
+summary = "True=exited, false=timeout"
+purposes = [
+  "Did the wait for process 1111 finish with exit?",
+  "Check if process 1234 exited within the timeout",
+  "The wait operation returned false, meaning timeout",
+  "Was process 2222 still running after the timeout?",
+  "Give me the outcome of the wait operation on process 4444",
+]
+[[method.not_for]]
+text = "start waiting for a process"
+see  = "hero_system_sal.process.process_wait_exit"
+
+[[method]]
+name    = "process_sockets"
+summary = "Sockets opened by a pid"
+purposes = [
+  "List all sockets opened by process 1234",
+  "How many sockets does process 5678 have open?",
+  "Show me the remote addresses for sockets of process 6666",
+  "See the socket connections of a specific process",
+  "Return socket info for pid 4321 in JSON",
+]
+[[method.not_for]]
+text = "which process uses this port"
+see  = "hero_system_sal.process.process_by_port"
+
+[[method]]
+name    = "process_by_port"
+summary = "Who listens on or uses a TCP/UDP port"
+purposes = [
+  "Find which process is listening on port 8080",
+  "Tell me which process is bound to port 443",
+  "Determine which process is using port 3000",
+  "Which process is listening on 6379?",
+  "Port 9090 is occupied, identify the process",
+]
+[[method.not_for]]
+text = "all sockets of one process"
+see  = "hero_system_sal.process.process_sockets"
+
+[[method]]
+name    = "process_by_socket"
+summary = "Who holds a unix socket path"
+purposes = [
+  "Find the process that owns the unix socket /var/run/docker.sock",
+  "What process holds the socket /tmp/my.sock?",
+  "Which process is listening on unix socket /tmp/ipc.sock?",
+  "Which process is bound to the unix path /var/run/control.sock?",
+  "Determine the process connected to the unix domain path /var/run/log.sock",
+]
+[[method.not_for]]
+text = "who listens on a tcp port"
+see  = "hero_system_sal.process.process_by_port"

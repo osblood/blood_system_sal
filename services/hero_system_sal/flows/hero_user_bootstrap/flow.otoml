@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "hero_user_bootstrap"
+title  = "Bootstrap host and provision a Hero user"
+line   = "Prepare a Linux host for Hero multi-user isolation and provision a Hero user account with optional sudo, cgroup memory/CPU limits and a Mycelium network namespace"

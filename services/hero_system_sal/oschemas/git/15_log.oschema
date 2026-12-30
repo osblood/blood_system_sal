@@ -1,0 +1,109 @@
+# hero_system_sal.git — log, rev_parse, merge_base, blame, cherry, reflog
+
+service GitServiceLog {
+  description: "Commit history, revision resolution, merge bases, blame, cherry and reflog."
+
+  log(input: GitLogReq)              -> [GitCommit] @readonly       # commit history for a range with filters; newest first unless reverse
+  rev_parse(input: GitRevReq)        -> GitRev @readonly            # resolve a revision to a full sha; sha absent when unresolved
+  rev_count(input: GitRangeReq)      -> u32 @readonly               # number of commits in a range
+  merge_base(input: GitMergeBaseReq) -> GitRev @readonly            # common ancestor of two revisions
+  is_ancestor(input: GitAncestorReq) -> bool @readonly              # true when ancestor is reachable from descendant
+  describe(input: GitDescribeReq)    -> GitMaybe @readonly          # nearest tag name like v1.2-3-gabc; ?=none found
+  blame(input: GitBlameReq)          -> [GitBlameLine] @readonly    # who last changed each line of a file
+  cherry(input: GitCherryReq)        -> GitCherry @readonly         # which commits of head are already upstream by patch id
+  reflog(input: GitReflogReq)        -> [GitReflogEntry] @readonly  # newest first
+}
+
+# History query: range, paths, dates, filters
+GitLogReq = {
+  at:            GitAt  # repository
+  range?:        str    # "a..b" | "a...b" | rev; ?="HEAD"
+  all?:          bool   # --all; ?=false
+  exclude?:      [str]  # ^rev / ref globs
+  paths?:        [str]  # rel to at.path
+  since?:        otime  # >=
+  until?:        otime  # <=
+  limit?:        u32    # ?=0=unlimited
+  first_parent?: bool   # ?=false
+  no_merges?:    bool   # ?=false
+  grep?:         str    # regex on message
+  reverse?:      bool   # oldest first; ?=false
+  with_files?:   bool   # ?=false
+  renames?:      bool   # ?=false
+  graph?:        bool   # ?=false
+}
+
+# A revision range
+GitRangeReq = {
+  at:    GitAt  # repository
+  range: str    # "a..b" | "a...b" | rev
+}
+
+# Two revisions to find the common ancestor of
+GitMergeBaseReq = {
+  at: GitAt  # repository
+  a:  str    # first revision
+  b:  str    # second revision
+}
+
+# Revisions to test ancestry between
+GitAncestorReq = {
+  at:         GitAt  # repository
+  ancestor:   str    # candidate ancestor
+  descendant: str    # candidate descendant
+}
+
+# Name a commit relative to the nearest tag
+GitDescribeReq = {
+  at:      GitAt  # repository
+  rev?:    str    # ?="HEAD"
+  tags?:   bool   # incl. lightweight; ?=false
+  always?: bool   # fallback to short id; ?=false
+}
+
+# Per-line authorship of one file
+GitBlameReq = {
+  at:     GitAt  # repository
+  file:   str    # rel to at.path
+  rev?:   str    # ?=work tree
+  start?: u64    # 1-based; requires end
+  end?:   u64    # requires start
+}
+
+# One line of a blame result
+GitBlameLine = {
+  line_no: u64    # 1-based
+  commit?: str    # ?=uncommitted
+  author:  str    # author name
+  time:    otime  # commit time
+  content: str    # no trailing newline
+}
+
+# Compare commits of head against upstream by patch id
+GitCherryReq = {
+  at:            GitAt  # repository
+  upstream:      str    # revision to compare against
+  head?:         str    # ?="HEAD"
+  upstream_cap?: u32    # ?=0=unlimited
+}
+
+# Which commits already exist upstream by patch id
+GitCherry = {
+  known:    bool   # false=upstream_cap exceeded
+  landed:   [str]  # commits whose patch is already upstream
+  unlanded: [str]  # oldest first
+}
+
+# Which reflog to read
+GitReflogReq = {
+  at:       GitAt  # repository
+  refname?: str    # ?="HEAD"
+}
+
+# One reflog step
+GitReflogEntry = {
+  old:       str        # previous commit id
+  new:       str        # new commit id
+  committer: GitPerson  # who moved the ref
+  message:   str        # reason, e.g. "commit: ..."
+}

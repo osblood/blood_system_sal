@@ -1,0 +1,23 @@
+# hero_system_sal.git — maintenance (partial git gc)
+
+service GitServiceMaintenance {
+  description: "Pack reachable loose objects and prune packed ones."
+
+  gc(input: GitGcReq) -> GitGcReport  # pack loose objects, optionally prune them; dry_run reports only
+}
+
+# Pack/prune options
+GitGcReq = {
+  at:           GitAt  # repository
+  lease?:       str    # ?=wait <=30s
+  prune_loose?: bool   # ?=false
+  dry_run?:     bool   # ?=false
+}
+
+# Counts from gc
+GitGcReport = {
+  loose_before: u32
+  packed:       u32
+  pruned:       u32
+  pack?:        str  # ?=none packed or dry_run
+}

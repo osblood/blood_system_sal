@@ -1,0 +1,22 @@
+/// What the domain `install` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace sal.install
+
+pub layer InstallApi.Live: InstallApi {
+    fn install_list() -> std.Vec<ToolStatus> fails { rpcbin.Fault } { rpcbin.not_made("install_list")? }
+    fn install_status(name: ToolName) -> ToolStatus fails { rpcbin.Fault } { rpcbin.not_made("install_status")? }
+    fn install_run(req: ToolInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("install_run")? }
+    fn install_run_result(op_id: str) -> ToolStatus fails { rpcbin.Fault } { rpcbin.not_made("install_run_result")? }
+    fn release_latest(req: ReleaseLatestReq) -> std.Vec<ReleaseBuild> fails { rpcbin.Fault } { rpcbin.not_made("release_latest")? }
+    fn release_check(req: ReleaseLatestReq) -> ReleaseCheck fails { rpcbin.Fault } { rpcbin.not_made("release_check")? }
+    fn release_install(req: ReleaseInstallReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("release_install")? }
+    fn release_install_result(op_id: str) -> ReleaseInstalled fails { rpcbin.Fault } { rpcbin.not_made("release_install_result")? }
+    fn release_update(req: ReleaseUpdateReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("release_update")? }
+    fn release_update_result(op_id: str) -> ReleaseUpdated fails { rpcbin.Fault } { rpcbin.not_made("release_update_result")? }
+    fn release_remove(repo: str) -> ReleaseRemoved fails { rpcbin.Fault } { rpcbin.not_made("release_remove")? }
+    fn release_policy_get(repo: str) -> ReleasePolicy fails { rpcbin.Fault } { rpcbin.not_made("release_policy_get")? }
+    fn release_policy_set(req: ReleasePolicySetReq) -> ReleasePolicy fails { rpcbin.Fault } { rpcbin.not_made("release_policy_set")? }
+    fn release_update_all(req: ReleaseUpdateAllReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("release_update_all")? }
+    fn release_update_all_result(op_id: str) -> ReleaseUpdatedAll fails { rpcbin.Fault } { rpcbin.not_made("release_update_all_result")? }
+    fn release_place(req: ReleasePlaceReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("release_place")? }
+    fn release_place_result(op_id: str) -> ReleasePlaceResult fails { rpcbin.Fault } { rpcbin.not_made("release_place_result")? }
+}

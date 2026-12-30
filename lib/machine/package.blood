@@ -1,0 +1,9 @@
+/// The machine itself, for a program that works on it: one executor, the path policy, files, processes, sockets and
+/// what the box says of itself. It knows nothing of a service: who listens to the work gives a layer of `Report`.
+Package {
+    name: "machine"
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "regex", source: .Blood },
+    ]
+}

@@ -1,0 +1,19 @@
+# hero_system_sal.package — RPCs
+
+service PackageService {
+  version:     "0.1.0"
+  description: "OS package manager (apt, apk, pacman, brew): install, remove, update, upgrade, search; install, remove, upgrade also on a host over SSH."
+
+  package_manager()                    -> PackageManagerInfo  # which package manager this host uses; error if none supported
+  package_list()                       -> [PackageInfo]       # sorted by name
+  package_search(query: str)           -> [PackageInfo]       # packages matching a query with candidate version
+  package_is_installed(name: str)      -> bool                # true if the package is installed
+  package_install(req: PackagesInput)  -> shared:OpRef        # install OS packages here or over SSH (ssh); ASYNC→package_install_result
+  package_install_result(op_id: str)   -> PackageOpResult     # outcome of a finished package_install
+  package_remove(req: PackagesInput)   -> shared:OpRef        # uninstall OS packages here or over SSH (ssh); ASYNC→package_remove_result
+  package_remove_result(op_id: str)    -> PackageOpResult     # outcome of a finished package_remove
+  package_update(op: shared:OpOptions) -> shared:OpRef        # ASYNC→package_update_result; index only
+  package_update_result(op_id: str)    -> bool                # true when a finished package_update refreshed the index
+  package_upgrade(req: PackagesInput)  -> shared:OpRef        # ASYNC→package_upgrade_result; []=all; here or over SSH (ssh)
+  package_upgrade_result(op_id: str)   -> PackageOpResult     # outcome of a finished package_upgrade
+}

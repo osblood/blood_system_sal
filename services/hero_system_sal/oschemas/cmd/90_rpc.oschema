@@ -1,0 +1,12 @@
+# hero_system_sal.cmd — RPCs
+
+service CmdService {
+  version:     "0.1.0"
+  description: "Argv process execution (no shell) with streamed logs, timeouts and pgid signals."
+
+  cmd_exec(req: CmdInput)          -> shared:OpRef  # ASYNC→cmd_exec_result; own pgid
+  cmd_exec_result(op_id: str)      -> CmdResult     # CmdResult of a finished cmd_exec
+  cmd_stdin(req: CmdStdinReq)      -> bool          # timeout 10s if unread
+  cmd_signal(req: CmdSignalReq)    -> bool          # signals pgid
+  cmd_which(program: str)          -> str           # not_found if missing
+}

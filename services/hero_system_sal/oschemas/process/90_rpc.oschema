@@ -1,0 +1,18 @@
+# hero_system_sal.process — RPCs
+
+service ProcessService {
+  version:     "0.1.0"
+  description: "Process table: list, inspect, tree, signal, kill, wait and socket ownership."
+
+  process_list(filter: ProcessFilter)    -> [ProcessInfo]  # processes matching the filter (name/cmd regex, user, parent), sorted and limited
+  process_get(pid: u32)                  -> ProcessInfo    # one process by pid; not_found if gone
+  process_tree(pid?: u32)                -> [ProcessNode]  # parents first; ?=all
+  process_signal(req: SignalInput)       -> [u32]          # returns signalled pids; refuses pid 1/SAL/hero_proc
+  process_kill(req: KillInput)           -> shared:OpRef   # ASYNC→process_kill_result; SIGTERM then SIGKILL
+  process_kill_result(op_id: str)        -> KillResult     # pids killed in a finished process_kill
+  process_wait_exit(req: WaitExitInput)  -> shared:OpRef   # wait until a pid exits or timeout_ms passes; ASYNC→process_wait_exit_result
+  process_wait_exit_result(op_id: str)   -> bool           # true=exited, false=timeout
+  process_sockets(pid: u32)              -> [SocketInfo]   # sockets opened by a pid
+  process_by_port(port: u32)             -> [SocketInfo]   # who listens on or uses a TCP/UDP port
+  process_by_socket(path: str)           -> [SocketInfo]   # who holds a unix socket path
+}

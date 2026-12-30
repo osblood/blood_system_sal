@@ -1,0 +1,19 @@
+# hero_system_sal.shared — common enums
+
+# cancelled=manual or timeout
+OpState = "queued" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled"
+
+# log severity, trace lowest
+LogLevel = "trace" | "debug" | "info" | "notice" | "warning" | "error"
+
+# log=service/lib | stdout/stderr=child process
+LogStream = "log" | "stdout" | "stderr"
+
+# conflict=lock/non-empty/409 | input_required=missing secret | dependency_unavailable=hero_db/engine/mycelium/host | op_not_finished=<op>_result while running
+ErrorCode = "invalid_input" | "not_found" | "already_exists" | "forbidden" | "path_denied" | "not_supported" | "conflict" | "input_required" | "dependency_unavailable" | "tool_missing" | "process_failed" | "timeout" | "cancelled" | "interrupted" | "op_not_finished" | "disabled" | "internal"
+
+# probe=signal 0 existence check
+Signal = "probe" | "hup" | "int" | "quit" | "kill" | "usr1" | "usr2" | "term" | "cont" | "stop" | "tstp" | "winch" | "alrm" | "pipe"
+
+# other=device/socket/fifo
+FileKind = "file" | "dir" | "symlink" | "other"

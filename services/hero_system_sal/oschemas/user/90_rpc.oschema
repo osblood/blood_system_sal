@@ -1,0 +1,27 @@
+# hero_system_sal.user — RPCs (provisioning is Linux only)
+
+service UserService {
+  version:     "0.1.0"
+  description: "OS accounts/groups; Hero user provisioning, limits and repair (Linux)."
+
+  # ── OS accounts ──
+  user_current()                            -> OsUser     # the account the SAL service runs as
+  user_os_list()                            -> [OsUser]   # sorted by uid
+  user_os_groups()                          -> [OsGroup]  # sorted by gid
+
+  # ── Hero users (Linux) ──
+  user_list()                               -> [HeroUserInfo]  # Hero users (uid >= 1000) with limits and health
+  user_info(name: str)                      -> HeroUserInfo    # one Hero user; not_found if absent
+  user_create(req: HeroUserCreateInput)     -> shared:OpRef    # provision a Hero user account with limits, keys and optional overlay network (Linux); ASYNC→user_create_result
+  user_create_result(op_id: str)            -> HeroUserInfo    # user created by a finished user_create
+  user_delete(req: HeroUserOpReq)           -> shared:OpRef    # remove a Hero user account and its resources; ASYNC→user_delete_result
+  user_delete_result(op_id: str)            -> bool            # true when a finished user_delete removed the user
+  user_reset(req: HeroUserOpReq)            -> shared:OpRef    # ASYNC→user_reset_result; resets to defaults
+  user_reset_result(op_id: str)             -> HeroUserInfo    # user after a finished user_reset
+  user_repair(req: RepairInput)             -> shared:OpRef    # fix a Hero user's login shell and shell env block, or all users; ASYNC→user_repair_result
+  user_repair_result(op_id: str)            -> [RepairReport]  # per-user repair reports of a finished user_repair
+  user_limits_set(req: LimitsInput)         -> HeroUserInfo    # set memory and/or cpu cap of a user; applies at once
+  user_host_bootstrap(op: shared:OpOptions) -> shared:OpRef    # ASYNC→user_host_bootstrap_result; cgroup v2 + /etc/hero + IPv6 fwd
+  user_host_bootstrap_result(op_id: str)    -> HostReport      # report of a finished user_host_bootstrap
+  user_host_verify()                        -> HostReport      # read-only host readiness check
+}

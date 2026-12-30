@@ -1,0 +1,52 @@
+# hero_system_sal.log — SAL service log types
+
+# One log line of the SAL service
+LogLine = {
+  at:     otime            # time
+  level:  shared:LogLevel  # severity
+  src:    str              # e.g. "sal.op"
+  msg:    str              # persisted cut ~1900 bytes
+  op_id?: str              # operation it belongs to; ?=none
+}
+
+# In-memory ring (last 5000 lines >= log.level).
+LogTailReq = {
+  lines?:      u32              # ?=200, max 5000
+  min_level?:  shared:LogLevel  # ?=all
+  src_prefix?: str              # ?=all
+}
+
+# Persisted Hero log search.
+LogSearchReq = {
+  src_prefix?: str              # ?="sal"
+  from?:       otime            # start time
+  to?:         otime            # end time
+  min_level?:  shared:LogLevel  # ?=all
+  contains?:   str              # case-insensitive
+  limit?:      u32              # ?=500, max 2000
+}
+
+# Persisted Hero log search result.
+LogSearchResult = {
+  lines:     [LogLine]  # matching lines, newest first
+  truncated: bool       # true when the scan limit was reached before exhausting the range
+}
+
+# One line a caller (a flow, a CLI, a script-free automation) writes to the SAL
+# service log. It is emitted as a `tracing` event and lands in the ring, the
+# live stream and hero_logger, tagged with the caller's flow/run/step.
+LogWriteReq = {
+  level:   shared:LogLevel  # severity; below log.level is not kept
+  msg:     str              # one line; newlines folded, cut at ~1900 bytes
+  src?:    str              # 1-2 dotted parts [a-z0-9_], stored as "sal.<src>"; ?="flow"
+  tags?:   [str]            # "key:value", max 16, no spaces or commas
+  fields?: {str: str}       # structured key/values, appended as " key=value"; max 32
+}
+
+# Where a written line went.
+LogWriteResult = {
+  kept: bool   # false=below log.level, dropped
+  at:   otime  # time written
+  src:  str    # source as stored, e.g. "sal.flow.setup"
+  tags: [str]  # tags as stored, correlation tags included
+}

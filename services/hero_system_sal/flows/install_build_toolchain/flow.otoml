@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "install_build_toolchain"
+title  = "Install pinned Hero build toolchain"
+line   = "Provision a Hero build host with its pinned toolchain: base packages, Rust, sccache, Dioxus CLI and musl cross-compilation tools"

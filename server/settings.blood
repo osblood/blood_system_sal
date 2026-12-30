@@ -1,0 +1,88 @@
+/// The settings: what is built in, and what somebody changed. The changes are rows, so they are there after a restart.
+namespace sal.config
+
+@derive(sql.Row)
+pub struct Change { pub key: str, pub value: str, pub changed_by: str, pub note: str }
+
+pub struct Settings {
+    pub changes: Map<str, str>,
+    /// What the settings that need a restart were when we started.
+    pub first: Map<str, str>,
+}
+
+pub fn key_of(name: str) -> Option<Key> { for k in KEYS { if k.key == name { return .Some(k.clone()) } }; .None }
+
+/// A list of paths: JSON, or with commas between them.
+pub fn paths_of(text: str) -> Option<Vec<str>> {
+    let t = text.trim()
+    if t.starts_with("[") { return .Some(std.json.decode<Vec<str>>(t) catch { _ => return .None }) }
+    if t == "" { return .Some([]) }
+    .Some([p.trim() for p in t.split(",")])
+}
+
+/// The value as it is kept, or why it cannot be.
+pub fn check_value(k: Key, value: str) -> str fails { machine.Trouble } {
+    let v = value.trim()
+    match k.kind {
+        .U32 | .U64 | .DurationS | .DurationMs | .Bytes => {
+            let n = std.num.parse_u64(v) catch { _ => fail machine.invalid("${k.key}: `$v` is not a non-negative integer") }
+            if k.min is .Some(m) && n < m { fail machine.invalid("${k.key}: $n is below the minimum $m") }
+            if k.max is .Some(m) && n > m { fail machine.invalid("${k.key}: $n is above the maximum $m") }
+            "$n"
+        }
+        .Bool => match v { "true" | "1" | "yes" => "true", "false" | "0" | "no" => "false", _ => fail machine.invalid("${k.key}: `$v` is not a bool") },
+        .Str => v,
+        .LogLevel => if sal.engine.level_named(v) is .Some(l) { sal.engine.level_word(l) } else { fail machine.invalid("${k.key}: `$v` is not a log level") },
+        .PathList => {
+            let .Some(list) = paths_of(v) else { fail machine.invalid("${k.key}: expected a JSON array of paths or a comma-separated list") }
+            for p in list { if p.trim() == "" { fail machine.invalid("${k.key}: empty path in list") } }
+            if k.key == "path.deny" {
+                for b in paths_of(k.first) ?? [] { if !list.contains(b) { fail machine.invalid("path.deny: the built-in entry `$b` cannot be removed, only added to") } }
+            }
+            std.json.encode(list)
+        }
+    }
+}
+
+/// What is not known any more, or not good any more, is left out.
+pub fn Settings.new(rows: Vec<Change>) -> Settings {
+    let s = Settings { changes: Map.new(), first: Map.new() }
+    for r in rows { if key_of(r.key) is .Some(k) { if (try check_value(k, r.value)) is .Ok(v) { s.changes.insert(r.key.clone(), v) } } }
+    for k in KEYS { if !k.live { s.first.insert(k.key.clone(), s.get(k.key)) } }
+    s
+}
+
+pub fn Settings.get(s: Settings, key: str) -> str {
+    if s.changes.lookup(key) is .Some(v) { return v }
+    if key_of(key) is .Some(k) { k.first.clone() } else { "" }
+}
+
+/// The value that is in force now.
+pub fn Settings.num(s: Settings, key: str) -> u64 { std.num.parse_u64(s.first.lookup(key) ?? s.get(key)) catch { _ => 0 } }
+pub fn Settings.paths(s: Settings, key: str) -> Vec<str> { paths_of(s.get(key)) ?? [] }
+pub fn Settings.level(s: Settings) -> machine.Level { sal.engine.level_named(s.get("log.level")) ?? .Info }
+/// How many operations of a domain run together.
+pub fn Settings.together(s: Settings, domain: str) -> u64 { let n = s.num("concurrency.$domain"); if n == 0 { 4 } else { n } }
+
+pub fn Settings.entry(s: Settings, k: Key) -> ConfigEntry {
+    let value = s.get(k.key)
+    ConfigEntry {
+        key: k.key.clone(), type: k.kind, value: value.clone(), default: k.first.clone(), overridden: s.changes.contains(k.key),
+        min: if k.min is .Some(n) { .Some("$n") } else { .None }, max: if k.max is .Some(n) { .Some("$n") } else { .None },
+        live: k.live, pending_restart: !k.live && (s.first.lookup(k.key) ?? value) != value, description: k.about.clone(),
+    }
+}
+
+pub fn Settings.all(s: Settings) -> SalConfig {
+    let each: Map<str, u32> = Map.new()
+    for k in KEYS { if k.key.starts_with("concurrency.") { each.insert(k.key[12..k.key.len()].clone(), s.num(k.key).to_u32()) } }
+    SalConfig {
+        op_retention_ms: s.num("op.retention_s") * 1000, op_error_retention_ms: s.num("op.error_retention_s") * 1000, op_retention_max_ms: s.num("op.retention_max_s") * 1000,
+        op_max_finished: s.num("op.max_finished").to_u32(), op_archive_max_age_ms: s.num("op.archive_max_age_d") * 86400000, op_archive_chunk_lines: s.num("op.archive_chunk_lines").to_u32(),
+        op_archive_retry_ms: s.num("op.archive_retry_s") * 1000, op_spool_flush_ms: s.num("op.spool_flush_ms"), op_log_max_lines: s.num("op.log_max_lines").to_u32(),
+        op_log_max_bytes: s.num("op.log_max_bytes"), op_log_total_bytes: s.num("op.log_total_bytes"), op_log_pinned_lines: s.num("op.log_pinned_lines").to_u32(),
+        runtime_blocking_threads: s.num("runtime.blocking_threads").to_u32(), exec_kill_grace_ms: s.num("exec.kill_grace_ms"), cmd_default_timeout_ms: s.num("cmd.default_timeout_ms"),
+        cmd_max_timeout_ms: s.num("cmd.max_timeout_ms"), cmd_max_output_bytes: s.num("cmd.max_output_bytes"), concurrency: each,
+        path_allow: s.paths("path.allow"), path_deny: s.paths("path.deny"), rpc_max_body_bytes: s.num("rpc.max_body_bytes"), log_level: sal.engine.level_out(s.level()), source: .Osis,
+    }
+}

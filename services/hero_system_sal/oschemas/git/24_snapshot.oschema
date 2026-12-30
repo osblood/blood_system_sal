@@ -1,0 +1,32 @@
+# hero_system_sal.git — scoped work-tree snapshots
+
+service GitServiceSnapshot {
+  description: "Capture and restore scoped work-tree snapshots as dangling commits."
+
+  snapshot_capture(input: GitSnapshotReq)        -> GitSnapshot  # index & work tree untouched
+  snapshot_restore(input: GitSnapshotRestoreReq) -> [str]        # returns paths written; HEAD/index untouched
+}
+
+# Capture work-tree state without touching index or HEAD
+GitSnapshotReq = {
+  at:        GitAt      # repository
+  lease?:    str        # ?=wait <=30s
+  scope?:    GitScope   # limit to part of repo
+  message?:  str        # ?=""="checkpoint"
+  anchor?:   str        # ref prefix under refs/ (excl. heads/tags/remotes/notes/stash); ?=unanchored
+  fallback?: GitPerson  # identity when git config has none
+}
+
+# The captured commit and its tree
+GitSnapshot = {
+  commit: str  # dangling commit id
+  tree:   str  # tree id
+}
+
+# Restore files from a snapshot
+GitSnapshotRestoreReq = {
+  at:     GitAt     # repository
+  lease?: str       # ?=wait <=30s
+  rev:    str       # snapshot commit or anchor ref
+  scope?: GitScope  # limit to part of repo
+}

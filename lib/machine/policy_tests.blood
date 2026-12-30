@@ -1,0 +1,44 @@
+namespace machine
+
+fn here() -> Where { Where { home: "/home/a", root: "/home/a/hero", code: "/home/a/hero/code", var: "/home/a/hero/var", build: "/b", cfg: "/c", bin: "/bin", sockets: "/s", path: "/bin", env: [], own: "/home/a/hero/var/me" } }
+
+test "a path is filled in from what we know" {
+    provide { Places.At(here()) } {
+        assert expand("~/x")? == "/home/a/x"
+        assert expand("$$PATH_CODE/r")? == "/home/a/hero/code/r"
+        assert expand("$${HOME}x")? == "/home/ax"
+        for bad in ["", "  ", "$$NOPE/x", "$${HOME"] { assert (try expand(bad)) is .Err(_) }
+    }
+}
+
+test "dots go, and nobody climbs above the root" {
+    assert normalize_text("/a/./b/../c//d/", "/h") == "/a/c/d"
+    assert normalize_text("../../../etc", "/home/a") == "/etc"
+    assert normalize_text("x", "/h") == "/h/x"
+    assert normalize_text("/..", "/h") == "/"
+}
+
+test "a root is a folder, not the start of a name" {
+    assert is_under("/a/b", "/a")
+    assert is_under("/a", "/a")
+    assert !is_under("/ab", "/a")
+}
+
+test "allowed, denied, and never" {
+    provide { std.sys.MemFs, Places.At(here()) } {
+        std.sys.Fs.make_dir_all("/home/a/.ssh")?
+        let p = Policy.new(["$$HOME"], ["~/keep"])
+        assert p.check("~/x/y", .Write)? == "/home/a/x/y"
+        assert p.check("~/keep/y", .Read)? == "/home/a/keep/y"
+        for (path, access) in [("~/keep/y", Access.Write), ("/etc/passwd", Access.Read), ("~/.ssh/id", Access.Read), ("~/a/../.ssh/id", Access.Read), ("$$PATH_VAR/me/x", Access.Read)] {
+            let e = try p.check(path, access)
+            assert e is .Err(_)
+            if e is .Err(t) { assert t.code == Code.PathDenied }
+        }
+        // All of home holds .ssh, so a tree of it is not changed.
+        assert (try p.check_tree("/home/a", .Write)) is .Err(_)
+        assert (try p.check_tree("/home/a/x", .Write)) is .Ok(_)
+        assert (try p.refuse_root("/home/a")) is .Err(_)
+        assert (try p.refuse_root("/home/a/x")) is .Ok(_)
+    }
+}

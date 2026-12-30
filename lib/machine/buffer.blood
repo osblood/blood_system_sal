@@ -1,0 +1,84 @@
+/// The lines of one operation. The first `pinned` ones stay for good, so that the beginning of a long run (which command,
+/// with what) is there beside its end. The rest is a ring: when it is full, the oldest go, and are counted.
+namespace machine
+
+/// A longer line is split.
+pub const LINE_BYTES: u64 = 8192
+
+pub struct Line { pub seq: u64, pub at: i64, pub level: Level, pub origin: Origin, pub src: str, pub msg: str }
+
+pub struct Buffer {
+    priv head: Vec<Line>, priv head_most: u64,
+    /// The ring is `ring[from..]`; what is before `from` is gone, and is thrown away now and then.
+    priv ring: Vec<Line>, priv from: u64,
+    priv most_lines: u64, priv most_bytes: u64, pub bytes: u64, priv next: u64, pub dropped: u64, pub first_error: Option<u64>,
+}
+
+pub fn Buffer.new(most_lines: u64, most_bytes: u64, pinned: u64) -> Buffer {
+    Buffer { head: [], head_most: pinned, ring: [], from: 0, most_lines: std.num.max(most_lines, 1), most_bytes: std.num.max(most_bytes, 1024), bytes: 0, next: 1, dropped: 0, first_error: .None }
+}
+
+priv fn size_of(l: Line) -> u64 { l.msg.len() + l.src.len() + 48 }
+
+/// One text as lines of the log: cut at each line end, and in pieces of at most [[LINE_BYTES]].
+pub fn pieces(msg: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in msg.split("\n") {
+        let whole = raw[0..if raw.ends_with("\r") { raw.len() - 1 } else { raw.len() }].clone()
+        let line = strip_ansi(whole)
+        let from: u64 = 0
+        while line.len() - from > LINE_BYTES {
+            let to = line.floor_char_boundary(from + LINE_BYTES)
+            out.push("${line[from..to]}…")
+            from = to
+        }
+        out.push(line[from..line.len()].clone())
+    }
+    out
+}
+
+/// The lines as they are kept now.
+pub fn Buffer.push(mut b: Buffer, level: Level, origin: Origin, src: str, msg: str, at: i64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for p in pieces(msg) {
+        let line = Line { seq: b.next, at, level, origin, src: src.clone(), msg: p.clone() }
+        if level == .Error && b.first_error is .None { b.first_error = .Some(b.next) }
+        b.next += 1
+        b.bytes += size_of(line)
+        out.push(line.clone())
+        if b.head.len() < b.head_most { b.head.push(line); continue }
+        b.ring.push(line)
+        while b.ring.len() - b.from > b.most_lines || (b.bytes > b.most_bytes && b.ring.len() - b.from > 1) {
+            b.bytes -= size_of(b.ring[b.from])
+            b.from += 1
+            b.dropped += 1
+        }
+        if b.from > 256 && b.from * 2 > b.ring.len() { b.ring = b.ring.slice(b.from, b.ring.len()); b.from = 0 }
+    }
+    out
+}
+
+pub fn Buffer.len(b: Buffer) -> u64 { b.head.len() + b.ring.len() - b.from }
+pub fn Buffer.last(b: Buffer) -> u64 { b.next - 1 }
+
+/// At most `most` lines with a number above `seq`, in their order.
+pub fn Buffer.after(b: Buffer, seq: u64, most: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in b.head { if l.seq > seq { if out.len() >= most { return out }; out.push(l.clone()) } }
+    // The numbers in the ring follow each other, so the place is known.
+    if b.ring.len() > b.from {
+        let first = b.ring[b.from].seq
+        let i = b.from + (if seq >= first { seq - first + 1 } else { 0 })
+        while i < b.ring.len() && out.len() < most { out.push(b.ring[i].clone()); i += 1 }
+    }
+    out
+}
+
+/// How many lines above `seq` are gone.
+pub fn Buffer.dropped_after(b: Buffer, seq: u64) -> u64 {
+    if b.dropped == 0 { return 0 }
+    let head = b.head.len()
+    let first = if b.ring.len() > b.from { b.ring[b.from].seq } else { b.next }
+    let low = std.num.max(seq, head)
+    if first - 1 > low { first - 1 - low } else { 0 }
+}

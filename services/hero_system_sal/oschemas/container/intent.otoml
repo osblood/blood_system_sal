@@ -1,0 +1,998 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "container"
+summary = "Docker-API containers, images, volumes, networks, remote SSH forwards and solutions."
+source_hash = "sha256:c8c4f4549b7430f1a217ab1505532f13a14d3300cc3f72cfee189001eab6397a"
+
+purposes = [
+  "Production host engine is down",
+  "Create a named volume for database persistence",
+  "Build a solution image for the production stack",
+  "List all images with their tags",
+  "Check the Docker API version of the engine on this host",
+  "Can I see the details of a volume?",
+  "Which networks are available on this host?",
+  "My container keeps restarting with exit code 1",
+  "The engine is not responding on the default socket",
+  "Our network bridge is failing to assign IPs",
+  "I need to see the detailed configuration of my container",
+  "Read the standard output from the container that failed",
+  "Run an app inside a Docker container with its own filesystem",
+  "What steps create an image from a Dockerfile?",
+  "Remove the network bridge used for testing",
+  "Purge unused volumes",
+  "Pull the 'nginx:latest' image for the web service",
+  "The SSH tunnel to the remote container engine is down",
+  "After deployment, check that the engine is healthy",
+  "Clean up stopped containers in the CI pipeline",
+]
+
+[[method]]
+name    = "engine_info"
+summary = "── engine ── facts and version of the engine"
+purposes = [
+  "Show the Docker engine version on this host",
+  "What is the API version of the engine?",
+  "The engine info command returns nothing",
+  "I need the engine details for my script",
+  "Check the engine version after the deploy job",
+]
+[[method.not_for]]
+text = "list the containers"
+see  = "hero_system_sal.container.container_list"
+
+[[method]]
+name    = "engine_deploy"
+summary = "Find or install a Docker/Podman engine here or over SSH and forward its socket"
+purposes = [
+  "Deploy a Docker engine on the remote host",
+  "Set up Podman on the server and connect its socket locally",
+  "The engine deploy log says no engine is installed on the remote host",
+  "I want a working Docker socket on my local machine",
+  "Run engine deploy with ssh user@host and install flag",
+]
+[[method.not_for]]
+text = "read the facts of an engine that already runs"
+see  = "hero_system_sal.container.engine_info"
+
+[[method]]
+name    = "engine_deploy_result"
+summary = "Typed result of a finished engine_deploy"
+purposes = [
+  "Fetch the deploy result for my operation",
+  "Did the engine deploy finish?",
+  "The deploy result returned an error code",
+  "Has the engine installation on the remote host finished?",
+  "Check if the engine setup finished and retrieve its info",
+]
+[[method.not_for]]
+text = "start installing the engine"
+see  = "hero_system_sal.container.engine_deploy"
+
+[[method]]
+name    = "engine_forward_list"
+summary = "Engine socket forwards in place"
+purposes = [
+  "Show the engine socket forwards that are currently active",
+  "Which engine forwards are currently running?",
+  "No engine forwards appear in the list even though I deployed one",
+  "Display the active tunnels to remote engines",
+  "Show me the active SSH tunnels to remote Docker engines",
+]
+[[method.not_for]]
+text = "close a forward"
+see  = "hero_system_sal.container.engine_forward_close"
+
+[[method]]
+name    = "engine_forward_close"
+summary = "Stop a forward by name"
+purposes = [
+  "Close the SSH forward named buildbox",
+  "Take down the SSH tunnel for the staging engine's Docker socket",
+  "Stop the SSH forward for the remote test engine",
+  "Shut down the SSH tunnel to the engine host",
+  "Shut the SSH tunnel to the development engine",
+]
+[[method.not_for]]
+text = "list the open forwards"
+see  = "hero_system_sal.container.engine_forward_list"
+
+[[method]]
+name    = "container_list"
+summary = "── containers ── containers, running only unless all=true"
+purposes = [
+  "Show all containers including stopped ones",
+  "Which containers are currently running?",
+  "Container list returns no containers but I have one running on this engine",
+  "List all containers with their status",
+  "Fetch the container list from the production engine",
+]
+[[method.not_for]]
+text = "inspect one container in detail"
+see  = "hero_system_sal.container.container_inspect"
+
+[[method]]
+name    = "container_inspect"
+summary = "Full detail of one container by id or name"
+purposes = [
+  "Inspect the container named myapp",
+  "Show me the container inspect data",
+  "The container inspect returned an empty response",
+  "Get the full details of container web",
+  "Display the full configuration of container test",
+]
+[[method.not_for]]
+text = "list all containers"
+see  = "hero_system_sal.container.container_list"
+
+[[method]]
+name    = "container_inspect_raw"
+summary = "Raw engine JSON (debug only)"
+purposes = [
+  "Dump the raw JSON of container abc",
+  "Fetch the unprocessed engine response for container abc",
+  "The raw inspect returned malformed JSON",
+  "Get the native Docker JSON for a specific container",
+  "Retrieve the unfiltered metadata of container db-prod",
+]
+[[method.not_for]]
+text = "the typed container detail"
+see  = "hero_system_sal.container.container_inspect"
+
+[[method]]
+name    = "container_stats"
+summary = "~1s sample"
+purposes = [
+  "Show the CPU and memory stats of container web",
+  "How much CPU is container app using?",
+  "Cannot get live stats for container web because it is not running",
+  "I need a live sample of the container's performance",
+  "Get stats for container running in production",
+]
+[[method.not_for]]
+text = "read the container output"
+see  = "hero_system_sal.container.container_logs"
+
+[[method]]
+name    = "container_create"
+summary = "Create a container from an image, optionally start it"
+purposes = [
+  "Create a container from the redis image with a custom mount",
+  "Set up a container with environment variables",
+  "I need a container from the mongo:7 image with environment variables",
+  "Configure a new container with custom mounts",
+  "Run container create with the spec for dev",
+]
+[[method.not_for]]
+text = "create and run it and see its output at once"
+see  = "hero_system_sal.container.container_run"
+
+[[method]]
+name    = "container_create_result"
+summary = "Typed result of a finished container_create"
+purposes = [
+  "Fetch the result of the container create operation",
+  "Did the container create succeed?",
+  "Check the warnings from creating the container",
+  "I want the id of the newly created container",
+  "Wait for the container creation to finish and get its details",
+]
+[[method.not_for]]
+text = "start creating the container"
+see  = "hero_system_sal.container.container_create"
+
+[[method]]
+name    = "container_run"
+summary = "Create and start a container, optionally wait for exit and return its output"
+purposes = [
+  "Run a container from the image and wait for its output",
+  "Execute a container and capture output",
+  "The container run timed out without returning output",
+  "Launch a temporary container to run a script and get its output",
+  "Launch a container from a CI image and wait for exit",
+]
+[[method.not_for]]
+text = "create it without starting"
+see  = "hero_system_sal.container.container_create"
+
+[[method]]
+name    = "container_run_result"
+summary = "Typed result of a finished container_run"
+purposes = [
+  "Get the result of the container run operation",
+  "Was the container run successful?",
+  "My container run exited with error code 1",
+  "Did the container exit with code 0?",
+  "Check the outcome of the container that was launched and waited for",
+]
+[[method.not_for]]
+text = "start the container"
+see  = "hero_system_sal.container.container_run"
+
+[[method]]
+name    = "container_start"
+summary = "False=already running"
+purposes = [
+  "Start the container named web-server",
+  "Can I start a container that is already running?",
+  "Cannot start container db because it is already active",
+  "Activate the database container after the upgrade",
+]
+[[method.not_for]]
+text = "stop it"
+see  = "hero_system_sal.container.container_stop"
+
+[[method]]
+name    = "container_stop"
+summary = "False=already stopped"
+purposes = [
+  "Stop the container named database",
+  "Give me a way to stop the container",
+  "The container stop returned false because it is already stopped",
+  "Shut down the container gracefully",
+  "Halt the web container for scheduled maintenance",
+]
+[[method.not_for]]
+text = "kill it immediately with a signal"
+see  = "hero_system_sal.container.container_kill"
+
+[[method]]
+name    = "container_restart"
+summary = "Stop then start"
+purposes = [
+  "Restart the container named api-gateway",
+  "Can I restart a container and wait for it?",
+  "The container restart failed because the container was not found",
+  "Reboot the container after config change",
+  "Reboot the database container after a crash",
+]
+[[method.not_for]]
+text = "only stop it"
+see  = "hero_system_sal.container.container_stop"
+
+[[method]]
+name    = "container_kill"
+summary = "Signal a container"
+purposes = [
+  "Kill the container named zombie-process",
+  "Force kill the container that is not responding",
+  "The container kill returned false because the container is not running",
+  "Forcefully terminate the container process",
+  "Terminate the container by sending a SIGKILL",
+]
+[[method.not_for]]
+text = "stop it gracefully with a timeout"
+see  = "hero_system_sal.container.container_stop"
+
+[[method]]
+name    = "container_pause"
+summary = "Freeze all processes"
+purposes = [
+  "Pause the container named database",
+  "Can I pause a running container?",
+  "Cannot freeze the database container because it is stopped",
+  "Suspend the container to take a snapshot",
+  "Freeze the web container so I can take a snapshot",
+]
+[[method.not_for]]
+text = "stop the container"
+see  = "hero_system_sal.container.container_stop"
+
+[[method]]
+name    = "container_unpause"
+summary = "Resume a paused container"
+purposes = [
+  "Unpause the container named database",
+  "Can I unpause a container that was frozen?",
+  "The container unpause returned false because the container was not paused",
+  "Unfreeze the database container after the backup completed",
+  "Restore the frozen container to running state",
+]
+[[method.not_for]]
+text = "start a stopped container"
+see  = "hero_system_sal.container.container_start"
+
+[[method]]
+name    = "container_remove"
+summary = "Delete a container"
+purposes = [
+  "Remove the container named temp-build",
+  "Force remove the running container named dev",
+  "The container remove failed because the container is in use",
+  "Force remove container web for cleanup",
+]
+[[method.not_for]]
+text = "stop the container but keep it"
+see  = "hero_system_sal.container.container_stop"
+[[method.not_for]]
+text = "remove all stopped containers at once"
+see  = "hero_system_sal.container.container_prune"
+
+[[method]]
+name    = "container_logs"
+summary = "Stdout and stderr, optionally last N lines"
+purposes = [
+  "Show the logs of container api-gateway",
+  "What are the recent logs of container db?",
+  "The container logs are empty even though the container is running",
+  "Fetch the logs from the container that crashed",
+  "Get logs for container with id a1b2c3",
+]
+[[method.not_for]]
+text = "resource usage of the container"
+see  = "hero_system_sal.container.container_stats"
+
+[[method]]
+name    = "container_prune"
+summary = "Removes stopped containers"
+purposes = [
+  "Prune all stopped containers on this engine",
+  "Can I remove all stopped containers at once?",
+  "The container prune returned an error about a container in use",
+  "Free up space by pruning stopped containers",
+  "Free up disk space by removing every stopped container on the engine",
+]
+[[method.not_for]]
+text = "delete one named container"
+see  = "hero_system_sal.container.container_remove"
+[[method.not_for]]
+text = "remove unused images"
+see  = "hero_system_sal.container.image_prune"
+
+[[method]]
+name    = "container_exec"
+summary = "Run a command inside a running container, no shell"
+purposes = [
+  "Execute a command inside the container named app",
+  "Can I run a bash command inside a container?",
+  "Cannot run command in container api because it is not active",
+  "Start a shell process in container app for diagnostics",
+  "Exec a command in container web",
+]
+[[method.not_for]]
+text = "run a command on the host"
+see  = "hero_system_sal.cmd.cmd_exec"
+
+[[method]]
+name    = "container_exec_result"
+summary = "Typed result of a finished container_exec"
+purposes = [
+  "Get the exec result from the async call",
+  "What exit code did the command inside the container produce?",
+  "The exec result shows a non-zero exit code",
+  "Obtain the exec command output",
+  "Did the command I ran in the running container complete?",
+]
+[[method.not_for]]
+text = "start the command"
+see  = "hero_system_sal.container.container_exec"
+
+[[method]]
+name    = "container_export"
+summary = "Write a container's filesystem to a tar file"
+purposes = [
+  "Back up the container's root filesystem to a tar file on the host",
+  "Save the entire container filesystem as a tar archive for migration",
+  "Create a tar archive of the container to move it to another host",
+  "get a backup of the container root filesystem as a tar",
+  "export container abc123 to /tmp/backup.tar.gz",
+]
+[[method.not_for]]
+text = "save the container as a reusable image"
+see  = "hero_system_sal.container.container_commit"
+
+[[method]]
+name    = "container_export_result"
+summary = "Typed result of a finished container_export"
+purposes = [
+  "What is the location of the tar file from my container export?",
+  "Where was the container export saved on the host filesystem?",
+  "The container export finished but I cannot locate the output file",
+  "Show me the file path of the container backup I just made",
+  "Can you give me the checksum of the container export?",
+]
+[[method.not_for]]
+text = "start the export"
+see  = "hero_system_sal.container.container_export"
+
+[[method]]
+name    = "container_archive_get"
+summary = "Copy a path out of a container into a tar on the host"
+purposes = [
+  "extract /var/log from my container into a tar file",
+  "Extract a configuration file from container and save it to my host",
+  "I need logs from a container that is no longer running",
+  "get the config files out of the container and onto my host",
+  "Retrieve the log files from container and create a tar archive on the host",
+]
+[[method.not_for]]
+text = "export the whole container filesystem"
+see  = "hero_system_sal.container.container_export"
+
+[[method]]
+name    = "container_archive_get_result"
+summary = "Typed result of a finished container_archive_get"
+purposes = [
+  "show me the result of my archive get operation",
+  "The archive extraction from container web is done but output file missing",
+  "Show the details of the archive that was extracted from the container",
+  "get the archive get result for operation id abc123",
+]
+[[method.not_for]]
+text = "start the copy out"
+see  = "hero_system_sal.container.container_archive_get"
+
+[[method]]
+name    = "container_archive_put"
+summary = "Unpack a host tar into a directory inside a container"
+purposes = [
+  "upload a tar file into the /data directory of my container",
+  "I want to upload a tar of my application into the container's working directory",
+  "I have a tar file on my host that needs to be inside the container",
+  "push my application files into the container's /app folder",
+  "Push a compressed folder from my host into the container",
+]
+[[method.not_for]]
+text = "copy files out of a container"
+see  = "hero_system_sal.container.container_archive_get"
+
+[[method]]
+name    = "container_archive_put_result"
+summary = "Typed result of a finished container_archive_put"
+purposes = [
+  "Is my file upload into the container complete?",
+  "My file copy into the container finished but I'm not sure it succeeded",
+  "On which host is the uploaded archive?",
+  "Where is the file from my archive put?",
+]
+[[method.not_for]]
+text = "start the copy in"
+see  = "hero_system_sal.container.container_archive_put"
+
+[[method]]
+name    = "container_commit"
+summary = "Save a container as an image"
+purposes = [
+  "save my container as a new image called myapp:v2",
+  "how do I create an image from a running container?",
+  "I made changes inside a container and want to preserve them as an image",
+  "commit the current state of my container to a reusable image",
+  "Save the current state of my running container as a new image",
+]
+[[method.not_for]]
+text = "duplicate the container itself"
+see  = "hero_system_sal.container.container_clone"
+
+[[method]]
+name    = "container_clone"
+summary = "Duplicate a container with fresh hostname, IP and ports"
+purposes = [
+  "duplicate my production container into a staging copy",
+  "how can I make an exact copy of a container with a new name?",
+  "I need a clone of my running container for testing without affecting the original",
+  "spin up a copy of container web1 as web2 with different ports",
+  "make a copy of my container with a different hostname",
+]
+[[method.not_for]]
+text = "save the container as an image"
+see  = "hero_system_sal.container.container_commit"
+
+[[method]]
+name    = "container_clone_result"
+summary = "Typed result of a finished container_clone"
+purposes = [
+  "show me the details of my cloned container",
+  "what is the ID and IP of the new container from my clone request?",
+  "the clone operation finished but I cannot find the new container",
+  "Display the hostname of the cloned container",
+  "Where is the new container from my duplicate request?",
+]
+[[method.not_for]]
+text = "start the clone"
+see  = "hero_system_sal.container.container_clone"
+
+[[method]]
+name    = "image_list"
+summary = "── images ── images, intermediate ones only with all=true"
+purposes = [
+  "list all images on my local docker engine",
+  "I want to see all images on my engine",
+  "which images are the largest on this machine?",
+  "see all docker images with their sizes",
+  "List the Docker images that have the tag 'production'",
+]
+[[method.not_for]]
+text = "detail of one image"
+see  = "hero_system_sal.container.image_inspect"
+
+[[method]]
+name    = "image_inspect"
+summary = "Detail of one image"
+purposes = [
+  "check the environment variables of image python:3.9",
+  "inspect image ubuntu:22.04 to get its architecture and cmd",
+]
+[[method.not_for]]
+text = "list all images"
+see  = "hero_system_sal.container.image_list"
+
+[[method]]
+name    = "image_inspect_raw"
+summary = "Raw engine JSON (debug only)"
+purposes = [
+  "give me the raw JSON of image myimage:tag",
+  "fetch the raw JSON output of an image",
+  "dump the full JSON of image myimage",
+  "get the unprocessed JSON of image alpine:latest for debugging",
+  "export the raw image data as JSON",
+]
+[[method.not_for]]
+text = "the typed image detail"
+see  = "hero_system_sal.container.image_inspect"
+
+[[method]]
+name    = "image_pull"
+summary = "Download an image from its registry"
+purposes = [
+  "download the alpine image from the registry",
+  "Pull the nginx:alpine image from Docker Hub",
+  "the image I want is missing, fetch it from the registry",
+  "get image python:3.11-slim onto this machine",
+  "Fetch the image from my private registry using the stored credentials",
+]
+[[method.not_for]]
+text = "upload an image"
+see  = "hero_system_sal.container.image_push"
+
+[[method]]
+name    = "image_pull_result"
+summary = "Typed result of a finished image_pull"
+purposes = [
+  "check if my image pull succeeded",
+  "was the image pulled successfully and what is its digest?",
+  "the pull finished but I do not see the image in the list",
+  "Display the image ID of the pulled image",
+  "Display the details of the image that was pulled",
+]
+[[method.not_for]]
+text = "start the pull"
+see  = "hero_system_sal.container.image_pull"
+
+[[method]]
+name    = "image_push"
+summary = "Upload an image to its registry"
+purposes = [
+  "Push the custom build image to the internal registry",
+  "how do I upload an image to a remote registry?",
+  "I built an image locally and need to share it via a registry",
+  "upload image myregistry.com/myapp:v1 to the registry",
+  "send my image to the remote repository",
+]
+[[method.not_for]]
+text = "download an image"
+see  = "hero_system_sal.container.image_pull"
+
+[[method]]
+name    = "image_push_result"
+summary = "Typed result of a finished image_push"
+purposes = [
+  "confirm my image push completed",
+  "what is the digest of the pushed image?",
+  "the push command finished but I am not sure it uploaded correctly",
+  "Display the digest of the pushed image",
+  "What is the image identifier of the completed upload?",
+]
+[[method.not_for]]
+text = "start the push"
+see  = "hero_system_sal.container.image_push"
+
+[[method]]
+name    = "image_tag"
+summary = "Add repo:tag to an image"
+purposes = [
+  "tag my local image myapp:latest as myapp:v2",
+  "how do I give an image a new tag?",
+  "I have an image but it does not have the tag I need",
+  "give my image a version alias called stable",
+  "tag image ubuntu:22.04 as myrepo/ubuntu:22.04-fixed",
+]
+[[method.not_for]]
+text = "build a new image"
+see  = "hero_system_sal.container.image_build"
+
+[[method]]
+name    = "image_remove"
+summary = "Deleted ids"
+purposes = [
+  "Remove the outdated ubuntu image to free space on the engine",
+  "remove the unnecessary images to free storage",
+  "get rid of outdated images to reclaim disk space",
+  "Remove the dangling image that has no tags",
+]
+[[method.not_for]]
+text = "remove unused images in bulk"
+see  = "hero_system_sal.container.image_prune"
+
+[[method]]
+name    = "image_save"
+summary = "Write images to a docker-archive tar"
+purposes = [
+  "save image alpine:3.20 to a tar file",
+  "write my image to a tar archive for backup",
+  "package my image into a file to move it offline",
+  "create a portable tar archive of my images",
+  "backup multiple images into one archive",
+]
+[[method.not_for]]
+text = "load images from a tar"
+see  = "hero_system_sal.container.image_load"
+
+[[method]]
+name    = "image_save_result"
+summary = "Typed result of a finished image_save"
+purposes = [
+  "Is my image save to a tar file complete?",
+  "tell me where the saved image file is",
+  "I need the location of the tar archive with saved images",
+  "Display the file info for the saved image archive",
+]
+[[method.not_for]]
+text = "start the save"
+see  = "hero_system_sal.container.image_save"
+
+[[method]]
+name    = "image_load"
+summary = "Load images from a docker-archive tar"
+purposes = [
+  "load images from /tmp/images.tar",
+  "how do I import a docker image from a tar file?",
+  "import a tar archive of images into the engine",
+  "restore my images from the backup archive into the engine",
+  "Import the docker archive from the network share",
+]
+[[method.not_for]]
+text = "save images to a tar"
+see  = "hero_system_sal.container.image_save"
+
+[[method]]
+name    = "image_load_result"
+summary = "Image references loaded"
+purposes = [
+  "show me which images were loaded from the tar",
+  "what image references were imported from the archive?",
+  "the import completed, list the images that were added",
+  "Show me which images were imported from the tar",
+  "list the images that were loaded from the tar file",
+]
+[[method.not_for]]
+text = "start the load"
+see  = "hero_system_sal.container.image_load"
+
+[[method]]
+name    = "image_import"
+summary = "Create an image from a root filesystem tar"
+purposes = [
+  "import a rootfs tar as a new image called mybase:1",
+  "how do I create a docker image from a root filesystem archive?",
+  "I have a tar of a Linux root filesystem and want to use it as a docker image",
+  "turn my rootfs.tar.gz into a runnable docker image",
+  "package my rootfs.tar as a docker image named device:1",
+]
+[[method.not_for]]
+text = "load a docker-archive tar"
+see  = "hero_system_sal.container.image_load"
+
+[[method]]
+name    = "image_import_result"
+summary = "Typed result of a finished image_import"
+purposes = [
+  "check the result of my image import",
+  "what is the image ID and size of the imported image?",
+  "check the size of the image from the rootfs import",
+  "I loaded a rootfs tar, what is the new image's ID?",
+  "show me what image was created from the rootfs tar",
+]
+[[method.not_for]]
+text = "start the import"
+see  = "hero_system_sal.container.image_import"
+
+[[method]]
+name    = "image_build"
+summary = "Build an image from a Dockerfile and context directory"
+purposes = [
+  "build the web-app image from the project root",
+  "create a docker image from source code",
+  "docker build keeps failing on the context path",
+  "turn the Dockerfile in /project into a docker image",
+  "compile the docker image using the source in /project",
+]
+[[method.not_for]]
+text = "pull a ready image from a registry"
+see  = "hero_system_sal.container.image_pull"
+[[method.not_for]]
+text = "build the Hero solution images"
+see  = "hero_system_sal.container.solution_build"
+
+[[method]]
+name    = "image_build_result"
+summary = "Typed result of a finished image_build"
+purposes = [
+  "the image build is finished, show me the output",
+  "what is the size of the image from the build?",
+  "I want the image details from the completed build",
+  "has the image from the build been created?",
+  "the compilation is complete, I need the image details",
+]
+[[method.not_for]]
+text = "start the build"
+see  = "hero_system_sal.container.image_build"
+
+[[method]]
+name    = "image_prune"
+summary = "Removes dangling images"
+purposes = [
+  "prune all dangling docker images",
+  "how much space will pruning dangling images free?",
+  "disk is full because of dangling images",
+  "clean up unused docker images to free space",
+  "remove all unused docker images",
+]
+[[method.not_for]]
+text = "delete one specific image"
+see  = "hero_system_sal.container.image_remove"
+
+[[method]]
+name    = "volume_list"
+summary = "── volumes & networks ── volumes of the engine"
+purposes = [
+  "List all volumes on the engine",
+  "which volumes exist on this host?",
+  "what volumes are on the engine?",
+  "I need to find a volume named data-vol, list all volumes",
+]
+[[method.not_for]]
+text = "create a volume"
+see  = "hero_system_sal.container.volume_create"
+
+[[method]]
+name    = "volume_create"
+summary = "Create a named volume"
+purposes = [
+  "create a volume named data-vol",
+  "how do I create a named docker volume?",
+  "my container can't find the volume data-vol",
+  "I need a persistent volume for my database",
+  "make a new volume called logs-volume",
+]
+[[method.not_for]]
+text = "list volumes"
+see  = "hero_system_sal.container.volume_list"
+
+[[method]]
+name    = "volume_remove"
+summary = "Delete a named volume and its data"
+purposes = [
+  "delete the volume old-logs",
+  "can I remove a volume that is still in use?",
+  "volume removal fails because container is attached",
+  "I want to remove the volume data-vol and its data",
+  "force delete the volume temp-data",
+]
+[[method.not_for]]
+text = "prune stopped containers"
+see  = "hero_system_sal.container.container_prune"
+
+[[method]]
+name    = "network_list"
+summary = "Networks of the engine"
+purposes = [
+  "the network I need is not in the list, check all networks",
+  "what networks are available?",
+  "check the available networks to see if the default bridge is there",
+  "I need to see the list of networks to find the right one",
+]
+[[method.not_for]]
+text = "create a network"
+see  = "hero_system_sal.container.network_create"
+
+[[method]]
+name    = "network_create"
+summary = "Create a container network, optionally internal or with a CIDR subnet"
+purposes = [
+  "set up a new bridge network named app-net for my services",
+  "how do I create an isolated docker network?",
+  "containers can't communicate, need a network",
+  "make a network called backend with subnet 10.0.0.0/16",
+  "create the network backend with CIDR 172.20.0.0/16",
+]
+[[method.not_for]]
+text = "list networks"
+see  = "hero_system_sal.container.network_list"
+
+[[method]]
+name    = "network_remove"
+summary = "Delete a network"
+purposes = [
+  "remove the network old-net",
+  "why can't I delete this network?",
+  "the network test-net won't delete, says still in use but it's not",
+  "I want to delete the unused network test-net",
+  "get rid of the unused network legacy-bridge",
+]
+[[method.not_for]]
+text = "remove a volume"
+see  = "hero_system_sal.container.volume_remove"
+
+[[method]]
+name    = "solution_services"
+summary = "── solutions ── refresh=bypass 10m cache"
+purposes = [
+  "list all solution services available",
+  "what services are included in the core solution image?",
+  "I can't find the service I need for my solution",
+  "tell me which services are available for my solution build",
+  "refresh the list of available solution services",
+]
+[[method.not_for]]
+text = "the status of the last solution build"
+see  = "hero_system_sal.container.solution_status"
+
+[[method]]
+name    = "solution_build"
+summary = "Starts/returns container_solutions_builder run"
+purposes = [
+  "build a hero solution with core and my-custom service",
+  "start a build for the solution with production flags",
+  "initiate a solution build with core services",
+  "compile the solution with UPX packing for release",
+  "assemble the solution with core and repo services",
+]
+[[method.not_for]]
+text = "run a box from a built image"
+see  = "hero_system_sal.container.solution_start"
+[[method.not_for]]
+text = "build one ordinary Dockerfile image"
+see  = "hero_system_sal.container.image_build"
+
+[[method]]
+name    = "solution_status"
+summary = "Latest build run, history and which solution images exist"
+purposes = [
+  "what is the current state of the solution build process?",
+  "is my solution build done yet?",
+  "the solution build seems stuck, check status",
+  "check if the solution images are built and list previous runs",
+  "get the solution build status from the docker engine",
+]
+[[method.not_for]]
+text = "start a new build"
+see  = "hero_system_sal.container.solution_build"
+
+[[method]]
+name    = "solution_forget"
+summary = "?=all"
+purposes = [
+  "forget the current solution build run",
+  "how do I stop a running solution build?",
+  "cancel the stuck solution build run without deleting images",
+  "I need to stop the build but keep the images already built",
+  "stop the build run with id abc123 and keep the images",
+]
+[[method.not_for]]
+text = "see the build status"
+see  = "hero_system_sal.container.solution_status"
+
+[[method]]
+name    = "solution_start"
+summary = "Run a box (container) from a Hero solution image"
+purposes = [
+  "start a solution box from the my-solution image",
+  "create and start a container from the solution image my-app",
+  "the solution box is not running",
+  "I want to start my solution as a container with a router",
+  "launch a solution box named test-box from the my-solution image",
+]
+[[method.not_for]]
+text = "build the images first"
+see  = "hero_system_sal.container.solution_build"
+[[method.not_for]]
+text = "start an ordinary container"
+see  = "hero_system_sal.container.container_run"
+
+[[method]]
+name    = "solution_start_result"
+summary = "Typed result of a finished solution_start"
+purposes = [
+  "get the result of the solution start op",
+  "did the solution box start successfully?",
+  "the solution box is missing, check start result",
+  "I want to see the details of the started solution box",
+  "check if the solution launch op 8f9a2b finished and give me the box details",
+]
+[[method.not_for]]
+text = "start the box"
+see  = "hero_system_sal.container.solution_start"
+
+[[method]]
+name    = "solution_export"
+summary = "Export a solution box or image to a tgz file"
+purposes = [
+  "export the solution box my-box to a file",
+  "how do I export a hero solution to a tgz?",
+  "I need to save the solution for transfer",
+  "save the solution image as a tgz for backup",
+  "create a tgz backup of the solution box my-box",
+]
+[[method.not_for]]
+text = "import a solution tgz"
+see  = "hero_system_sal.container.solution_import"
+
+[[method]]
+name    = "solution_export_result"
+summary = "Typed result of a finished solution_export"
+purposes = [
+  "the export op 123 finished, what is the file path and checksum?",
+  "is the solution export complete?",
+  "export file is missing, check result",
+  "Is the solution export to tgz complete? Give me the file path",
+]
+[[method.not_for]]
+text = "start the export"
+see  = "hero_system_sal.container.solution_export"
+
+[[method]]
+name    = "solution_import"
+summary = "Import a solution tgz from a path or URL"
+purposes = [
+  "import the solution from /tmp/mysolution.tgz",
+  "load a solution archive from a local file into the engine",
+  "the solution import from URL errored, retry with a local file",
+  "fetch a solution archive from a URL and load it",
+  "download the solution from https://example.com/sol.tgz and add it to the engine",
+]
+[[method.not_for]]
+text = "export a box"
+see  = "hero_system_sal.container.solution_export"
+
+[[method]]
+name    = "solution_import_result"
+summary = "Image references imported"
+purposes = [
+  "which images were imported?",
+  "the solution import succeeded but I cannot find the images",
+  "show me the references of the images that were loaded",
+  "what images were loaded from the solution archive?",
+]
+[[method.not_for]]
+text = "start the import"
+see  = "hero_system_sal.container.solution_import"
+
+[[method]]
+name    = "solution_stage"
+summary = "ASYNC→solution_stage_result"
+purposes = [
+  "run the stage compile for the solution",
+  "tell me about the solution build stage",
+  "the compile stage of the solution build exceeded the time limit",
+  "run just the compile step of the solution build",
+  "run the download step of the solution build",
+]
+[[method.not_for]]
+text = "run a whole solution build"
+see  = "hero_system_sal.container.solution_build"
+
+[[method]]
+name    = "solution_stage_result"
+summary = "Typed result of a finished solution_stage"
+purposes = [
+  "get the stage result for op 123",
+  "did the compile stage finish? I need the error message if it failed",
+  "stage result shows error",
+  "Display the stage result with error details",
+  "fetch the status of stage a1b2c3",
+]
+[[method.not_for]]
+text = "start a stage"
+see  = "hero_system_sal.container.solution_stage"

@@ -1,0 +1,23 @@
+# hero_system_sal.op — RPCs
+
+service OpService {
+  version:     "0.1.0"
+  description: "Operation registry: list, inspect, wait, cancel, keep, stream and archive."
+
+  # ── live ops ──
+  op_list(filter: OpFilter)          -> [OpInfo] @readonly  # memory only; use op_archive_find for archived
+  op_get(op_id: str)                 -> OpInfo @readonly  # memory else OSIS archive
+  op_wait(req: OpWaitReq)            -> OpInfo     # memory only
+  op_cancel(op_id: str)              -> OpInfo     # memory only
+  op_keep(req: OpKeepReq)            -> OpInfo     # archive the op when it finishes (keep=true) or drop its archive
+  op_delete(op_id: str)              -> bool       # conflict while running
+  op_logs(req: OpLogsReq)            -> OpLogPage @readonly  # memory else archive
+  op_stats()                         -> OpStats @readonly  # how many ops run, wait and finished; log buffer size
+
+  # ── archive (OSIS) ──
+  op_archive_find(q: OpArchiveQuery) -> [OpArchive] @readonly  # search archived ops by kind, state, error, time and text
+  op_archive_get(sid: str)           -> OpArchive @readonly  # one archived op by archive sid
+  op_prune(req: OpPruneReq)          -> u32          # deleted count
+
+  op_events(op_id: str)              -> str @sse(emits = ["op.state", "op.log", "op.progress", "op.item", "op.lagged", "op.done"], filter = "op_id", endpoint = "/api/op/events", done = "op.done")  # SSE stream of one op's state, log and progress events
+}

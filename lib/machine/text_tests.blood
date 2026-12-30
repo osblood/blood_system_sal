@@ -1,0 +1,23 @@
+namespace machine
+
+test "colours and titles go, text stays" {
+    assert strip_ansi("\x1b[1;32mok\x1b[0m done") == "ok done"
+    assert strip_ansi("\x1b]0;title\x07é") == "é"
+    assert strip_ansi("plain") == "plain"
+    assert strip_ansi("cut \x1b[") == "cut "
+}
+
+test "a text is cut between characters" {
+    assert cut("aé", 2) == "a…"
+    assert cut("aé", 3) == "aé"
+}
+
+test "arguments are shown as one would type them" {
+    assert shell_display(["ls", "-l", "a b", "", "it's"]) == "ls -l 'a b' '' 'it'\\''s'"
+}
+
+test "a long secret goes everywhere, a short one where it stands alone" {
+    assert redact("x=hunter22 yhunter22", "hunter22") == "x=*** y***"
+    assert redact("--password ab about u:ab@host", "ab") == "--password *** about u:***@host"
+    assert redact("abc", "") == "abc"
+}

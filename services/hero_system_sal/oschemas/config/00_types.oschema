@@ -1,0 +1,55 @@
+# hero_system_sal.config — SAL settings types
+
+# duration_s=s | duration_ms=ms | path_list=JSON array or CSV
+ConfigType = "u32" | "u64" | "bool" | "str" | "duration_s" | "duration_ms" | "bytes" | "path_list" | "log_level"
+
+# cache=$PATH_VAR/hero_system_sal/config_cache.json
+ConfigSource = "osis" | "cache" | "defaults"
+
+# One tunable setting with default, override and limits
+ConfigEntry = {
+  key:             str         # dotted name, e.g. "path.allow"
+  type:            ConfigType  # value type
+  value:           str         # override or default
+  default:         str         # built-in value
+  overridden:      bool        # true=value differs from default by an override
+  min?:            str         # lower bound; ?=none
+  max?:            str         # upper bound; ?=none
+  live:            bool        # false=restart required
+  pending_restart: bool        # true=changed but not yet in force
+  description:     str         # what it controls
+}
+
+# Set one setting
+ConfigSetReq = {
+  key:   str  # dotted name from config_list
+  value: str  # default value removes override
+  note?: str  # why, kept with the override
+}
+
+# Durations in ms.
+SalConfig = {
+  op_retention_ms:          u64              # ms (op.retention_s)
+  op_error_retention_ms:    u64              # ms (op.error_retention_s)
+  op_retention_max_ms:      u64              # ms (op.retention_max_s)
+  op_max_finished:          u32              # finished ops kept in memory
+  op_archive_max_age_ms:    u64              # ms; 0=never prune (op.archive_max_age_d)
+  op_archive_chunk_lines:   u32              # log lines per archive chunk
+  op_archive_retry_ms:      u64              # ms (op.archive_retry_s)
+  op_spool_flush_ms:        u64              # ms
+  op_log_max_lines:         u32              # per-op log line cap
+  op_log_max_bytes:         u64              # bytes
+  op_log_total_bytes:       u64              # bytes
+  op_log_pinned_lines:      u32              # first lines never evicted
+  runtime_blocking_threads: u32              # restart key
+  exec_kill_grace_ms:       u64              # ms
+  cmd_default_timeout_ms:   u64              # ms
+  cmd_max_timeout_ms:       u64              # ms
+  cmd_max_output_bytes:     u64              # bytes
+  concurrency:              {str: u32}       # max ops/domain
+  path_allow:               [str]            # []=none allowed
+  path_deny:                [str]            # always incl. built-ins
+  rpc_max_body_bytes:       u64              # bytes; restart key
+  log_level:                shared:LogLevel  # service log verbosity
+  source:                   ConfigSource     # where these came from
+}

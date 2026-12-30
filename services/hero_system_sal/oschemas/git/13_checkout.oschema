@@ -1,0 +1,34 @@
+# hero_system_sal.git — checkout paths & patch apply
+
+service GitServiceCheckout {
+  description: "Restore work-tree paths and apply unified diffs."
+
+  checkout_paths(input: GitCheckoutPathsReq) -> [str]  # returns paths written
+  patch_apply(input: GitPatchApplyReq)       -> [str]  # returns paths touched
+}
+
+# Restore files from a revision or the index into the work tree
+GitCheckoutPathsReq = {
+  at:              GitAt  # repository
+  lease?:          str    # ?=wait <=30s
+  source?:         str    # rev; ?=index
+  paths?:          [str]  # rel to at.path; ?=all in scope
+  scope?:          GitScope
+  worktree_only?:  bool   # keep index untouched; ?=false
+  delete_missing?: bool   # ?=false
+}
+
+# where a patch lands: worktree, index, or both
+GitApplyTarget = "worktree" | "index" | "both"
+
+# Apply a unified diff
+GitPatchApplyReq = {
+  at:       GitAt           # repository
+  lease?:   str             # ?=wait <=30s
+  patch:    str             # unified diff
+  reverse?: bool            # -R; ?=false
+  check?:   bool            # dry-run; ?=false
+  target?:  GitApplyTarget  # ?="worktree"
+  recount?: bool            # --recount; ?=false
+  within?:  [str]           # --include dirs rel to root
+}

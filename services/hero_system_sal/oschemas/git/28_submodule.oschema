@@ -1,0 +1,44 @@
+# hero_system_sal.git — submodules
+
+service GitServiceSubmodule {
+  description: "List, inspect, update and sync .gitmodules submodules."
+
+  submodule_list(input: GitAt)                   -> [GitSubmodule]        # submodules from .gitmodules
+  submodule_status(input: GitSubmoduleStatusReq) -> [GitSubmoduleStatus]  # up_to_date, modified or dirty per submodule
+  submodule_update(input: GitSubmoduleUpdateReq) -> bool                  # update (and with init=true initialise) submodules
+  submodule_sync(input: GitPathsReq)             -> bool                  # copy .gitmodules urls into config
+}
+
+# A submodule from .gitmodules with its path, url, recorded commit and initialised flag
+GitSubmodule = {
+  name:        str
+  path:        str  # rel to root
+  url:         str
+  branch?:     str
+  head_id?:    str
+  workdir_id?: str
+  initialized: bool
+}
+
+# Which submodules to inspect
+GitSubmoduleStatusReq = {
+  at:     GitAt  # repository
+  paths?: [str]  # ?=all
+}
+
+# modified=HEAD mismatch | dirty=uncommitted tracked changes (wins over modified)
+GitSubmoduleState = "uninitialized" | "not_checked_out" | "up_to_date" | "modified" | "dirty"
+
+# State of one submodule
+GitSubmoduleStatus = {
+  path:  str  # rel to root
+  state: GitSubmoduleState
+}
+
+# Which submodules to update; init=true initialises them first
+GitSubmoduleUpdateReq = {
+  at:     GitAt  # repository
+  lease?: str    # ?=wait <=30s
+  paths?: [str]  # rel to at.path; ?=all
+  init?:  bool   # ?=false
+}

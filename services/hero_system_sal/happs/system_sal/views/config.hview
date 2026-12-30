@@ -1,0 +1,109 @@
+# Config: view and override hero_system_sal settings via hero_system_sal.config.
+view config "Config"
+
+import "widgets/shell"
+
+use hero_system_sal.config
+
+state selected_key: string = ""
+state edit_value: string = ""
+state edit_note: string = ""
+
+query cfg_list_q = hero_system_sal.config.config_list()
+query cfg_get_q = hero_system_sal.config.config_get()
+
+let entries = cfg_list_q.?value.orValue([])
+let cfg_from = string(cfg_get_q.?value.?source.orValue("defaults"))
+let cfg_source = (cfg_from == "osis" ? "saved changes" : cfg_from)
+let overridden_n = entries.filter(e, e.overridden).size()
+let restart_n = entries.filter(e, e.pending_restart).size()
+
+action save_cfg = call hero_system_sal.config.config_set(req={
+    key = selected_key,
+    value = edit_value,
+    note = edit_note
+})
+    confirm {title="Save " + selected_key + "?", effect="Saves the new value; it takes effect at once and replaces the old one.", verb="Save"}
+    on ok
+        toast success ("Updated " + selected_key)
+        set edit_note = ""
+        reload cfg_list_q
+        reload cfg_get_q
+    on err: toast danger err.message
+
+action reset_one(k: string) = call hero_system_sal.config.config_reset(key=k)
+    confirm {title="Reset " + k + " to its default?", effect="Drops your value for this setting and uses the built-in default again.", verb="Reset"}
+    on ok
+        toast success ("Reset " + k)
+        reload cfg_list_q
+        reload cfg_get_q
+    on err: toast danger err.message
+
+action reset_all = call hero_system_sal.config.config_reset_all()
+    confirm {title="Remove all SAL configuration overrides and restore built-in defaults?", effect="Drops every value you set; all settings go back to their built-in defaults.", verb="Reset all"}
+    on ok
+        toast success ("Reset " + string(result) + " overrides")
+        reload cfg_list_q
+        reload cfg_get_q
+    on err: toast danger err.message
+
+SystemShell page="config"
+    PageHead "SAL Configuration" sub="Built-in defaults, with your saved changes"
+        Button "Reset All Overrides" size=sm tone=danger disabled=(overridden_n == 0 || reset_all.running)
+            on click: reset_all()
+        Button "Refresh" size=sm
+            on click
+                reload cfg_list_q
+                reload cfg_get_q
+
+    LoadError of=cfg_list_q title="Could not load SAL configuration" method="hero_system_sal.config.config_list" retry=true
+        on retry: reload cfg_list_q
+
+    Dashboard columns=4 min=180
+        StatCard "Settings" value=string(size(entries)) loading=cfg_list_q.loading
+        StatCard "Overridden" value=string(overridden_n) tone=(overridden_n > 0 ? "info" : "") loading=cfg_list_q.loading
+        StatCard "Pending Restart" value=string(restart_n) tone=(restart_n > 0 ? "warning" : "") loading=cfg_list_q.loading
+        StatCard "Source" value=cfg_source loading=cfg_get_q.loading
+
+    Table entries as c key=c.key selected=selected_key
+        on select
+            set selected_key = key
+            set edit_value = entries.filter(x, x.key == key).map(x, x.value).first().orValue("")
+            set edit_note = ""
+        Col "Key" by=c.key
+            Text c.key mono=true weight="medium"
+        Col "Type" by=string(c.type) filter=true width="110px"
+            Badge string(c.type)
+        Col "Value" by=c.value
+            Text c.value mono=true
+        Col "Default" by=c.default
+            Text c.default mono=true tone=mut
+        Col "Status" by=(c.overridden ? "overridden" : "default") filter=true width="130px"
+            Row gap=1
+                if c.overridden
+                    Pill "overridden" tone="info"
+                else
+                    Pill "default" tone="neutral"
+                if c.pending_restart
+                    Pill "restart" tone="warning"
+        Col "Description" by=c.description
+            Text c.description tone=mut
+        Col "" width="90px"
+            if c.overridden
+                Button "Reset" size=sm disabled=reset_one.running
+                    on click: reset_one(k=c.key)
+        empty
+            EmptyState "No configuration entries available"
+
+    if selected_key != ""
+        Card title=("Edit Setting · " + selected_key)
+            Column gap=2
+                Field "Value"
+                    TextInput value<=>edit_value mono=true
+                Field "Note (optional)"
+                    TextInput value<=>edit_note placeholder="Reason for override"
+                Row gap=2 justify=end
+                    Button "Cancel"
+                        on click: set selected_key = ""
+                    Button "Save Override" tone=primary disabled=save_cfg.running
+                        on click: save_cfg()

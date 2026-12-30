@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "container_solution_deploy"
+title  = "Build and start a Hero solution container"
+line   = "Build (optional) and start a Hero solution container image on a local or remote engine, waiting until its Hero router answers on loopback"

@@ -1,0 +1,195 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_system_sal"
+domain  = "btrfs"
+summary = "Btrfs mounts, usage, subvolumes, snapshots and quotas (Linux only)."
+source_hash = "sha256:68f65a7d483f43f065e598ad8a9ba0b71d70fc720244426eed146e71226bcee4"
+
+purposes = [
+  "list every btrfs mount on this machine",
+  "show me how much space the btrfs pool is using",
+  "snapshot the btrfs subvolume before I upgrade",
+  "set a quota on the btrfs subvolume for the build cache",
+  "how do I find which btrfs subvolumes exist on this disk",
+  "can I turn on quotas for a btrfs filesystem that is already mounted",
+  "which btrfs snapshots are taking up the most space",
+  "my btrfs disk says it is full but the files are tiny",
+  "a btrfs subvolume delete finished but the space never came back",
+  "btrfs quota commands fail saying quotas are not enabled",
+  "I want a read-only copy of the btrfs subvolume before the migration",
+  "I need per-subvolume disk limits on the btrfs volume",
+  "make me a copy of a folder on my btrfs disk",
+  "my btrfs drive is full and I cannot tell what is taking the space",
+  "btrfs usage on /var please",
+  "take a btrfs snapshot of the release directory before the Tuesday deploy",
+  "snapshot /home to /home-backup-2024-06-01 on the btrfs volume",
+  "enable btrfs quotas on the /data mount",
+  "script to list btrfs subvolumes and fail if any is over quota",
+  "CI job needs the btrfs snapshot created before the test run",
+]
+
+[[not_for]]
+text = "format a new disk as btrfs"
+see  = ""
+[[not_for]]
+text = "how much free space is left on every disk of this box"
+see  = "hero_system_sal.system.system_disks"
+[[not_for]]
+text = "which folders take the most space in my home directory"
+see  = "hero_system_sal.system.system_space"
+
+[[method]]
+name    = "btrfs_mounts"
+summary = "List the mounted btrfs filesystems with device, uuid, label and subvolume"
+purposes = [
+  "list all the btrfs filesystems mounted on this host",
+  "which btrfs volumes are currently mounted",
+  "I cannot remember where I mounted my btrfs disk",
+  "give me an overview of every btrfs mount point on the server",
+  "our inventory script needs the btrfs mounts with devices and labels",
+]
+[[method.not_for]]
+text = "show disk usage of all ordinary mounted filesystems"
+see  = "hero_system_sal.system.system_disks"
+[[method.not_for]]
+text = "show space used inside one btrfs filesystem"
+see  = "hero_system_sal.btrfs.btrfs_usage"
+
+[[method]]
+name    = "btrfs_usage"
+summary = "Data, metadata and system usage of the filesystem at path"
+purposes = [
+  "show the btrfs space usage for the /data mount",
+  "how much of the btrfs volume at /srv is actually used",
+  "the btrfs space report shows data and metadata almost full",
+  "I want to know how full the btrfs filesystem at /var is",
+  "check btrfs usage on /mnt/backup before the rsync job runs",
+]
+[[method.not_for]]
+text = "list all mounted btrfs filesystems"
+see  = "hero_system_sal.btrfs.btrfs_mounts"
+[[method.not_for]]
+text = "free space on a non-btrfs disk"
+see  = "hero_system_sal.system.system_disks"
+
+[[method]]
+name    = "btrfs_subvolume_list"
+summary = "List the subvolumes under a path with their ids and generations"
+purposes = [
+  "list the btrfs subvolumes under the root filesystem",
+  "what btrfs subvolumes exist inside /home",
+  "there are btrfs subvolumes on this disk I never created",
+  "show me every nested btrfs volume under /mnt with its id",
+  "I cannot find the btrfs volume I created under /var/lib/docker",
+]
+[[method.not_for]]
+text = "details of a single subvolume"
+see  = "hero_system_sal.btrfs.btrfs_subvolume_info"
+
+[[method]]
+name    = "btrfs_subvolume_info"
+summary = "One subvolume's ids, generations and parent"
+purposes = [
+  "show the details of the btrfs subvolume at /home/user",
+  "give me the name and id of the btrfs subvolume at /mnt/backup",
+  "when was the btrfs subvolume at /srv/data created",
+  "what generation number does the btrfs volume at /srv/data have",
+  "tell me the top level id for the btrfs subvolume at /srv/data",
+]
+[[method.not_for]]
+text = "list every subvolume under a path"
+see  = "hero_system_sal.btrfs.btrfs_subvolume_list"
+
+[[method]]
+name    = "btrfs_subvolume_create"
+summary = "Create a subvolume at path"
+purposes = [
+  "create a new btrfs subvolume at /srv/data",
+  "can I make a btrfs subvolume inside a mounted filesystem",
+  "my new directory is a plain folder instead of a btrfs subvolume",
+  "carve out a new btrfs volume under /srv for the project",
+  "make a separate btrfs volume named cache under /var",
+]
+[[method.not_for]]
+text = "take a snapshot copy of a subvolume"
+see  = "hero_system_sal.btrfs.btrfs_snapshot"
+[[method.not_for]]
+text = "create an ordinary folder"
+see  = "hero_system_sal.path.path_mkdir"
+
+[[method]]
+name    = "btrfs_subvolume_delete"
+summary = "Delete a subvolume; the space is reclaimed in the background"
+purposes = [
+  "delete the btrfs subvolume at /srv/old",
+  "how do I remove a btrfs subvolume that is no longer needed",
+  "an old btrfs subvolume is still on the disk taking space",
+  "tear down the btrfs volume at /srv/old",
+  "wipe the btrfs volume under /home/archive from last year",
+]
+[[method.not_for]]
+text = "remove a plain directory tree"
+see  = "hero_system_sal.path.path_remove"
+
+[[method]]
+name    = "btrfs_snapshot"
+summary = "Copy-on-write snapshot of a subvolume"
+purposes = [
+  "take a snapshot of the btrfs subvolume at /home",
+  "can I make a read-only snapshot of a btrfs subvolume",
+  "I forgot to snapshot the btrfs subvolume before the upgrade",
+  "give me a point-in-time copy of the btrfs subvolume at /srv",
+  "clone the btrfs volume at /var/lib/data to /var/lib/data-backup",
+]
+[[method.not_for]]
+text = "create an empty new subvolume"
+see  = "hero_system_sal.btrfs.btrfs_subvolume_create"
+[[method.not_for]]
+text = "copy a folder with files on a non-btrfs disk"
+see  = "hero_system_sal.path.path_copy"
+
+[[method]]
+name    = "btrfs_quota_enable"
+summary = "Turn on quota accounting for the filesystem"
+purposes = [
+  "enable btrfs quotas on the /data filesystem",
+  "how do I turn on quota accounting for a btrfs volume",
+  "btrfs quota reports are empty because quotas were never switched on",
+  "start tracking per-volume usage on the btrfs pool at /mnt/storage",
+  "the btrfs filesystem at /mnt/storage needs usage accounting switched on",
+]
+[[method.not_for]]
+text = "cap the size of one subvolume"
+see  = "hero_system_sal.btrfs.btrfs_quota_limit"
+
+[[method]]
+name    = "btrfs_quota_list"
+summary = "Quota usage and limits of every subvolume; conflict if quotas are off"
+purposes = [
+  "list the btrfs quota groups for the /data volume",
+  "which btrfs quota groups are over their limit",
+  "the btrfs quota listing comes back with an error about quotas being off",
+  "show me the referenced and exclusive bytes for each group on the btrfs volume",
+  "how much space does group 0/256 use on the btrfs volume at /srv",
+]
+[[method.not_for]]
+text = "change a subvolume size limit"
+see  = "hero_system_sal.btrfs.btrfs_quota_limit"
+
+[[method]]
+name    = "btrfs_quota_limit"
+summary = "Cap a subvolume's size; no max_bytes removes the cap"
+purposes = [
+  "set a 20 gigabyte limit on the btrfs subvolume at /home/user",
+  "how do I cap how much space a btrfs subvolume can use",
+  "one btrfs subvolume keeps growing and fills the whole disk",
+  "I want a hard size cap on the build cache btrfs subvolume",
+  "limit the btrfs subvolume at /var/cache to 50 gigabytes",
+]
+[[method.not_for]]
+text = "see current quota usage of subvolumes"
+see  = "hero_system_sal.btrfs.btrfs_quota_list"
+[[method.not_for]]
+text = "cap memory or cpu of a hero user"
+see  = "hero_system_sal.user.user_limits_set"

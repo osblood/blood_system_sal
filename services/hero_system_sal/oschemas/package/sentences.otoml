@@ -1,0 +1,53 @@
+O:
+# What people say when they need this domain, in their own words. Only for finding
+# the domain; what it does is in intent.otoml. Written by AI from intent.otoml.
+format      = "hero.sentences/1"
+module      = "hero_system_sal"
+domain      = "package"
+source_hash = "sha256:3a3b96bd084818a7287626818db5a6bc9038c8604f3aaa98afb2ed663a6c2dd6"
+
+sentences = [
+  "install nginx on the web server",
+  "can you get htop on my laptop?",
+  "is git on this machine?",
+  "remove the old java stuff",
+  "what's the latest version of postgres available?",
+  "update the package list please",
+  "upgrade everything on the server",
+  "did the upgrade finish?",
+  "is redis already installed?",
+  "take out vim, I don't use it",
+  "which package manager does this box use?",
+  "the build box is missing libssl, can you add it?",
+  "show me every package on this machine sorted alphabetically",
+  "did the removal of telnet go through?",
+  "uninstall the old node version from the runner",
+  "refresh the repos, I need the newest index",
+  "whoa the apt upgrade on the db host just finished, did it work?",
+  "is the firewall tool installed on this host?",
+  "find packages matching 'postgres' and show versions",
+  "my son needs the gimp thing, can you put it on",
+  "get rid of the printer driver, it keeps crashing",
+  "sync everything to the latest on the staging box",
+  "did my last install of ruby actually succeed?",
+  "I want the newest build of go on the ci server",
+  "remove the leftover dependencies from the test runner",
+  "upgrade all the things on the mail server pls",
+  "install postgres on the staging box",
+  "is nginx on this machine?",
+  "can you remove that old vim package",
+  "upgrade everything on server two",
+  "search for a redis package",
+  "what packages are installed here",
+  "did the install work?",
+  "uninstall htop over ssh on the build host",
+  "is git already there",
+  "refresh the index before upgrading",
+  "did the removal go through?",
+  "the update finished, anything new?",
+  "get docker onto the test server",
+  "weird, the package still shows up after removing it",
+  "can you check whether the server has curl",
+  "make the production box current with its packages",
+  "find me the package for a pdf reader",
+]
