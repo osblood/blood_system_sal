@@ -1,0 +1,27 @@
+# Write a file, commit it via git.commit_create, and verify git.log and git.status.
+flow sal_test_git_commit_and_log "Commit a file and verify git log and status"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+paths = blood_system_sal.system.system_paths()
+repo = paths.?var.orValue('') + '/' + dir_name
+
+written = blood_system_sal.path.path_write(req={data='hello git sandbox\n', encoding='utf8', mode='overwrite', parents=true, path=repo + '/README.md'})
+    expect written.?size.orValue(0u) > 0u
+
+committed = blood_system_sal.git.commit_create(input={at={path=repo}, author={email='sal-test@example.com', name='SAL Test'}, committer={email='sal-test@example.com', name='SAL Test'}, message='initial test commit', stage='all'})
+    after written
+    expect committed.?commit.orValue('') != ''
+
+commits = blood_system_sal.git.log(input={at={path=repo}, limit=5u})
+    after committed
+    expect size(commits) == 1
+
+st = blood_system_sal.git.status(input={at={path=repo}})
+    after commits
+    expect size(st.?entries.orValue([])) == 0
+
+output commit_sha = committed.?commit.orValue('')
+output commit_count = size(commits)

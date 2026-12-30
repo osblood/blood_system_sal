@@ -1,0 +1,194 @@
+/// Patches: read which files they touch, mend their counts, and apply them.
+namespace sal.git
+
+pub fn Repo.patch(r: Repo, q: GitPatchApplyReq) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    if q.patch.trim() == "" { return [] }
+    let text = if q.recount ?? false { recounted(q.patch) } else { q.patch.clone() }
+    if !text.ends_with("\n") { text.push("\n") }
+    r.need_tree()?
+    let back = q.reverse ?? false
+    let roots = list(q.within)
+    let paths: Vec<str> = []
+    for (old, new) in touched(text) {
+        for p in if back { [new.clone(), old.clone()] } else { [old.clone(), new.clone()] } {
+            if p == "" { continue }
+            if !roots.is_empty() && !inside(p, roots) { fail machine.invalid("the patch touches $p, outside ${std.text.join(roots, ", ")}") }
+            if !paths.contains(p) { paths.push(p.clone()) }
+        }
+    }
+    if paths.is_empty() { fail no_diff(if hunk_before_file(text) is .Some(n) { "invalid hunk header outside patch at line $n; class=Patch (31)" } else { "no patch found; class=Patch (31); code=NotFound (-3)" }) }
+    let args: Vec<str> = ["apply", "--whitespace=nowarn"]
+    if back { args.push("--reverse") }
+    match q.target ?? .Worktree { .Worktree => (), .Index => args.push("--cached"), .Both => args.push("--index") }
+    let check = args.clone()
+    check.push("--check")
+    let s = r.feed(check, std.bytes.of_str(text), Map.new())?
+    if !s.is_good() { fail r.no_patch(text, reason(s.err)) }
+    if !(q.check ?? false) { r.feed(args, std.bytes.of_str(text), Map.new())?.must()? }
+    paths
+}
+priv fn no_diff(why: str) -> machine.Trouble { machine.invalid("not a unified diff: $why") }
+/// Where a hunk stands that belongs to no file.
+priv fn hunk_before_file(text: str) -> Option<u64> {
+    let n: u64 = 0
+    for l in text.split("\n") { n += 1; if l.starts_with("diff --git ") { return .None }; if l.starts_with("@@ -") { return .Some(n) } }
+    .None
+}
+/// What git says, in the words that callers know.
+priv fn Repo.no_patch(r: Repo, text: str, why: str) -> machine.Trouble {
+    let last = "class=Patch (31); code=ApplyFail (-35)"
+    if why.starts_with("corrupt patch at line ") { return no_diff("invalid patch hunk at line ${why[22..why.len()]}; class=Patch (31)") }
+    let what = why.clone()
+    if why.starts_with("patch failed: ") {
+        let place = why.splitn("; ", 2)[0].clone()
+        let at = place.rfind(":") ?? 0
+        what = "hunk at line ${new_start(text, place[14..at].clone(), place[at + 1..place.len()].clone())} did not apply; $last"
+    } else if why.starts_with("invalid path ") { what = "$why; $last" }
+    else if why.ends_with(": No such file or directory") { what = "could not stat '${r.root}/${why.splitn(": ", 2)[0]}': No such file or directory; class=Os (2); code=ApplyFail (-35)" }
+    machine.invalid("the patch does not apply: $what")
+}
+/// Where in the new file the hunk begins that begins at line `old` in the old one.
+priv fn new_start(text: str, path: str, old: str) -> str {
+    let mine = false
+    for l in text.split("\n") {
+        if l.starts_with("+++ ") || l.starts_with("--- ") { if patch_side(l[4..l.len()], "${if l.starts_with("+") { "b" } else { "a" }}/") == path { mine = true } }
+        else if l.starts_with("diff --git ") { mine = false }
+        else if mine && l.starts_with("@@ -") {
+            let f = l[4..l.len()].clone().split(" ")
+            if f.len() > 1 && f[0].splitn(",", 2)[0] == old && f[1].starts_with("+") { return f[1][1..f[1].len()].clone().splitn(",", 2)[0].clone() }
+        }
+    }
+    old.clone()
+}
+priv fn inside(path: str, roots: Vec<str>) -> bool {
+    if path.starts_with("/") { return false }
+    for part in path.split("/") { if part == ".." || part == ".git" { return false } }
+    for raw in roots { let r = cut_end(raw.trim(), "/"); if r == "." || within(path, r) { return true } }
+    false
+}
+
+/// The old and the new name of each file of a patch; "" where there is none. Only what stands under a line of `diff --git` counts.
+pub fn touched(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let lines = text.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        if !lines[i].starts_with("diff --git ") { i += 1; continue }
+        let (old, new) = both_names(lines[i][11..lines[i].len()])
+        i += 1
+        while i < lines.len() && !lines[i].starts_with("diff --git ") && !lines[i].starts_with("@@ ") {
+            let l = lines[i].clone()
+            if l.starts_with("--- ") { old = patch_side(l[4..l.len()], "a/") } else if l.starts_with("+++ ") { new = patch_side(l[4..l.len()], "b/") }
+            else if l.starts_with("rename from ") || l.starts_with("copy from ") { old = unquoted(l.splitn(" ", 3)[2]) }
+            else if l.starts_with("rename to ") || l.starts_with("copy to ") { new = unquoted(l.splitn(" ", 3)[2]) }
+            else if l.starts_with("new file mode ") { old = "" } else if l.starts_with("deleted file mode ") { new = "" }
+            i += 1
+        }
+        // What is in a hunk may look like a header: it is counted off.
+        while i < lines.len() && lines[i].starts_with("@@ -") {
+            let (gone, come) = counts_of(lines[i])
+            i += 1
+            while i < lines.len() && (gone > 0 || come > 0 || lines[i].starts_with("\\")) {
+                let l = lines[i].clone()
+                if l.starts_with("-") { gone = less(gone) } else if l.starts_with("+") { come = less(come) } else if !l.starts_with("\\") { gone = less(gone); come = less(come) }
+                i += 1
+            }
+        }
+        out.push((old, new))
+    }
+    out
+}
+/// `@@ -1,2 +3,4 @@`: how many lines on both sides. Without a number it is one.
+pub fn counts_of(l: str) -> (u64, u64) {
+    let f = l.split(" ")
+    if f.len() < 3 { return (0, 0) }
+    (count_in(f[1]), count_in(f[2]))
+}
+pub fn less(n: u64) -> u64 { if n == 0 { 0 } else { n - 1 } }
+priv fn count_in(s: str) -> u64 { let two = s.split(","); if two.len() > 1 { number(two[1]) ?? 0 } else { 1 } }
+priv fn patch_side(rest: str, front: str) -> str {
+    let p = header_path(rest)
+    if p == "/dev/null" { return "" }
+    p = unquoted(p)
+    if p.starts_with(front) { p[2..p.len()].clone() } else { p }
+}
+/// `a/x b/x`: with a space in the name only this tells where the first ends, that both are the same.
+pub fn both_names(rest: str) -> (str, str) {
+    if rest.starts_with("\"") {
+        let at = rest.find_from("\" ", 1) catch { _ => return ("", "") }
+        return (patch_side(rest[0..at + 1], "a/"), patch_side(rest[at + 2..rest.len()], "b/"))
+    }
+    let half = rest.len() / 2
+    if rest.len() % 2 == 1 && rest.starts_with("a/") && rest[half..rest.len()].starts_with(" b/") { return (rest[2..half].clone(), rest[half + 3..rest.len()].clone()) }
+    let at = rest.find(" b/") catch { _ => return ("", "") }
+    (patch_side(rest[0..at], "a/"), rest[at + 3..rest.len()].clone())
+}
+/// A name as git writes it between quotes when it holds strange letters.
+pub fn unquoted(s: str) -> str {
+    if s.len() < 2 || !s.starts_with("\"") || !s.ends_with("\"") { return s.clone() }
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i < b.len() - 1 {
+        if b[i] != '\\' { out.push(b[i]); i += 1; continue }
+        let c = b[i + 1]
+        if c >= '0' && c <= '3' && i + 3 < b.len() { out.push(((c - '0') * 64) + ((b[i + 2] - '0') * 8) + (b[i + 3] - '0')); i += 4; continue }
+        out.push(match c { 'n' => 10, 't' => 9, 'r' => 13, 'a' => 7, 'b' => 8, 'f' => 12, 'v' => 11, _ => c })
+        i += 2
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The same patch with counts that are right, and with the headers that git needs. A program that writes a patch miscounts easily.
+pub fn recounted(patch: str) -> str {
+    let lines: Vec<str> = [if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() } for l in patch.split("\n")]
+    while !lines.is_empty() && lines[lines.len() - 1].trim() == "" { let _: Option<str> = try lines.pop() }
+    let out = ""
+    let named = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i].clone()
+        if l.starts_with("diff --git ") { named = true; out.push("$l\n"); i += 1; continue }
+        if is_pair(lines, i) {
+            if !named { out.push(made_header(header_path(l[4..l.len()]), header_path(lines[i + 1][4..lines[i + 1].len()]))) }
+            named = false
+            out.push("$l\n${lines[i + 1]}\n")
+            i += 2
+            continue
+        }
+        if !l.starts_with("@@ -") { out.push("$l\n"); i += 1; continue }
+        let (old, new): (u64, u64) = (0, 0)
+        let body = ""
+        let j = i + 1
+        while j < lines.len() {
+            let m = lines[j].clone()
+            if m.starts_with("@@ ") || m.starts_with("diff ") || is_pair(lines, j) { break }
+            if m == "" { m = " " }
+            if m.starts_with(" ") { old += 1; new += 1 } else if m.starts_with("-") { old += 1 } else if m.starts_with("+") { new += 1 } else if !m.starts_with("\\") { break }
+            body.push("$m\n")
+            j += 1
+        }
+        out.push("${counted(l, old, new) ?? l}\n$body")
+        i = j
+    }
+    out
+}
+priv fn is_pair(lines: Vec<str>, i: u64) -> bool { lines[i].starts_with("--- ") && i + 1 < lines.len() && lines[i + 1].starts_with("+++ ") }
+priv fn header_path(rest: str) -> str { rest.splitn("\t", 2)[0].trim() }
+priv fn made_header(old: str, new: str) -> str {
+    let a = if old == "/dev/null" { new.clone() } else { old.clone() }
+    let b = if new == "/dev/null" { old.clone() } else { new.clone() }
+    let kind = if old == "/dev/null" { "new file mode 100644\n" } else if new == "/dev/null" { "deleted file mode 100644\n" } else { "" }
+    if a.starts_with("a/") { a = a[2..a.len()].clone() }
+    if b.starts_with("b/") { b = b[2..b.len()].clone() }
+    "diff --git a/$a b/$b\n$kind"
+}
+priv fn counted(l: str, old: u64, new: u64) -> Option<str> {
+    let rest = l[4..l.len()].clone().splitn(" @@", 2)
+    if rest.len() < 2 { return .None }
+    let two = rest[0].splitn(" +", 2)
+    if two.len() < 2 { return .None }
+    let (a, b) = (two[0].splitn(",", 2)[0].trim(), two[1].splitn(",", 2)[0].trim())
+    if number(a) is .None || number(b) is .None { return .None }
+    .Some("@@ -$a,$old +$b,$new @@${rest[1]}")
+}

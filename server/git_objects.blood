@@ -1,0 +1,283 @@
+/// What git stores: files and folders of a revision, objects as they are, signatures, and an archive.
+namespace sal.git
+
+/// Text when it is text, else base64.
+pub fn text_or_code(data: Vec<u8>) -> (Option<str>, Option<str>) {
+    if (try std.text.from_utf8(data)) is .Ok(t) { (.Some(t), .None) } else { (.None, .Some(std.enc.base64_str(data.view_of(), .Standard))) }
+}
+
+/// One entry of a tree by its path.
+pub fn Repo.entry(r: Repo, tree: str, path: str) -> Option<GitTreeEntry> needs { Tools } fails { machine.Trouble } {
+    // git reads `..` and a double slash its own way: such a path is in no tree.
+    for p in path.split("/") { if p == "" || p == "." || p == ".." { return .None } }
+    let all = entries_of(r.ask(["ls-tree", "-z", "--full-tree", tree.clone(), "--", path.clone()])?)
+    for e in all { if e.path == path { return .Some(e.clone()) } }
+    .None
+}
+
+/// Reads `git ls-tree -z`.
+pub fn entries_of(text: str) -> Vec<GitTreeEntry> {
+    let out: Vec<GitTreeEntry> = []
+    for l in parts_of(text) {
+        let two = l.splitn("\t", 2)
+        let f = two[0].split(" ")
+        if two.len() == 2 && f.len() == 3 { out.push(GitTreeEntry { path: two[1].clone(), mode: octal(f[0]), kind: f[1].clone(), id: f[2].clone() }) }
+    }
+    out
+}
+pub fn octal(s: str) -> u32 { let n: u32 = 0; for b in std.bytes.of_str(s) { if b >= '0' && b <= '7' { n = n * 8 + (b - '0').to_u32() } }; n }
+
+pub fn Repo.blob(r: Repo, rev: str, path: str) -> GitBlob needs { Tools } fails { machine.Trouble } {
+    let tree = r.need_tree_of(rev)?
+    let .Some(e) = r.entry(tree, cut_front(path, "/"))? else { return GitBlob {} }
+    if e.kind != "blob" { fail machine.invalid("'$rev:$path' is not a file") }
+    let data = r.run(["cat-file", "blob", e.id.clone()])?.good()?.out.clone()
+    let size = data.len()
+    let (text, base64) = text_or_code(data)
+    GitBlob { found: true, size, text, base64 }
+}
+
+pub fn Repo.tree_list(r: Repo, rev: str, path: str, deep: bool) -> Vec<GitTreeEntry> needs { Tools } fails { machine.Trouble } {
+    let tree = r.need_tree_of(rev)?
+    let dir = path.trim_matches("/")
+    if dir != "" {
+        let .Some(e) = r.entry(tree, dir)? else { return [] }
+        if e.kind != "tree" { return [] }
+        tree = e.id.clone()
+    }
+    let args: Vec<str> = ["ls-tree", "-z", "--full-tree"]
+    if deep { args.push("-r") }
+    args.push(tree)
+    let out = entries_of(r.ask(args)?)
+    if dir != "" { for i in 0..out.len() { out[i].path = "$dir/${out[i].path}" } }
+    out
+}
+
+pub fn Repo.tree_at(r: Repo, rev: str, path: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let tree = r.need_tree_of(rev)?
+    let at = path.trim_matches("/")
+    if at == "" { return .Some(tree) }
+    if r.entry(tree, at)? is .Some(e) && e.kind == "tree" { .Some(e.id.clone()) } else { .None }
+}
+
+pub fn Repo.object(r: Repo, spec: str) -> GitObject needs { Tools } fails { machine.Trouble } {
+    let id = r.object_of(spec)? ?? { fail failed("revspec '$spec' not found") }
+    let all = r.objects([id.clone()])?
+    if all.is_empty() { fail failed("object not found - no match for id ($id)") }
+    let (text, base64) = text_or_code(all[0].2)
+    GitObject { id, kind: all[0].1.clone(), text, base64 }
+}
+
+/// The id that a file would have, just as it lies there.
+pub fn Repo.hash_of_file(r: Repo, path: str) -> str needs { Tools } fails { machine.Trouble } {
+    let full = if path.starts_with("/") { path.clone() } else { "${r.path}/$path" }
+    let data = std.sys.Fs.read(full) catch { e => fail failed(if e.kind is .NotFound { "could not find '$full' to open: No such file or directory" } else { "error reading file for hashing: ${std.text.trim_end(io_words(e).splitn(" (os error", 2)[0])}" }) }
+    hash_of(data)
+}
+pub fn hash_of(data: Vec<u8>) -> str {
+    let h = std.crypto.Sha1.new()
+    h.update(std.bytes.of_str("blob ${data.len()}\0"))
+    h.update(data.view_of())
+    std.enc.hex_str(h.finish())
+}
+
+/// The commit without its signature is what was signed.
+pub fn Repo.signature(r: Repo, rev: str) -> GitSignature needs { Tools } fails { machine.Trouble } {
+    let text = std.text.from_utf8_lossy(r.objects([r.need_commit(rev)?])?[0].2.view_of())
+    let s = raw_of(text).signature
+    if s == "" { return GitSignature {} }
+    GitSignature { signed: true, kind: .Some(signature_kind(s)), signature: .Some(s), payload: .Some(without_signature(text)) }
+}
+pub fn signature_kind(s: str) -> GitSignatureKind {
+    let t = s.trim_start()
+    if t.starts_with("-----BEGIN PGP SIGNATURE-----") { .Gpg } else if t.starts_with("-----BEGIN SSH SIGNATURE-----") { .Ssh } else if t.starts_with("-----BEGIN SIGNED MESSAGE-----") { .X509 } else { .Unknown }
+}
+pub fn without_signature(text: str) -> str {
+    let end = text.find("\n\n") catch { _ => return text.clone() }
+    let out = ""
+    let inside = false
+    let head = text[0..end].clone()
+    for l in head.split("\n") {
+        if l.starts_with("gpgsig ") { inside = true; continue }
+        if inside && l.starts_with(" ") { continue }
+        inside = false
+        if out != "" { out.push("\n") }
+        out.push(l)
+    }
+    out.push(text[end..text.len()])
+    out
+}
+
+/// A commit in the store only: no name points to it.
+pub fn Repo.commit_tree(r: Repo, q: GitCommitTreeReq) -> str needs { Tools } fails { machine.Trouble } {
+    full_id(q.tree)?
+    let kind = r.run(["cat-file", "-t", q.tree.clone()])?
+    if !kind.is_good() { fail failed("object not found - no match for id (${q.tree})") }
+    if kind.text().trim() != "tree" { fail failed("the requested type does not match the type in the ODB") }
+    let parents: Vec<str> = []
+    for p in list(q.parents) { parents.push(r.need_commit(p)?) }
+    let committer = if q.committer is .Some(c) { timed(c) } else { r.committer(.None)? }
+    let author = if q.author is .Some(a) { timed(a) } else if q.committer is .None { author_beside(committer) } else { committer.clone() }
+    r.write_object("commit", commit_text(q.tree, parents, author, committer, q.message))?
+}
+pub fn commit_text(tree: str, parents: Vec<str>, author: GitPerson, committer: GitPerson, message: str) -> str {
+    let out = "tree $tree\n"
+    for p in parents { out.push("parent $p\n") }
+    "${out}author ${person_line(author)}\ncommitter ${person_line(committer)}\n\n$message"
+}
+/// Without a time, it is now.
+pub fn timed(p: GitPerson) -> GitPerson needs { std.sys.Clock } { if p.time is .None { now_person(p.name, p.email) } else { p.clone() } }
+
+/// The environment goes before the settings, as for git itself.
+pub fn Repo.committer(r: Repo, fallback: Option<GitPerson>) -> GitPerson needs { Tools } fails { machine.Trouble } {
+    let (own, mail) = (r.config("user.name")?, r.config("user.email")?)
+    if own is .None || mail is .None { own = .None; mail = .None }
+    let from_env = variable_of("GIT_COMMITTER_NAME")
+    let name = if from_env is .Some(_) { from_env.clone() } else { own.clone() }
+    let mail_env = variable_of("GIT_COMMITTER_EMAIL")
+    let email = if mail_env is .Some(_) { mail_env.clone() } else { mail.clone() }
+    if name is .Some(n) && email is .Some(e) { return now_person(n, e) }
+    if fallback is .Some(f) { return timed(f) }
+    fail no_identity("no git identity: set user.name and user.email, or give a committer")
+}
+pub fn author_beside(c: GitPerson) -> GitPerson needs { machine.Places } {
+    GitPerson { name: variable_of("GIT_AUTHOR_NAME") ?? c.name, email: variable_of("GIT_AUTHOR_EMAIL") ?? c.email, time: c.time, offset: c.offset }
+}
+fn variable_of(key: str) -> Option<str> needs { machine.Places } {
+    let env = machine.Places.all().env.clone()
+    for x in env { if x.starts_with("$key=") { return filled(x[key.len() + 1..x.len()].clone()) } }
+    .None
+}
+
+pub fn Repo.archive(r: Repo, q: GitArchiveReq) needs { Tools } fails { machine.Trouble } {
+    let out = checked_path(q.out)?
+    let id = r.object_of(q.rev)? ?? { fail failed("revspec '${q.rev}' not found") }
+    let tree = r.object_of("$id^{tree}")? ?? { fail failed("the git_object of id '$id' can not be successfully peeled into a tree (git_object_t=2).") }
+    let below = (some(q.subdir) ?? "").trim_matches("/")
+    if q.format == .Some(GitArchiveFormat.Dir) { r.unfold(tree, below, out)?; return }
+    let when: u64 = 0
+    if r.commit_of(id)? is .Some(c) { when = number(r.line(["log", "--no-walk", "--format=%ct", c])?) ?? 0 }
+    let files = [e.clone() for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", tree])?) if e.kind == "blob" && within(e.path, below)]
+    let data: Vec<u8> = []
+    let at: u64 = 0
+    for o in r.objects([f.id.clone() for f in files])? {
+        let link = files[at].mode == 0o120000
+        let size = if link { 0 } else { o.2.len() }
+        for b in tar_head(files[at].path, if files[at].mode == 0o100755 { 0o755 } else { 0o644 }, size, when, if link { o.2.clone() } else { [] }, link)? { data.push(b) }
+        if !link { data.push_bytes(o.2.view_of()); while data.len() % 512 != 0 { data.push(0) } }
+        at += 1
+    }
+    for _ in 0..1024 { data.push(0) }
+    std.sys.Fs.write(out, data) catch { e => fail of_files(io_words(e)) }
+}
+/// The files of a tree in a folder of their own.
+priv fn Repo.unfold(r: Repo, tree: str, below: str, out: str) needs { Tools } fails { machine.Trouble } {
+    make_folder(out)?
+    r.with_index(false) { env =>
+        r.run_with(["read-tree", tree.clone()], env)?.must()?
+        let args: Vec<str> = ["ls-files", "-z"]
+        if below != "" { args.push("--"); args.push(below.clone()) }
+        let names = r.run_with(args, env)?.good()?.out.clone()
+        r.feed(["checkout-index", "--force", "-z", "--stdin", "--prefix=${cut_end(out, "/")}/"], names, env)?.must()?
+    }?
+}
+
+/// The head of one file in a tar archive of the old kind (ustar).
+pub fn tar_head(path: str, mode: u64, size: u64, when: u64, target: Vec<u8>, link: bool) -> Vec<u8> fails { machine.Trouble } {
+    let (before, name) = ("", path.clone())
+    if path.len() > 100 {
+        let at: Option<u64> = .None
+        let letters = std.bytes.of_str(path)
+        for i in 0..letters.len() { let b = letters[i]; if b == '/' && i <= 155 && path.len() - i - 1 <= 100 { at = .Some(i) } }
+        let .Some(cut) = at else { fail machine.invalid("archive: path too long for ustar: $path") }
+        before = path[0..cut].clone()
+        name = path[cut + 1..path.len()].clone()
+    }
+    if target.len() > 100 { fail machine.invalid("archive: symlink target too long for ustar: $path") }
+    let h: Vec<u8> = []
+    for _ in 0..512 { h.push(0) }
+    put(mut h, 0, std.bytes.of_str(name))
+    let fields: Vec<(u64, u64, u64)> = [(100, mode, 7), (108, 0, 7), (116, 0, 7), (124, size, 11), (136, when, 11)]
+    for (at, n, wide) in fields { put(mut h, at, std.bytes.of_str(octal_text(n, wide))) }
+    put(mut h, 148, std.bytes.of_str("        "))
+    h[156] = if link { '2' } else { '0' }
+    put(mut h, 157, target)
+    put(mut h, 257, std.bytes.of_str("ustar\000"))
+    put(mut h, 345, std.bytes.of_str(before))
+    let sum: u64 = 0
+    for b in h { sum += b.to_u64() }
+    put(mut h, 148, std.bytes.of_str("${octal_text(sum, 6)}\0 "))
+    h
+}
+priv fn put(mut h: Vec<u8>, at: u64, what: Vec<u8>) { for i in 0..what.len() { h[at + i] = what[i] } }
+pub fn octal_text(n: u64, wide: u64) -> str {
+    let out = ""
+    let left = n
+    while left > 0 { out = "${left % 8}$out"; left = left / 8 }
+    while out.len() < wide { out = "0$out" }
+    out
+}
+
+/// So much of a file tells whether it is text.
+priv const PROBE: u64 = 8000
+
+pub fn Repo.grep(r: Repo, q: GitGrepReq) -> Vec<GitGrepMatch> needs { Tools } fails { machine.Trouble } {
+    let re = regex.Matcher.compile(if q.ignore_case ?? false { "(?i)${q.pattern}" } else { q.pattern.clone() }, regex.CompileOptions {}) catch { e => fail machine.invalid("pattern: ${e.why}") }
+    if some(q.rev) is .None { r.need_files()? }
+    let specs = r.rels(list(q.paths))
+    let most = (q.max_matches ?? 0).to_u64()
+    let out: Vec<GitGrepMatch> = []
+    if some(q.rev) is .Some(rev) {
+        let files = [e.clone() for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", r.need_tree_of(rev)?])?) if e.kind == "blob" && (specs.is_empty() || within_any(e.path, specs))]
+        files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+        let at: u64 = 0
+        for o in r.objects([f.id.clone() for f in files])? { if !search_in(re, files[at].path, o.2, most, mut out) { break }; at += 1 }
+        return out
+    }
+    let names: Vec<str> = []
+    for e in r.index()? { if e.mode != 0o160000 && (specs.is_empty() || within_any(e.path, specs)) && !names.contains(e.path) { names.push(e.path.clone()) } }
+    names.sort()
+    for n in names { if raw_file("${r.root}/$n") is .Some(data) && !search_in(re, n, data, most, mut out) { break } }
+    out
+}
+/// What git would keep for this path: a link is the text that it points to.
+pub fn raw_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let s = std.sys.Fs.lstat(path) catch { _ => return .None }
+    match s.kind {
+        .Symlink => { let t = std.sys.Fs.read_link(path) catch { _ => return .None }; .Some(std.bytes.of_str(t)) }
+        .File => { let d = std.sys.Fs.read(path) catch { _ => return .None }; .Some(d) }
+        _ => .None,
+    }
+}
+/// False when there is enough.
+priv fn search_in(re: regex.Matcher, path: str, data: Vec<u8>, most: u64, mut out: Vec<GitGrepMatch>) -> bool {
+    if data.is_empty() { return true }
+    for i in 0..std.num.min(data.len(), PROBE) { if data[i] == 0 { return true } }
+    let no: u64 = 0
+    let from: u64 = 0
+    while from < data.len() {
+        let end = from
+        while end < data.len() && data[end] != '\n' { end += 1 }
+        no += 1
+        let stop = if end > from && data[end - 1] == '\r' { end - 1 } else { end }
+        if regex.is_match_bytes(re, data.view_of()[from..stop]) {
+            out.push(GitGrepMatch { path: path.clone(), line_no: no, line: std.text.from_utf8_lossy(data.view_of()[from..stop]) })
+            if most > 0 && out.len() >= most { return false }
+        }
+        from = end + 1
+    }
+    true
+}
+
+/// All entries of the index, with all sides of a conflict.
+pub fn Repo.index(r: Repo) -> Vec<GitIndexEntry> needs { Tools } fails { machine.Trouble } { index_of(r.ask(["ls-files", "--stage", "-t", "-z"])?) }
+/// Reads `git ls-files --stage -t -z`: a letter, mode, id and stage, a tab, the path.
+pub fn index_of(text: str) -> Vec<GitIndexEntry> {
+    let out: Vec<GitIndexEntry> = []
+    for l in parts_of(text) {
+        let two = l.splitn("\t", 2)
+        let f = two[0].split(" ")
+        if two.len() == 2 && f.len() == 4 { out.push(GitIndexEntry { path: two[1].clone(), id: f[2].clone(), mode: octal(f[1]), stage: octal(f[3]), skip_worktree: f[0] == "S" }) }
+    }
+    out
+}

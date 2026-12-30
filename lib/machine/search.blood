@@ -1,0 +1,254 @@
+/// Looking through folders: files by name, text in files, how much there is, and the sum of a file.
+namespace machine
+
+pub struct Hunt {
+    pub hidden: bool = false,
+    /// What `.gitignore` and `.ignore` name is left out.
+    pub gitignore: bool = false,
+    pub follow: bool = false,
+    pub depth: Option<u64> = .None,
+    /// Globs for a name or a whole path. A folder that fits is left out with all that is in it.
+    pub exclude: Vec<str> = [],
+}
+
+/// One that is still to be seen; or the end of a folder, where its ignore rules end.
+priv enum Todo { See { step: Step, real: str }, Leave { mark: (u64, u64) } }
+
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.read_text(path) }
+
+/// Reads the rules of a folder, if it has any. They hold from there on down.
+priv fn add_rules(mut ig: walk.Ignore, dir: str) needs { std.sys.Fs } {
+    let base = if dir == "/" { "" } else { dir[1..dir.len()].clone() }
+    if text_of("$dir/.git/info/exclude") is .Some(t) { ig.add_tiered(base, .UnderRoot, t, .Exclude) }
+    if text_of("$dir/.gitignore") is .Some(t) { ig.add_tiered(base, .UnderRoot, t, .Gitignore) }
+    if text_of("$dir/.ignore") is .Some(t) { ig.add_tiered(base, .UnderRoot, t, .Ignore) }
+}
+
+/// All below `root`, not itself, as long as `f` answers true. What cannot be read is given to `bad`.
+pub fn hunt(p: Policy, root: str, h: Hunt, f: (Step) -> bool fails E, bad: (str) -> ()) needs { Report, Places, Disk, std.sys.Fs } fails { Trouble, E } {
+    let not = Globs.of(h.exclude)?
+    let ig = walk.Ignore.empty()
+    if h.gitignore {
+        if text_of("${Places.all().home}/.config/git/ignore") is .Some(t) { ig.add_tiered("", .UnderRoot, t, .Global) }
+        let up: Vec<str> = []
+        let at = folder_of(root)
+        while at != "" { up.push(at.clone()); at = if at == "/" { "" } else { folder_of(at) } }
+        up.reverse()
+        for d in up { add_rules(mut ig, d) }
+    }
+    let todo: Vec<Todo> = [.See { step: Step { path: root.clone(), rel: "", kind: .Dir, depth: 0 }, real: if h.follow { leads_to(root) } else { root.clone() } }]
+    while !todo.is_empty() {
+        let next = todo.pop() catch { _ => break }
+        let (s, real): (Step, str) = match next { .Leave { mark } => { ig.rewind(mark); continue }, .See { step, real } => (step, real) }
+        if s.depth > 0 {
+            let name = name_of(s.path)
+            if !not.is_empty() && (not.has(name) || not.has(s.path)) { continue }
+            let folder = s.kind is .Dir
+            let rule: Option<bool> = if h.gitignore { ig.verdict(s.path[1..s.path.len()], if folder { .Dir } else { .File }) } else { .None }
+            if rule == .Some(true) { continue }
+            // One that a rule names as wanted is shown, also when it is hidden.
+            if !h.hidden && name.starts_with(".") && rule is .None { continue }
+            if !p.admits(if h.follow { real.clone() } else { s.path.clone() }, .Read) { note_skipped(s.path); continue }
+            if !f(s)? { return }
+        }
+        if !(s.kind is .Dir) || (if h.depth is .Some(d) { s.depth >= d } else { false }) { continue }
+        let all = std.sys.Fs.list(s.path) catch { e => { bad("${s.path}: ${e.kind}"); continue } }
+        if h.gitignore { todo.push(.Leave { mark: ig.mark() }); add_rules(mut ig, s.path) }
+        all.sort_by { a, b => std.text.cmp(b.name, a.name) }
+        for e in all {
+            let path = below(s.path, e.name)
+            let (kind, to) = (e.kind, below(real, e.name))
+            if h.follow && kind is .Symlink {
+                let t = Disk.look(path, true) catch { x => { bad("$path: ${x.kind}"); continue } }
+                kind = t.kind
+                to = leads_to(path)
+                if kind is .Dir && is_under(real, to) { bad("File system loop found: $path points to an ancestor $to"); continue }
+            }
+            todo.push(.See { step: Step { path, rel: if s.rel == "" { e.name.clone() } else { "${s.rel}/${e.name}" }, kind, depth: s.depth + 1 }, real: to })
+        }
+    }
+}
+
+pub struct FindAsk {
+    pub names: Vec<str> = [], pub name_regex: str = "", pub path_regex: str = "", pub kind: Option<std.sys.FileKind> = .None,
+    pub least_depth: u64 = 0, pub least: Option<u64> = .None, pub most: Option<u64> = .None, pub after: Option<i64> = .None, pub before: Option<i64> = .None,
+    pub limit: u64 = 10000, pub hunt: Hunt = Hunt {},
+}
+
+pub struct Found { pub matches: Vec<FileStat> = [], pub scanned: u64 = 0, pub cut: bool = false, pub errors: Vec<str> = [] }
+
+priv const ERRORS_MOST: u64 = 100
+
+/// `each` gets every match at once.
+pub fn find(p: Policy, root: str, q: FindAsk, each: (FileStat) -> ()) -> Found needs { Report, Places, Disk, std.sys.Fs } fails { Trouble } {
+    if !is_dir(root) { fail invalid("$root is not a directory") }
+    let globs = Globs.of(q.names)?
+    let by_name: Option<regex.Matcher> = if q.name_regex == "" { .None } else { .Some(compile_regex(q.name_regex, false)?) }
+    let by_path: Option<regex.Matcher> = if q.path_regex == "" { .None } else { .Some(compile_regex(q.path_regex, false)?) }
+    let who = read_names()
+    let (matches, errors): (Vec<FileStat>, Vec<str>) = ([], [])
+    let bad: Vec<str> = []
+    let (scanned, cut): (u64, bool) = (0, false)
+    hunt(p, root, q.hunt, { s =>
+        scanned += 1
+        if scanned % 2000 == 0 { go_on()?; Report.progress("walk ${s.path}", scanned, 0) }
+        if s.depth < q.least_depth { return true }
+        let name = name_of(s.path)
+        if !globs.is_empty() && !globs.has(name) { return true }
+        if by_name is .Some(r) && !has_match(r, name) { return true }
+        if by_path is .Some(r) && !has_match(r, s.rel) { return true }
+        // A link that is not followed is only a link.
+        if q.kind is .Some(k) && k != s.kind { return true }
+        let seen = Disk.look(s.path, q.hunt.follow) catch { e => { if errors.len() < ERRORS_MOST { errors.push("${s.path}: ${e.kind}") }; return true } }
+        let st = described(s.path, seen, who)
+        if (st.kind is .File || q.kind is .Some(_)) && ((q.least ?? 0) > st.size || (q.most ?? std.u64.MAX) < st.size) { return true }
+        if (q.after ?? std.i64.MIN) > st.modified || (q.before ?? std.i64.MAX) < st.modified { return true }
+        if matches.len() >= q.limit { cut = true; return false }
+        each(st)
+        matches.push(st)
+        true
+    }) { e => if bad.len() < ERRORS_MOST { bad.push(e.clone()) } }?
+    for b in bad { if errors.len() < ERRORS_MOST { errors.push(b.clone()) } }
+    Found { matches, scanned, cut, errors }
+}
+
+pub struct GrepAsk { pub pattern: str, pub literal: bool = false, pub any_case: bool = false, pub names: Vec<str> = [], pub context: u64 = 0, pub limit: u64 = 1000, pub binary: bool = false, pub hunt: Hunt = Hunt {} }
+
+pub struct Hit { pub path: str, pub line_no: u64, pub line: str, pub before: Vec<str> = [], pub after: Vec<str> = [] }
+pub struct Hits { pub matches: Vec<Hit> = [], pub scanned: u64 = 0, pub files: u64 = 0, pub cut: bool = false }
+
+/// Of a line that has no end so much is kept.
+priv const LINE_CUT: u64 = 65536
+priv const LOOK: u64 = 8192
+
+/// The regex of a question, checked before the work begins.
+pub fn GrepAsk.regex(q: GrepAsk) -> regex.Matcher fails { Trouble } { compile_regex(if q.literal { regex_text(q.pattern) } else { q.pattern.clone() }, q.any_case)? }
+
+pub fn grep(p: Policy, root: str, q: GrepAsk, each: (Hit) -> ()) -> Hits needs { Report, Places, Disk, std.sys.Fs } fails { Trouble } {
+    let re = q.regex()?
+    let globs = Globs.of(q.names)?
+    let out = Hits {}
+    let kind = look(root, true)?.kind
+    if kind is .File {
+        if globs.is_empty() || globs.has(name_of(root)) { let _ = grep_file(root, re, q, mut out, each)? }
+        return out
+    }
+    hunt(p, root, q.hunt, { s =>
+        if !(s.kind is .File) || (!globs.is_empty() && !globs.has(name_of(s.path))) { return true }
+        grep_file(s.path, re, q, mut out, each)?
+    }) { _ => () }?
+    out
+}
+
+/// False: there are as many as were asked for.
+priv fn grep_file(path: str, re: regex.Matcher, q: GrepAsk, mut out: Hits, each: (Hit) -> ()) -> bool needs { Report, std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch { _ => return true }
+    defer std.sys.Fs.close_quiet(fd)
+    let buf = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_some(fd, mut buf) catch { _ => return true }
+    if !q.binary { for i in 0..std.num.min(buf.len(), LOOK) { if buf.view_of()[i] == 0 { return true } } }
+    out.scanned += 1
+    go_on()?
+    if out.scanned % 200 == 0 { Report.progress("grep $path", out.scanned, 0) }
+    let scratch = re.scratch()
+    // Matches that still wait for the lines after them, and the last lines.
+    let (open, last): (Vec<Hit>, Vec<str>) = ([], [])
+    let (no, here, more): (u64, bool, bool) = (0, false, true)
+    // The rest of a line that was cut.
+    let skip = false
+    while more {
+        let over = n == 0
+        let at: u64 = 0
+        while at < buf.len() {
+            let end = std.bytes.find_byte(buf.view_of(), at, buf.len(), '\n')
+            if end == buf.len() && !over { break }
+            let stop = std.num.min(end, at + LINE_CUT)
+            if stop > at && stop == end && buf.view_of()[stop - 1] == '\r' { stop -= 1 }
+            if skip { skip = false; at = end + 1; continue }
+            no += 1
+            let hit = re.is_match_bytes_at_scratch(buf.view_of()[at..stop], 0, mut scratch)
+            if hit || q.context > 0 {
+                let line = std.text.from_utf8_lossy(buf.view_of()[at..stop])
+                let waiting: Vec<Hit> = []
+                for h in open { let x = h.clone(); x.after.push(line.clone()); if x.after.len() >= q.context { each(x); out.matches.push(x) } else { waiting.push(x) } }
+                open = waiting
+                if hit {
+                    here = true
+                    if out.matches.len() + open.len() >= q.limit { out.cut = true; more = false; break }
+                    let h = Hit { path: path.clone(), line_no: no, line: line.clone(), before: last.clone() }
+                    if q.context == 0 { each(h); out.matches.push(h) } else { open.push(h) }
+                }
+                if q.context > 0 { last.push(line); if last.len() > q.context { last = last.slice(1, last.len()) } }
+            }
+            at = end + 1
+        }
+        if over || !more { break }
+        // What is left is the beginning of a line; of a very long one only the part that is looked at.
+        let rest = buf.view_of()[std.num.min(at, buf.len())..buf.len()].to_vec()
+        if rest.len() > LINE_CUT * 2 { rest = rest.slice(0, LINE_CUT + 1) }
+        buf.clear()
+        buf.push_bytes(rest)
+        n = std.sys.Fs.read_some(fd, mut buf) catch { _ => 0 }
+        go_on()?
+    }
+    for h in open { each(h); out.matches.push(h.clone()) }
+    if here && !out.cut { out.files += 1 }
+    !out.cut
+}
+
+@derive(Copy)
+pub enum Sum { Blake3, Sha256, Sha512, Md5 }
+
+/// The sum of a file in hex, and how long the file is.
+pub fn hash(path: str, sum: Sum) -> (str, u64) needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let size = look(path, true)?.len
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail of_io(path, e) }
+    defer std.sys.Fs.close_quiet(fd)
+    let (b3, s2, s5, m5) = (std.hash.Blake3.new(), std.crypto.Sha256.new(), std.crypto.Sha512.new(), Md5 {})
+    let buf = std.bytes.Bytes.with_capacity(PIECE)
+    let (done, told): (u64, u64) = (0, 0)
+    while true {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, done, PIECE, mut buf) catch { e => fail of_io(path, e) }
+        if n == 0 { break }
+        match sum { .Blake3 => b3.update(buf), .Sha256 => s2.update(buf), .Sha512 => s5.update(buf), .Md5 => m5.update(buf) }
+        done += n
+        if done - told >= 64 * PIECE { told = done; go_on()?; Report.progress("hash", done / 1024, size / 1024) }
+    }
+    (match sum { .Blake3 => std.enc.hex_str(b3.finish()), .Sha256 => std.enc.hex_str(s2.finish()), .Sha512 => std.enc.hex_str(s5.finish()), .Md5 => std.enc.hex_str(m5.finish()) }, size)
+}
+
+pub struct Weight { pub path: str, pub bytes: u64 = 0, pub files: u64 = 0 }
+
+/// What each folder down to `depth` holds with all below it, the largest first; and the sum.
+pub fn weigh(p: Policy, root: str, depth: u64) -> (Weight, Vec<Weight>) needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let all = Weight { path: root.clone() }
+    let per: Map<str, Weight> = Map.new()
+    let t = Tree.of(root, look(root, true)?.kind)
+    let n: u64 = 0
+    while t.next() is .Some(s) {
+        if s.depth > 0 && !p.admits(s.path, .Read) { note_skipped(s.path); continue }
+        n += 1
+        if n % 5000 == 0 { go_on()?; Report.progress("du ${s.path}", n, 0) }
+        if s.kind is .Dir {
+            if s.depth <= depth { per.insert(s.path.clone(), Weight { path: s.path.clone() }) }
+            let _ = try t.enter(s)
+            continue
+        }
+        let len = if (try Disk.look(s.path, false)) is .Ok(f) { f.len } else { 0 }
+        all.bytes += len
+        all.files += 1
+        let up = folder_of(s.path)
+        let d = if s.depth > 0 { s.depth - 1 } else { 0 }
+        while true {
+            if d <= depth { let _ = per.modify(up) { mut w => w.bytes += len; w.files += 1 } }
+            if d == 0 { break }
+            d -= 1
+            up = folder_of(up)
+        }
+    }
+    let out: Vec<Weight> = []
+    for (_, w) in per.entries() { out.push(w.clone()) }
+    out.sort_by { a, b => if a.bytes != b.bytes { b.bytes.cmp(a.bytes) } else { std.text.cmp(a.path, b.path) } }
+    (all, out)
+}

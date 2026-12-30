@@ -1,0 +1,143 @@
+/// One program that the farm built, put into a folder here or on a host over SSH. No service and no record: a tool, for a
+/// later step to find.
+namespace sal.install
+
+priv const FARM_URL: str = "https://herobuilds.gent02.grid.tf"
+priv const UPLOAD_S: u64 = 900
+
+pub struct Wish { pub owner: str, pub name: str, pub binary: str, pub channel: str, pub platform: str, pub dest: str, pub farm: str, pub to: Option<sal.system.Remote> }
+
+priv fn only(s: str, more: str) -> bool {
+    for b in std.bytes.of_str(s) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || std.bytes.of_str(more).contains(b)) { return false } }
+    true
+}
+priv fn plain(what: str, v: str, more: str) fails { machine.Trouble } {
+    if v == "" || v.len() > 200 || v.starts_with(".") || v.starts_with("-") || !only(v, "_-.$more") { fail machine.invalid("$what ${std.json.encode(v)}: letters, digits, _ - .${if more == "" { "" } else { " and $more" }}") }
+}
+
+/// Everything here goes into an address or a script: what can only be a mistake there is refused.
+pub fn wish_of(r: ReleasePlaceReq) -> Wish fails { machine.Trouble } {
+    let repo = without_git(r.repo)
+    let at = repo.find("/") catch { _ => fail machine.invalid("repo ${std.json.encode(repo)}: owner/repo, e.g. lhumina_code/hero_lab") }
+    let w = Wish {
+        owner: repo[0..at].clone(), name: repo[at + 1..repo.len()].clone(), binary: r.binary.trim().clone(), channel: channel_of(r.channel), platform: (r.platform.clone() ?? "").trim().clone(),
+        dest: folder_of(r.dest_dir), farm: (r.farm_url.clone() ?? "").trim().clone(), to: sal.system.target(r.ssh, r.ssh_key)?,
+    }
+    plain("repo owner", w.owner, "")?
+    plain("repo name", w.name, "")?
+    plain("binary", w.binary, "")?
+    plain("channel", w.channel, "/")?
+    if w.platform != "" { plain("platform", w.platform, "")? }
+    if !w.dest.starts_with("/") || w.dest.split("/").contains("..") || !only(w.dest, "_-./+@") { fail machine.invalid("dest_dir ${std.json.encode(r.dest_dir)}: an absolute path of letters, digits and _ - . / + @, no ..") }
+    if w.farm != "" && !w.farm.starts_with("https://") && !w.farm.starts_with("http://") { fail machine.invalid("farm_url ${std.json.encode(w.farm)}: an http(s) URL") }
+    w
+}
+priv fn without_slash(s: str) -> str { let out = s.clone(); while out.ends_with("/") { out = out[0..out.len() - 1].clone() }; out }
+priv fn folder_of(given: str) -> str { let d = without_slash(given.trim()); if d == "" && given.trim().starts_with("/") { "/" } else { d } }
+
+/// The platform that was asked for, else that of the host. A host over SSH is always asked: whether we are root there
+/// decides how a file gets into place.
+priv fn platform_for(w: Wish, on: str) -> (str, bool) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if w.to is .None && w.platform != "" { return (w.platform.clone(), false) }
+    let p = sal.system.probe(w.to) catch { t => fail t.at_step("probe") }
+    if w.platform != "" {
+        if p.platform != "" && p.platform != w.platform { machine.warn("release", "platform ${w.platform} asked, $on is ${p.platform} (${p.os_id} ${p.arch})") }
+        return (w.platform.clone(), p.is_root)
+    }
+    if p.platform == "" { fail machine.unsupported("the build farm builds nothing for $on (${p.os_id} ${p.kernel} ${p.arch})").at_step("probe").hinted("give platform explicitly if the farm has a build that runs there") }
+    (p.platform.clone(), p.is_root)
+}
+
+priv fn farm_of(w: Wish) -> str needs { machine.Places, std.sys.Net } {
+    if w.farm != "" { return without_slash(w.farm) }
+    let own = sal.system.from_env(machine.Places.all().env, "HERO_BUILD_FARM_URL").trim().clone()
+    let named = if own != "" { own } else { setting("HERO_BUILD_FARM_URL") ?? "" }
+    if without_slash(named) == "" { FARM_URL } else { without_slash(named) }
+}
+
+priv fn fetch_failed(t: machine.Trouble, what: str, base: str) -> machine.Trouble {
+    if t.code == machine.Code.NotFound { return machine.missing("the build farm ($base) has no $what: ${t.message}").hinted("check repo, binary, channel and platform; install.release_latest lists what the farm serves").at_step("fetch") }
+    unreachable("fetch $what from the build farm ($base): ${t.message}").hinted("is the farm reachable from this host? farm_url overrides it").at_step("fetch")
+}
+
+pub fn place(w: Wish) -> ReleasePlaceResult needs { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let label = sal.system.label_of(w.to)
+    let on = if label == "" { "this host" } else { label.clone() }
+    let (platform, is_root) = platform_for(w, on)?
+    machine.info("release", "target $on: platform $platform")
+    machine.go_on()?
+    let dir = "${machine.Places.all().own}/release_place/$platform"
+    std.sys.Fs.make_dir_all(dir) catch { e => fail machine.of_io(dir, e) }
+    let base = farm_of(w)
+    let what = "${w.owner}/${w.name} ${w.binary} (${w.channel}, $platform)"
+    machine.info("release", "fetch $what from $base")
+    let got = from_farm("$base/packed/${w.owner}/${w.name}/${w.channel}/$platform/${w.binary}?profile=release&wait=false", "${w.name} (${w.binary}) for $platform", dir) catch { t => fail if t.code == machine.Code.Cancelled { t } else { fetch_failed(t, what, base) } }
+    machine.info("release", "fetched ${w.binary}: drop ${got.drop[0..16]}, ${got.bytes.len()} bytes packed, commit ${if got.commit == "" { "?" } else { got.commit.clone() }}")
+    machine.go_on()?
+    let bytes = unpack(got.bytes, got.drop) catch { t => fail machine.internal("unpack $what: ${t.message}").at_step("unpack") }
+    let flaw = flaw_of(bytes.view_of())
+    if flaw != "" { fail machine.internal("unpack $what: $flaw").at_step("unpack") }
+    let sum = sha256_of(bytes.view_of())
+    machine.info("release", "unpacked ${w.binary}: ${bytes.len()} bytes, sha256 $sum")
+    machine.go_on()?
+    match w.to { .None => put_program(w.dest, w.binary, bytes) catch { t => fail t.at_step("place") }, .Some(r) => place_there(w, r, is_root, bytes, sum, dir)? }
+    let path = "${without_slash(w.dest)}/${w.binary}"
+    machine.info("release", "placed $path on $on ($platform, ${bytes.len()} bytes)")
+    ReleasePlaceResult { path, platform, commit: got.commit.clone(), bytes: bytes.len(), sha256: sum, ssh: label }
+}
+
+/// Ends with 21: no right to write there; 23: what came is not what we sent.
+priv const FINISH: Vec<str> = [
+    "SUDO=\"\"",
+    "if [ \"$$(id -u)\" != 0 ]; then",
+    "  mkdir -p \"$$D\" 2>/dev/null || true",
+    "  if [ ! -d \"$$D\" ] || [ ! -w \"$$D\" ]; then",
+    "    if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then SUDO=\"sudo -n\"",
+    "    else echo \"$$(id -un) cannot write $$D and has no passwordless sudo\" >&2; rm -f \"$$HOME/$$SRC\"; exit 21; fi",
+    "  fi",
+    "  $$SUDO mkdir -p \"$$D\" || exit 22",
+    "  $$SUDO mv -f \"$$HOME/$$SRC\" \"$$NEW\" || exit 22",
+    "fi",
+    "$$SUDO chmod 755 \"$$NEW\" || exit 22",
+    "if command -v sha256sum >/dev/null 2>&1; then GOT=$$(sha256sum \"$$NEW\" | cut -d' ' -f1)",
+    "else GOT=$$(shasum -a 256 \"$$NEW\" | cut -d' ' -f1); fi",
+    "if [ \"$$GOT\" != \"$$WANT\" ]; then",
+    "  echo \"$$NEW: sha256 $$GOT, expected $$WANT\" >&2; $$SUDO rm -f \"$$NEW\"; exit 23",
+    "fi",
+    "$$SUDO mv -f \"$$NEW\" \"$$D/$$B\" || exit 22",
+    "echo \"PLACED=$$D/$$B\"",
+]
+
+/// `from` is what was sent, `new` is where it stands before it gets its name.
+pub fn finish_script(w: Wish, new: str, from: str, sum: str) -> str {
+    let q = [sal.system.quoted(x) for x in [w.dest.clone(), w.binary.clone(), new.clone(), from.clone(), sum.clone()]]
+    "set -u\nD=${q[0]}; B=${q[1]}; NEW=${q[2]}; SRC=${q[3]}; WANT=${q[4]}\n${std.text.join(FINISH, "\n")}\n"
+}
+
+/// Root sends the file to its place at once. Anybody else sends it to his own folder, and from there the script brings it on.
+priv fn place_there(w: Wish, r: sal.system.Remote, is_root: bool, bytes: Vec<u8>, sum: str, dir: str) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { machine.Trouble } {
+    let label = r.addr.shown()
+    let tail = r.addr.plain_name()
+    let staged = "$dir/${w.binary}"
+    defer drop_quietly(staged)
+    std.sys.Fs.write(staged, bytes) catch { e => fail machine.of_io(staged, e) }
+    let new = "${w.dest}/.${w.binary}.new"
+    let to = if is_root { new.clone() } else { ".hero_release_place_${w.binary}.new" }
+    if is_root {
+        let made = sal.system.run_there(r, "sal_release_place_prepare_$tail", "mkdir -p ${sal.system.quoted(w.dest)}", 60, true)?
+        if !made.ok { fail unreachable("mkdir ${w.dest} on $label: ${made.why()}").at_step("place") }
+    }
+    machine.info("release", "upload $staged to $label:$to")
+    sal.system.send_file(r, "sal_release_place_upload_$tail", staged, to, UPLOAD_S) catch { t => fail t.at_step("upload") }
+    let ran = sal.system.run_there(r, "sal_release_place_finish_$tail", finish_script(w, new, to, sum), 120, true)?
+    if !ran.ok { fail finish_failed(w, label, ran.code, ran.why()).at_step("place") }
+    machine.info("release", "$label: chmod 755, sha256 checked, renamed $new to ${w.dest}/${w.binary}")
+}
+
+pub fn finish_failed(w: Wish, label: str, code: Option<i32>, why: str) -> machine.Trouble {
+    match code ?? 0 {
+        21 => machine.trouble(.Forbidden, "$label: $why").hinted("place into a directory the user owns, log in as root, or give the user passwordless sudo"),
+        23 => machine.internal("$label: upload damaged: $why"),
+        _ => unreachable("place ${w.dest}/${w.binary} on $label: $why"),
+    }
+}

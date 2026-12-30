@@ -1,0 +1,102 @@
+/// What the btrfs tools are asked, and what their answers mean. Only text goes in and comes out here.
+namespace sal.btrfs
+
+pub fn show_filesystem(path: str) -> Vec<str> { ["btrfs", "filesystem", "show", path.clone()] }
+pub fn show_usage(path: str) -> Vec<str> { ["btrfs", "--format", "json", "filesystem", "df", "--raw", path.clone()] }
+pub fn show_mounts() -> Vec<str> { ["findmnt", "-t", "btrfs", "-J", "-l", "-o", "TARGET,SOURCE,UUID,LABEL,FSROOT"] }
+pub fn list_subvolumes(path: str) -> Vec<str> { ["btrfs", "subvolume", "list", "-t", path.clone()] }
+pub fn show_subvolume(path: str) -> Vec<str> { ["btrfs", "subvolume", "show", path.clone()] }
+pub fn create_subvolume(path: str) -> Vec<str> { ["btrfs", "subvolume", "create", path.clone()] }
+pub fn delete_subvolume(path: str) -> Vec<str> { ["btrfs", "subvolume", "delete", path.clone()] }
+pub fn snapshot(source: str, dest: str, readonly: bool) -> Vec<str> {
+    let out: Vec<str> = ["btrfs", "subvolume", "snapshot"]
+    if readonly { out.push("-r") }
+    out.push(source.clone())
+    out.push(dest.clone())
+    out
+}
+pub fn enable_quota(path: str) -> Vec<str> { ["btrfs", "quota", "enable", path.clone()] }
+pub fn show_quota(path: str) -> Vec<str> { ["btrfs", "qgroup", "show", path.clone()] }
+pub fn read_quota(path: str) -> Vec<str> { ["btrfs", "--format", "json", "qgroup", "show", "--raw", path.clone()] }
+pub fn limit_quota(most: Option<u64>, group: str, path: str) -> Vec<str> { ["btrfs", "qgroup", "limit", if most is .Some(n) { "$n" } else { "none" }, group.clone(), path.clone()] }
+
+priv fn text_of(c: std.json.Cursor, key: str) -> str { let t: Option<str> = .None; try { t = c.opt_str(key)? } catch { _ => () }; t ?? "" }
+priv fn some(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }
+
+pub fn mounts_in(json: str) -> Vec<BtrfsMount> fails { std.json.Bad } {
+    let out: Vec<BtrfsMount> = []
+    if json.trim() == "" { return out }
+    let .Some(all) = std.json.Cursor.new(std.bytes.of_str(json)).opt_field("filesystems")? else { return out }
+    while all.next_elem()? is .Some(m) {
+        // The device of a mounted subvolume reads `/dev/sda1[/@home]`.
+        let root = text_of(m, "fsroot")
+        out.push(BtrfsMount { mount_path: m.field("target")?.as_str()?, device: text_of(m, "source").split("[")[0].clone(), uuid: some(text_of(m, "uuid")), label: some(text_of(m, "label")), subvolume: if root == "" { "/" } else { root } })
+    }
+    out
+}
+
+pub fn usage_in(json: str, path: str) -> BtrfsUsage fails { std.json.Bad } {
+    let u = BtrfsUsage { path: path.clone(), data: BtrfsGroupUsage {}, metadata: BtrfsGroupUsage {}, system: BtrfsGroupUsage {}, global_reserve: BtrfsGroupUsage {} }
+    let all = std.json.Cursor.new(std.bytes.of_str(json)).field("filesystem-df")?
+    while all.next_elem()? is .Some(g) {
+        let (kind, profile) = (g.field("bg-type")?.as_str()?, g.field("bg-profile")?.as_str()?)
+        let (total, used) = (g.field("total")?.as_u64()?, g.field("used")?.as_u64()?)
+        // One kind can be there with two profiles, while the data is moved to another.
+        match kind {
+            "Data" => u.data = BtrfsGroupUsage { profile, total: u.data.total + total, used: u.data.used + used },
+            "Metadata" => u.metadata = BtrfsGroupUsage { profile, total: u.metadata.total + total, used: u.metadata.used + used },
+            "System" => u.system = BtrfsGroupUsage { profile, total: u.system.total + total, used: u.system.used + used },
+            "GlobalReserve" => u.global_reserve = BtrfsGroupUsage { profile, total: u.global_reserve.total + total, used: u.global_reserve.used + used },
+            _ => (),
+        }
+    }
+    u
+}
+
+priv fn number(s: str) -> Option<u64> { sal.user.whole(s) }
+
+pub fn subvolumes_in(table: str) -> Vec<BtrfsSubvolumeEntry> {
+    let out: Vec<BtrfsSubvolumeEntry> = []
+    for l in table.lines() {
+        let w = std.text.split_whitespace(l)
+        // The head of the table, and the line under it.
+        if w.len() < 4 { continue }
+        if number(w[0]) is .Some(id) && number(w[1]) is .Some(generation) && number(w[2]) is .Some(top_level) {
+            out.push(BtrfsSubvolumeEntry { id, generation, top_level, path: std.text.join(w.slice(3, w.len()), " ") })
+        }
+    }
+    out
+}
+
+priv fn number_at(found: Map<str, str>, key: str) -> Option<u64> { number(found.lookup(key) ?? "") }
+
+/// What `btrfs subvolume show` prints: a name, and then `Key: value` in lines. `Err` says what is not there.
+pub fn subvolume_in(shown: str, path: str) -> std.Result<BtrfsSubvolume, str> {
+    let lines = shown.lines()
+    if lines.is_empty() { return .Err("Missing subvolume name in output") }
+    let found: Map<str, str> = Map.new()
+    for l in lines.slice(1, lines.len()) {
+        let at = l.find(":") catch { _ => continue }
+        let value = l[at + 1..l.len()].trim()
+        if value != "" && value != "-" { found.insert(l[0..at].trim(), value) }
+    }
+    let .Some(id) = number_at(found, "Subvolume ID") else { return .Err("Missing Subvolume ID in output") }
+    let .Some(generation) = number_at(found, "Generation") else { return .Err("Missing Generation in output") }
+    .Ok(BtrfsSubvolume { id, path: path.clone(), name: lines[0].trim(), uuid: found.lookup("UUID"), parent_id: number_at(found, "Parent ID"), top_level_id: number_at(found, "Top level ID") ?? id, generation, gen_at_creation: number_at(found, "Gen at creation"), created: found.lookup("Creation time") })
+}
+
+/// A limit: a number, also as text; `none` is no limit.
+priv fn limit_in(c: std.json.Cursor) -> Option<u64> fails { std.json.Bad } { match c.kind()? { .Str => number(c.as_str()?.trim()), _ => .Some(c.as_u64()?) } }
+
+pub fn quotas_in(json: str) -> Vec<BtrfsQuotaGroup> fails { std.json.Bad } {
+    let out: Vec<BtrfsQuotaGroup> = []
+    let all = std.json.Cursor.new(std.bytes.of_str(json)).field("qgroup-show")?
+    while all.next_elem()? is .Some(g) {
+        let path = g.field("path")?.as_str()?
+        out.push(BtrfsQuotaGroup {
+            qgroup: g.field("qgroupid")?.as_str()?, path: if path == "-" { .None } else { some(path) }, referenced: g.field("referenced")?.as_u64()?, exclusive: g.field("exclusive")?.as_u64()?,
+            max_referenced: limit_in(g.field("max_referenced")?)?, max_exclusive: limit_in(g.field("max_exclusive")?)?,
+        })
+    }
+    out
+}

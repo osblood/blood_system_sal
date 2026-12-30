@@ -1,0 +1,31 @@
+/// What hero_proc runs: which process belongs to which service or job.
+namespace sal.system
+
+/// Whose a process is.
+pub struct Owner { pub name: str, pub is_service: bool }
+pub struct HeroRuns { pub pids: Map<u32, Owner> = Map.new(), pub services: Vec<ServiceUse> = [] }
+
+pub fn runs_of(p: sal.hero_proc.Performance) -> HeroRuns {
+    let out = HeroRuns {}
+    for r in p.runs {
+        if r.finished_at is .Some(_) { continue }
+        let .Some(pid) = r.pid else { continue }
+        let sid = r.service_sid.clone() ?? ""
+        let name = r.name.clone() ?? ""
+        if sid != "" {
+            out.pids.insert(pid, Owner { name: sid.clone(), is_service: true })
+            out.services.push(ServiceUse { name: sid, pid: .Some(pid), cpu_percent: r.cpu_percent, memory_bytes: r.memory_bytes })
+        } else if name != "" && !out.pids.contains(pid) { out.pids.insert(pid, Owner { name, is_service: false }) }
+    }
+    out.services.sort_by { a, b => b.memory_bytes.cmp(a.memory_bytes) }
+    out
+}
+
+/// The hero_proc of this box. It trusts who comes to its socket.
+pub fn hero_proc() -> rpcbin.Peer needs { machine.Places } { rpcbin.Peer { service: "hero_proc", path: "${machine.Places.all().sockets}/local/hero_proc/rpc_bin.sock", session: rpcbin.no_session() } }
+
+/// Nothing when hero_proc does not answer within 3 seconds: a sample never waits for it.
+priv fn hero_runs() -> HeroRuns needs { machine.Places, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let peer = hero_proc()
+    try { with_timeout(std.time.millis(3000)) { provide { sal.hero_proc.SystemCalls.Remote(peer) } { runs_of(sal.hero_proc.SystemCalls.performance()?) } } } catch { _ => HeroRuns {} }
+}

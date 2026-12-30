@@ -1,0 +1,423 @@
+/// How fast this machine is: processor, memory, disk and network, each a step of the operation. A cancel stops it before
+/// the next step.
+namespace sal.system
+
+pub struct Plan { pub sections: Vec<BenchmarkSection> = [], pub disk_path: str = "", pub server: Option<str> = .None, pub threads: Option<u32> = .None }
+
+/// Why a measurement failed, as people know it from the Rust service.
+priv fn failed(what: str) -> machine.Trouble { machine.trouble(.ProcessFailed, "benchmark: $what") }
+priv fn io_failed(e: std.sys.IoError) -> machine.Trouble { failed("I/O error: ${e.path}: ${e.kind}") }
+
+/// ------------------------------------------------------------------ processor
+/// Counts the primes below `limit`, by striking out.
+pub fn count_primes(limit: u64) -> u64 {
+    let sieve: Vec<bool> = Vec.filled(limit, true)
+    let n: u64 = 0
+    for i in 2..limit {
+        if !sieve[i] { continue }
+        n += 1
+        let j = i * 2
+        while j < limit { sieve[j] = false; j += i }
+    }
+    std.u64.black_box(n)
+}
+
+/// Two matrices of `size` by `size`, multiplied: so many steps.
+pub fn multiply(size: u64) -> u64 {
+    let a: Vec<f64> = Vec.filled(size * size, 0.0)
+    let b: Vec<f64> = Vec.filled(size * size, 0.0)
+    let c: Vec<f64> = Vec.filled(size * size, 0.0)
+    for i in 0..size { for j in 0..size { a[i * size + j] = (i + j).to_f64(); b[i * size + j] = (i * j).to_f64() } }
+    let steps: u64 = 0
+    for i in 0..size { for j in 0..size { for k in 0..size { c[i * size + j] += a[i * size + k] * b[k * size + j]; steps += 1 } } }
+    if std.f64.black_box(c[size * size - 1]) < 0.0 { 0 } else { steps }
+}
+
+priv const SIEVE: u64 = 1000000
+
+priv fn one_thread() -> BenchSingle needs { std.sys.Clock } {
+    let t0 = std.sys.Clock.now()
+    let primes = count_primes(SIEVE)
+    let t1 = std.sys.Clock.now()
+    let steps = multiply(100)
+    let t2 = std.sys.Clock.now()
+    let (whole_score, float_score) = (primes.to_f64() / seconds(t1 - t0), steps.to_f64() / seconds(t2 - t1))
+    BenchSingle { integer_score: whole_score, float_score, combined_score: (whole_score + float_score) / 2.0, duration: took(t2 - t0) }
+}
+
+/// The same work spread over threads, against one of them.
+priv fn many_threads(threads: u32) -> BenchScaling needs { std.sys.Clock, std.tasks.Tasks } {
+    let t0 = std.sys.Clock.now()
+    let alone = count_primes(SIEVE).to_f64() / seconds(std.sys.Clock.now() - t0)
+    let each = SIEVE / threads.to_u64()
+    let t1 = std.sys.Clock.now()
+    let total: u64 = 0
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+        for _ in 0..threads { all.push_linear(fork { count_primes(each) }) }
+        for t in move all { total += std.tasks.Task.join_ok(move t) }
+    }
+    let speedup = total.to_f64() / seconds(std.sys.Clock.now() - t1) / alone
+    BenchScaling { threads, scaling_efficiency: std.f64.clamp(speedup / threads.to_f64(), 0.0, 2.0), speedup, ideal_speedup: threads.to_f64() }
+}
+
+/// The time that one look at memory takes, in nanoseconds, when `size` bytes are gone through again and again.
+priv fn time_of_look(size: u64) -> f64 needs { std.sys.Clock } {
+    let n = size / 8
+    let data: Vec<u64> = Vec.filled(n, 1)
+    for i in 0..n { data[i] = i }
+    let t0 = std.sys.Clock.now()
+    let sum: u64 = 0
+    for _ in 0..100u64 { let i: u64 = 0; while i < n { sum = sum.wrapping_add(data[i]); i += 8 } }
+    let _ = std.u64.black_box(sum)
+    (std.sys.Clock.now() - t0).to_f64() / (100 * (n / 8)).to_f64()
+}
+
+/// A guess at how often a cache does not have it: a big step to the next one means that this one holds much.
+pub fn miss_rate(now: f64, next: f64) -> f64 {
+    if next <= now || now <= 0.0 { return 0.01 }
+    let r = next / now
+    std.f64.clamp(if r >= 3.0 { 0.01 + 0.10 / r } else if r >= 1.5 { 0.05 + (3.0 - r) / 1.5 * 0.25 } else { 0.30 + (1.5 - r) / 0.5 * 0.30 }, 0.01, 0.60)
+}
+
+priv fn measure_cpu(threads: u32, cores: u32) -> BenchCpu needs { std.sys.Clock, std.tasks.Tasks } fails { machine.Trouble } {
+    let one = one_thread()
+    let scaling: Option<BenchScaling> = if cores > 1 { .Some(many_threads(std.num.min(threads, cores))) } else { .None }
+    let (l1, l2, l3, ram) = (time_of_look(8192), time_of_look(65536), time_of_look(524288), time_of_look(16777216))
+    if one.combined_score > 1000000000.0 { fail failed("Parse error: CPU score ${std.text.fmt_f64_fixed(one.combined_score, 0)} exceeds configured maximum 1000000000") }
+    BenchCpu {
+        multi_thread: if scaling is .Some(s) { .Some(BenchMulti { threads: s.threads, total_score: one.combined_score * s.speedup, per_thread_score: one.combined_score, duration: one.duration }) } else { .None },
+        single_thread: one, scaling, cache_misses: .Some(BenchCache { l1_miss_rate: miss_rate(l1, l2), l2_miss_rate: miss_rate(l2, l3), l3_miss_rate: miss_rate(l3, ram) }),
+    }
+}
+
+/// ------------------------------------------------------------------ memory
+priv const BUFFER: u64 = 67108864
+priv const ROUNDS: u64 = 5
+
+/// More than any machine has means that the clock was wrong.
+priv fn believed(what: str, value: f64, most: f64, unit: str) fails { machine.Trouble } {
+    if value > most { fail failed("Parse error: $what ${std.text.fmt_f64_fixed(value, 2)} $unit exceeds configured maximum ${std.text.fmt_f64_fixed(most, 2)} $unit") }
+}
+
+priv fn gb_per_s(ns: u64) -> f64 { (BUFFER * ROUNDS).to_f64() / seconds(ns) / 1000000000.0 }
+
+priv fn measure_memory() -> BenchMemory needs { std.sys.Clock } fails { machine.Trouble } {
+    let n = BUFFER / 8
+    let a: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n { a[i] = i }
+    let b = a.clone()
+    let t0 = std.sys.Clock.now()
+    for _ in 0..ROUNDS { let sum: u64 = 0; for x in a { sum = sum.wrapping_add(x) }; let _ = std.u64.black_box(sum) }
+    let t1 = std.sys.Clock.now()
+    for r in 0..ROUNDS { std.slice.fill(mut a, r); let _ = std.u64.black_box(a[n - 1]) }
+    let t2 = std.sys.Clock.now()
+    for _ in 0..ROUNDS { std.slice.copy_from(mut b, a); let _ = std.u64.black_box(b[n - 1]) }
+    let t3 = std.sys.Clock.now()
+    let m = BenchMemory { read_bandwidth_gbps: gb_per_s(t1 - t0), write_bandwidth_gbps: gb_per_s(t2 - t1), copy_bandwidth_gbps: gb_per_s(t3 - t2), buffer_size_bytes: BUFFER, iterations: ROUNDS.to_u32() }
+    for x in [m.read_bandwidth_gbps, m.write_bandwidth_gbps, m.copy_bandwidth_gbps] { believed("Memory bandwidth", x, 1000.0, "GB/s")? }
+    m
+}
+
+/// ------------------------------------------------------------------ disk
+priv const MIB: u64 = 1048576
+priv const BLOCK: u64 = 4096
+priv fn mib_per_s(bytes: u64, ns: u64) -> f64 { bytes.to_f64() / seconds(ns) / 1048576.0 }
+
+/// A number that nobody knows before.
+priv fn any_number() -> u64 needs { std.sys.Random } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(8) catch { _ => return 0 } { n = (n << 8) | b.to_u64() }
+    n
+}
+priv fn any_places(count: u64, size: u64) -> Vec<u64> needs { std.sys.Random } { [any_number() % (size - BLOCK) for _ in 0..count] }
+
+/// Zeros, one MiB after the other, and all of it on the disk at the end.
+priv fn fill(path: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move f)
+    let zeros: Vec<u8> = Vec.filled(MIB, 0)
+    let at: u64 = 0
+    while at < size { at += std.sys.Fs.write_at(f, at, zeros.view_of()[0..std.num.min(MIB, size - at)])? }
+    std.sys.Fs.sync(f, .Stable)?
+}
+
+/// A new file of this size, for one measurement. Whoever makes it takes it away.
+priv fn new_file(dir: str, name: str, size: u64) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let path = "$dir/${name}_${std.sys.Clock.wall().ns}_${any_number()}"
+    let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move f)
+    std.sys.Fs.truncate(f, size)?
+    path
+}
+
+priv fn read_through(path: str, size: u64) -> BenchSequential needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let t0 = std.sys.Clock.now()
+    let f = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move f)
+    let into = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < size { into.clear(); let n = std.sys.Fs.read_at(f, at, MIB, mut into)?; if n == 0 { break }; at += n }
+    let ns = std.sys.Clock.now() - t0
+    BenchSequential { throughput_mbps: mib_per_s(at, ns), total_bytes: at, duration: took(ns) }
+}
+
+/// One block at each place, and of each ten the last `writes` are written. Gives the time of each, in microseconds.
+priv fn at_places(path: str, places: Vec<u64>, writes: u64) -> (Vec<f64>, u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let t0 = std.sys.Clock.now()
+    let f = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move f)
+    let zeros: Vec<u8> = Vec.filled(BLOCK, 0)
+    let into = std.bytes.Bytes.new()
+    let (times, wrote): (Vec<f64>, bool) = ([], false)
+    for i in 0..places.len() {
+        let t = std.sys.Clock.now()
+        if i % 10 >= 10 - writes { let _ = std.sys.Fs.write_at(f, places[i], zeros.view_of())?; wrote = true } else { into.clear(); let _ = std.sys.Fs.read_at(f, places[i], BLOCK, mut into)? }
+        times.push(((std.sys.Clock.now() - t) / 1000).to_f64())
+    }
+    if wrote { std.sys.Fs.sync(f, .Stable)? }
+    (times, std.sys.Clock.now() - t0)
+}
+
+/// The value below which this share of them lies.
+pub fn share_of(times: Vec<f64>, share: f64) -> f64 {
+    if times.is_empty() { return 0.0 }
+    let all = times.clone()
+    all.sort_by { a, b => a.cmp(b) }
+    all[std.num.min((all.len().to_f64() * share).to_u64(), all.len() - 1)]
+}
+
+priv fn random_of(count: u64, ns: u64) -> BenchRandom { BenchRandom { throughput_mbps: mib_per_s(count * BLOCK, ns), iops: count.to_f64() / seconds(ns), block_size: 4096, total_operations: count } }
+
+priv fn drop_file(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+priv fn measure_disk(dir: str) -> BenchDisk needs { machine.VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } fails { machine.Trouble } {
+    let room = (machine.room_at(dir) ?? fail failed("I/O error: Failed to check disk space: $dir")).available
+    if room < 2147483648 { fail failed("I/O error: Insufficient disk space: $room bytes available, 2147483648 bytes required") }
+    let size = std.num.min(room / 2, 1073741824)
+    let out = try { disk_figures(dir, size)? } catch { e => fail io_failed(e) }
+    for x in [out.sequential_read.throughput_mbps, out.sequential_write.throughput_mbps, out.random_read.throughput_mbps, out.random_write.throughput_mbps] { believed("Disk throughput", x, 50000.0, "MB/s")? }
+    for x in [out.iops.read_iops, out.iops.write_iops] { if x > 1000000.0 { fail failed("Parse error: IOPS ${std.text.fmt_f64_fixed(x, 0)} exceeds configured maximum 1000000") } }
+    out
+}
+
+// Each measurement has a file of its own, which goes again at once.
+priv fn write_figure(dir: str, size: u64) -> BenchSequential needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let p = new_file(dir, "seq_write", size)?
+    defer drop_file(p)
+    let t0 = std.sys.Clock.now()
+    fill(p, size)?
+    let ns = std.sys.Clock.now() - t0
+    BenchSequential { throughput_mbps: mib_per_s(size, ns), total_bytes: size, duration: took(ns) }
+}
+priv fn read_figure(dir: str, size: u64) -> BenchSequential needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let p = new_file(dir, "seq_read", size)?
+    defer drop_file(p)
+    fill(p, size)?
+    read_through(p, size)?
+}
+priv fn random_figure(dir: str, size: u64, writes: bool) -> BenchRandom needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let p = new_file(dir, if writes { "rand_write" } else { "rand_read" }, size)?
+    defer drop_file(p)
+    let blocks = size / BLOCK
+    let count = std.num.min(blocks, 10000)
+    if !writes { fill(p, size)? }
+    let places = if writes { any_places(count, size) } else { [i * 7919 % blocks * BLOCK for i in 0..count] }
+    let (_, ns) = at_places(p, places, if writes { 10 } else { 0 })?
+    random_of(count, ns)
+}
+priv fn iops_figure(dir: str) -> BenchIops needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let size = 10 * MIB
+    let p = new_file(dir, "iops", size)?
+    defer drop_file(p)
+    let (_, r) = at_places(p, any_places(1000, size), 0)?
+    let (_, w) = at_places(p, any_places(1000, size), 10)?
+    let (_, m) = at_places(p, any_places(1000, size), 3)?
+    BenchIops { read_iops: 1000.0 / seconds(r), write_iops: 1000.0 / seconds(w), mixed_iops: 1000.0 / seconds(m), block_size: 4096 }
+}
+priv fn latency_figure(dir: str) -> BenchLatency needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let size = 100 * MIB
+    let p = new_file(dir, "latency", size)?
+    defer drop_file(p)
+    fill(p, size)?
+    let (r, _) = at_places(p, any_places(100, size), 0)?
+    let (w, _) = at_places(p, any_places(100, size), 10)?
+    BenchLatency { read_latency_p50_us: share_of(r, 0.50), read_latency_p95_us: share_of(r, 0.95), read_latency_p99_us: share_of(r, 0.99), write_latency_p50_us: share_of(w, 0.50), write_latency_p95_us: share_of(w, 0.95), write_latency_p99_us: share_of(w, 0.99) }
+}
+
+priv fn disk_figures(dir: str, size: u64) -> BenchDisk needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    // The first write only wakes the disk up.
+    let _ = write_figure(dir, MIB)?
+    let sequential_read = read_figure(dir, size)?
+    let sequential_write = write_figure(dir, size)?
+    let random_read = random_figure(dir, size, false)?
+    let random_write = random_figure(dir, size, true)?
+    BenchDisk { path: dir.clone(), sequential_read, sequential_write, random_read, random_write, iops: iops_figure(dir)?, latency: latency_figure(dir)? }
+}
+
+/// ------------------------------------------------------------------ network
+priv const NEVER_IN_HOST: Vec<str> = [";", "&", "|", "`", "$$", "(", ")", "<", ">", "\n", "\r"]
+
+priv fn is_host_name(s: str) -> bool {
+    if s.len() > 253 { return false }
+    for part in s.split(".") {
+        if part == "" || part.len() > 63 || part.starts_with("-") || part.ends_with("-") { return false }
+        for b in std.bytes.of_str(part) { if !(b == '-' || b >= 128 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return false } }
+    }
+    true
+}
+
+/// The host as it goes to a program: nothing in it can be an option or more than a name.
+pub fn checked_host(given: str) -> str fails { machine.Trouble } {
+    let s = given.trim().clone()
+    if s == "" { fail failed("Invalid configuration: Server address cannot be empty") }
+    for c in NEVER_IN_HOST { if s.contains(c) { fail failed("Invalid configuration: Server address contains invalid character: $c") } }
+    if !is_host_name(s) && (try std.sys.IpAddr.parse(s)) is .Err(_) { fail failed("Invalid configuration: Invalid server address format") }
+    s
+}
+
+/// What `ping` says.
+pub fn ping_in(text: str, host: str, count: u32) -> BenchTrip fails { machine.Trouble } {
+    let (times, lost): (Vec<f64>, f64) = ([], 0.0)
+    for l in std.text.lines(text) {
+        let at: Option<u64> = try l.find("time=")
+        if at is .Some(i) { let w = words(l[i + 5..l.len()].clone()); let t: Option<f64> = if w.is_empty() { .None } else { try std.num.parse_f64(w[0]) }; if t is .Some(x) { times.push(x) } }
+        let end: Option<u64> = try l.find("packet loss")
+        if end is .Some(i) { let w = words(l[0..i].clone()); let n: Option<f64> = if w.is_empty() { .None } else { try std.num.parse_f64(w[w.len() - 1].replace("%", "")) }; if n is .Some(x) { lost = x } }
+    }
+    if times.is_empty() { fail failed("Parse error: No latency data found in ping output") }
+    let (least, most, sum): (f64, f64, f64) = (times[0], times[0], 0.0)
+    for t in times { least = std.f64.min(least, t); most = std.f64.max(most, t); sum += t }
+    let mean = sum / times.len().to_f64()
+    let spread: f64 = 0.0
+    for t in times { spread += (t - mean) * (t - mean) }
+    BenchTrip { host: host.clone(), min_ms: least, max_ms: most, avg_ms: mean, stddev_ms: std.f64.sqrt(spread / times.len().to_f64()), packet_loss_percent: lost, samples: count }
+}
+
+priv fn measure_trip(given: str) -> BenchTrip needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let host = checked_host(given)?
+    let o = machine.run(machine.Spec { program: "ping", args: ["-c", "5", "-W", "5", "-i", "0.2", host.clone()], silent: true }) catch { t => fail failed("Network error: Failed to run ping: ${t.message}") }
+    if !(o.code is .Some(c) && c == 0) {
+        let e = o.stderr()
+        fail failed(if e.contains("Name or service not known") { "Network error: Host not found: $host" } else if e.contains("Network is unreachable") { "Network error: Network unreachable" } else { "Network error: $e" })
+    }
+    ping_in(o.stdout(), host, 5)?
+}
+
+@derive(std.Json, std.Copy) priv struct IperfSum { bits_per_second: Option<f64> = .None }
+@derive(std.Json, std.Copy) priv struct IperfEnd { sum_received: Option<IperfSum> = .None, sum_sent: Option<IperfSum> = .None }
+@derive(std.Json, std.Copy) priv struct IperfAnswer { end: Option<IperfEnd> = .None }
+
+/// The bits per second in the JSON of iperf3.
+pub fn iperf_in(json: str) -> f64 fails { machine.Trouble } {
+    let a = std.json.decode<IperfAnswer>(json) catch { _ => fail failed("Parse error: Failed to parse iperf3 JSON output: ${machine.cut(json, 500)}") }
+    let .Some(end) = a.end else { fail failed("Parse error: Missing 'end' in iperf3 output") }
+    let sum = if end.sum_received is .Some(s) { s } else if end.sum_sent is .Some(s) { s } else { fail failed("Parse error: Missing sum data in iperf3 output") }
+    sum.bits_per_second ?? fail failed("Parse error: Missing bits_per_second")
+}
+
+priv const TRAFFIC_S: u64 = 10
+
+/// One way: to the server, or with `back` from it.
+priv fn one_way(host: str, back: bool) -> f64 needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let args: Vec<str> = ["-c", host.clone(), "-p", "5201", "-t", "$TRAFFIC_S", "-P", "1", "-J"]
+    if back { args.push("-R") }
+    let o = machine.run(machine.Spec { program: "iperf3", args, silent: true }) catch { t => fail if t.code == machine.Code.ToolMissing { machine.trouble(.ToolMissing, "iperf3 is not on PATH").hinted("install iperf3 for the bandwidth test, or leave network_server out") } else { failed("iperf3 execution failed: ${t.message}") } }
+    if o.cancelled { fail stopped() }
+    if !(o.code is .Some(c) && c == 0) { fail failed(if o.stderr().contains("unable to connect to server") { "Operation timed out" } else { "iperf3 execution failed: ${o.stderr()}" }) }
+    iperf_in(o.stdout())?
+}
+
+/// ------------------------------------------------------------------ all of it
+priv fn stopped() -> machine.Trouble { machine.trouble(.Cancelled, "benchmark cancelled") }
+
+pub fn section_name(s: BenchmarkSection) -> str { match s { .Cpu => "cpu", .Memory => "memory", .Disk => "disk", .Network => "network" } }
+priv const ALL_SECTIONS: Vec<BenchmarkSection> = [.Cpu, .Memory, .Disk, .Network]
+
+priv fn profile() -> BenchProfile needs { std.sys.Fs, machine.Places, std.os.Libc } {
+    let f = facts() ?? SystemInfo { os: .Linux, boot_time: rpcbin.Time { secs: 0 } }
+    let nodes: u32 = 0
+    for e in std.sys.Fs.list("/sys/devices/system/node") ?? [] { if e.name.starts_with("node") { nodes += 1 } }
+    let named = from_env(machine.Places.all().env, "HOSTNAME")
+    let threads = std.num.max(std.os.cpu_count().to_u32(), 1)
+    BenchProfile { hostname: if named != "" { named } else { f.hostname.clone() }, os_name: f.os_name.clone(), os_version: f.os_version.clone(), kernel_version: f.kernel.clone(), cpu_model: f.cpu_model.clone(), cpu_cores: std.num.max(std.num.min(f.cpu_cores, threads), 1), cpu_threads: threads, memory_total_bytes: f.mem_total, numa_nodes: if nodes > 1 { .Some(nodes) } else { .None } }
+}
+
+/// The host that iperf3 is asked at must be a name, and no option of a program.
+pub fn check_server(server: Option<str>) fails { machine.Trouble } {
+    let .Some(s) = server else { return }
+    if s.trim() == "" || s.starts_with("-") || words(s).len() != 1 || words(s)[0] != s { fail machine.invalid("network_server ${std.json.encode(s)} is not a host name") }
+}
+
+pub fn benchmark(p: Plan) -> BenchmarkResult needs { machine.VolumeSys, machine.Report, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
+    let wanted = [s for s in ALL_SECTIONS if p.sections.is_empty() || p.sections.contains(s)]
+    let dir = if p.disk_path == "" { "${machine.Places.all().own}/benchmark" } else { p.disk_path.clone() }
+    if wanted.contains(BenchmarkSection.Disk) { std.sys.Fs.make_dir_all(dir) catch { e => fail machine.invalid("disk_path $dir: ${e.kind}") } }
+    check_server(p.server)?
+    let started = std.sys.Clock.wall()
+    let t0 = std.sys.Clock.now()
+    let host = profile()
+    let id = match try std.sys.Random.bytes(16) { .Ok(b) => uuid_of(b), .Err(_) => fail machine.internal("no random numbers") }
+    let r = BenchReport { system_profile: .Some(host.clone()), timestamp: std.time.format_rfc3339(started), duration: took(0), benchmark_id: id }
+    for i in 0..wanted.len() {
+        let name = section_name(wanted[i])
+        machine.info("sal.benchmark", "measuring $name")
+        machine.Report.progress(name, i, wanted.len())
+        if machine.Report.is_cancelled() { fail stopped() }
+        match wanted[i] {
+            .Cpu => r.cpu_results.push(measure_cpu(p.threads ?? host.cpu_threads, host.cpu_cores)?)
+            .Memory => r.memory_results.push(measure_memory()?)
+            .Disk => r.disk_results.push(measure_disk(dir)?)
+            .Network => measure_network(mut r, p.server)?
+        }
+    }
+    machine.Report.progress("done", wanted.len(), wanted.len())
+    let ns = std.sys.Clock.now() - t0
+    r.duration = took(ns)
+    result_of(r, host, started.ns / 1000000000, ns / 1000000, p.server)
+}
+
+priv fn measure_network(mut r: BenchReport, server: Option<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let trip = measure_trip(server.clone() ?? "localhost")?
+    r.latency_results.push(trip.clone())
+    let short = took(100000000)
+    r.network_results.push(BenchTraffic { config: IperfConfig { server: trip.host.clone(), duration: short }, bandwidth_bps: 0.0, packet_loss_percent: .Some(trip.packet_loss_percent), duration: short })
+    let .Some(s) = server else { return }
+    let (there, back) = (one_way(trip.host, false)?, one_way(trip.host, true)?)
+    let most = std.f64.max(there, back)
+    believed("Bandwidth", most / 1000000000.0, 100.0, "Gbps")?
+    let long = took(TRAFFIC_S * 1000000000)
+    r.network_results.push(BenchTraffic { config: IperfConfig { server: s.clone(), duration: long }, bandwidth_bps: most, packet_loss_percent: .None, duration: long })
+}
+
+/// 16 random bytes as an id, version 4.
+pub fn uuid_of(bytes: Vec<u8>) -> str {
+    let b = bytes.clone()
+    b[6] = b[6] & 0x0f | 0x40
+    b[8] = b[8] & 0x3f | 0x80
+    let h = rpcbin.hex(b.view_of())
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// The short answer, with the whole report in it.
+priv fn result_of(r: BenchReport, p: BenchProfile, started: i64, ms: u64, server: Option<str>) -> BenchmarkResult {
+    let speed: Option<f64> = .None
+    if server is .Some(s) { for n in r.network_results { if speed is .None && n.config.server == s && n.bandwidth_bps > 0.0 { speed = .Some(n.bandwidth_bps / 1000000.0) } } }
+    let out = BenchmarkResult {
+        benchmark_id: r.benchmark_id.clone(), started: rpcbin.Time { secs: started }, duration_ms: ms, report_json: std.json.encode(r),
+        host: BenchmarkHost { hostname: p.hostname.clone(), os_name: p.os_name.clone(), os_version: p.os_version.clone(), kernel_version: p.kernel_version.clone(), cpu_model: p.cpu_model.clone(), cpu_cores: p.cpu_cores, cpu_threads: p.cpu_threads, memory_bytes: p.memory_total_bytes, numa_nodes: p.numa_nodes },
+    }
+    for c in r.cpu_results {
+        let (total, threads): (Option<f64>, Option<u32>) = if c.multi_thread is .Some(m) { (.Some(m.total_score), .Some(m.threads)) } else { (.None, .None) }
+        out.cpu = .Some(BenchmarkCpu { single_thread_score: c.single_thread.combined_score, integer_score: c.single_thread.integer_score, float_score: c.single_thread.float_score, multi_thread_score: total, threads })
+    }
+    for m in r.memory_results { out.memory = .Some(BenchmarkMemory { read_gbps: m.read_bandwidth_gbps, write_gbps: m.write_bandwidth_gbps, copy_gbps: m.copy_bandwidth_gbps, buffer_bytes: m.buffer_size_bytes }) }
+    for d in r.disk_results {
+        out.disk = .Some(BenchmarkDisk {
+            path: d.path.clone(), seq_read_mbps: d.sequential_read.throughput_mbps, seq_write_mbps: d.sequential_write.throughput_mbps, rand_read_iops: d.random_read.iops, rand_write_iops: d.random_write.iops,
+            read_latency_p50_us: d.latency.read_latency_p50_us, read_latency_p99_us: d.latency.read_latency_p99_us, write_latency_p50_us: d.latency.write_latency_p50_us, write_latency_p99_us: d.latency.write_latency_p99_us,
+        })
+    }
+    for l in r.latency_results { out.network = .Some(BenchmarkNetwork { host: l.host.clone(), latency_avg_ms: l.avg_ms, latency_max_ms: l.max_ms, packet_loss_pct: l.packet_loss_percent, bandwidth_mbps: speed }) }
+    out
+}

@@ -1,0 +1,20 @@
+# Remove a test directory under $PATH_VAR if it exists and verify it is gone.
+flow sal_test_clean_dir "Remove a SAL test directory under PATH_VAR"
+on_failure fail_fast
+
+# Folder name (must start with test_) created under $PATH_VAR.
+input dir_name: string
+
+paths = blood_system_sal.system.system_paths()
+var_dir = validate paths.?var.orValue('') as string
+target = var_dir + '/' + dir_name
+
+rm_op = blood_system_sal.path.path_remove(req={missing_ok=true, path=target, recursive=true})
+waited = sal_test_wait_op(op_id=rm_op.op_id)
+
+still_there = blood_system_sal.path.path_exists(path=target)
+    after waited
+    expect !still_there
+
+output removed_path = target
+output gone = !still_there

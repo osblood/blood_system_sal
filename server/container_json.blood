@@ -1,0 +1,88 @@
+/// JSON of the engine. It is read leniently: what is not there, or is of another kind, counts as empty, for each engine
+/// leaves out other things.
+namespace sal.container
+
+/// An empty answer is null.
+pub fn parse(bytes: [u8]) -> std.json.Value fails { machine.Trouble } {
+    if std.text.from_utf8_lossy(bytes).trim() == "" { return .Null }
+    std.json.Value.parse_bytes(bytes) catch { e => fail machine.internal("engine answered invalid JSON: $e") }
+}
+
+/// The member at the end of a path such as `State.Pid`.
+pub fn find(n: std.json.Value, path: str) -> Option<view std.json.Value> from { n } {
+    let dot = path.find(".") ?? path.len()
+    let .Some(next) = n.get_view(path[0..dot]) else { return .None }
+    if dot < path.len() { return find(next, path[dot + 1..path.len()]) }
+    if next.is_null() { .None } else { .Some(next) }
+}
+
+pub fn text_in(n: std.json.Value, path: str) -> Option<str> { if find(n, path) is .Some(x) { x.as_str() } else { .None } }
+pub fn text(n: std.json.Value, path: str) -> str { text_in(n, path) ?? "" }
+pub fn full(n: std.json.Value, path: str) -> Option<str> { let t = text(n, path); if t == "" { .None } else { .Some(t) } }
+pub fn number_in(n: std.json.Value, path: str) -> Option<u64> { if find(n, path) is .Some(x) { x.as_u64() } else { .None } }
+pub fn number(n: std.json.Value, path: str) -> u64 { number_in(n, path) ?? 0 }
+/// A signed one: podman says -1 for what it does not know.
+pub fn signed(n: std.json.Value, path: str) -> Option<i64> { if find(n, path) is .Some(x) { x.as_i64() } else { .None } }
+pub fn yes(n: std.json.Value, path: str) -> Option<bool> { if find(n, path) is .Some(x) { x.as_bool() } else { .None } }
+
+/// The texts of a list, or one text as a list of one.
+pub fn texts(n: std.json.Value, path: str) -> Vec<str> {
+    let .Some(x) = find(n, path) else { return [] }
+    if x.as_str() is .Some(s) { return [s] }
+    let out: Vec<str> = []
+    for i in 0..x.len() { if x.at_view(i) is .Some(e) { if e.as_str() is .Some(s) { out.push(s) } } }
+    out
+}
+
+/// Each element of a list, made into something. The path "" is the value itself.
+pub fn each_of<T>(n: std.json.Value, path: str, f: std.json.Value -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    if path == "" { fill(mut out, n, f) } else if find(n, path) is .Some(x) { fill(mut out, x, f) }
+    out
+}
+priv fn fill<T>(mut out: Vec<T>, n: std.json.Value, f: std.json.Value -> T) { if n.is_array() { for i in 0..n.len() { if n.at_view(i) is .Some(e) { out.push(f(e)) } } } }
+
+/// Each member of an object, with its name. A name can have dots in it, so it is not found by a path.
+pub fn each_member(n: std.json.Value, path: str, f: (str, std.json.Value) -> ()) { if find(n, path) is .Some(x) { members(x, f) } }
+/// In the order of the names, so an answer is the same each time.
+pub fn members(n: std.json.Value, f: (str, std.json.Value) -> ()) {
+    let names: Vec<str> = []
+    match n { .Object { keys, .. } => { for i in 0..keys.len() { names.push(keys[i].clone()) } }, _ => () }
+    names.sort()
+    for k in names { if n.get_view(k) is .Some(v) { f(k, v) } }
+}
+
+pub fn labels_at(n: std.json.Value, path: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    each_member(n, path) { k, v => out.insert(k.clone(), v.as_str() ?? "") }
+    out
+}
+
+/// Builds an object.
+pub struct Obj { priv parts: Vec<str> = [] }
+
+pub fn Obj.put(mut o: Obj, key: str, json: str) { o.parts.push("${std.json.encode(key)}:$json") }
+pub fn Obj.text(mut o: Obj, key: str, value: str) { o.put(key, std.json.encode(value)) }
+/// Not at all when it is empty.
+pub fn Obj.maybe(mut o: Obj, key: str, value: Option<str>) { if value is .Some(v) && v != "" { o.text(key, v) } }
+pub fn Obj.flag(mut o: Obj, key: str, value: bool) { o.put(key, if value { "true" } else { "false" }) }
+pub fn Obj.done(o: Obj) -> str { "{${std.text.join(o.parts, ",")}}" }
+
+/// With two blanks for each step and the names in order, as people read it.
+pub fn pretty(n: std.json.Value) -> str { let out = ""; put_pretty(mut out, n, ""); out }
+
+priv fn put_pretty(mut out: str, n: std.json.Value, at: str) {
+    let inner = "$at  "
+    if n.len() == 0 || !(n.is_array() || n.is_object()) { out.push(n.encode()); return }
+    if n.is_array() {
+        out.push("[")
+        for i in 0..n.len() { if n.at_view(i) is .Some(e) { out.push("${if i == 0 { "" } else { "," }}\n$inner"); put_pretty(mut out, e, inner) } }
+        out.push("\n$at]")
+        return
+    }
+    let names: Vec<str> = []
+    members(n) { k, _ => names.push(k.clone()) }
+    out.push("{")
+    for i in 0..names.len() { if n.get_view(names[i]) is .Some(v) { out.push("${if i == 0 { "" } else { "," }}\n$inner${std.json.encode(names[i])}: "); put_pretty(mut out, v, inner) } }
+    out.push("\n$at}")
+}

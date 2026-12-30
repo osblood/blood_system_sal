@@ -1,0 +1,26 @@
+# Prepare a clean test directory under $PATH_VAR and populate two source files.
+flow sal_test_path_setup "Create clean path_and_archive workspace"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+cleaned = sal_test_clean_dir(dir_name=dir_name)
+root = cleaned.removed_path
+src_dir = root + '/src'
+
+made = blood_system_sal.path.path_mkdir(req={parents=true, path=src_dir})
+    after cleaned
+    expect made.kind == 'dir'
+
+f1 = blood_system_sal.path.path_write(req={data='hello hero sal\nneedle line\n', encoding='utf8', mode='overwrite', parents=true, path=src_dir + '/alpha.txt'})
+    after made
+    expect f1.?size.orValue(0u) > 0u
+
+f2 = blood_system_sal.path.path_write(req={data='second file content\n', encoding='utf8', mode='overwrite', parents=true, path=src_dir + '/nested/beta.txt'})
+    after made
+    expect f2.?size.orValue(0u) > 0u
+
+output root = root
+output alpha_size = f1.?size.orValue(0u)
+output beta_size = f2.?size.orValue(0u)

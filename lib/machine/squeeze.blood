@@ -1,0 +1,132 @@
+/// Gzip and zstd as a stream, so that an archive of any size takes only a little memory. `std` reads in parts, but
+/// packs only what is in memory as a whole; here a file is packed piece by piece into one stream.
+namespace machine
+
+/// Raw deflate in pieces that stand on their own.
+pub struct Deflater { priv scratch: std.compress.deflate.CompressScratch = std.compress.deflate.CompressScratch.new(), priv rest: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// One piece is one block of deflate, so that its first bit says whether it is the last.
+priv const PIECE_BYTES: u64 = 32768
+
+pub fn Deflater.add(mut d: Deflater, data: [u8], mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    if d.rest.len() > 0 {
+        at = std.num.min(PIECE_BYTES - d.rest.len(), data.len)
+        d.rest.push_bytes(data[0..at])
+        if d.rest.len() < PIECE_BYTES { return }
+        let whole = d.rest.view_of().to_vec()
+        d.rest.clear()
+        d.piece(whole, mut out)
+    }
+    while data.len - at >= PIECE_BYTES { d.piece(data[at..at + PIECE_BYTES], mut out); at += PIECE_BYTES }
+    d.rest.push_bytes(data[at..data.len])
+}
+
+/// The end of the stream: an empty last block.
+pub fn Deflater.finish(mut d: Deflater, mut out: std.bytes.Bytes) {
+    let left = d.rest.view_of().to_vec()
+    d.rest.clear()
+    if !left.is_empty() { d.piece(left, mut out) }
+    out.push_bytes(END_BLOCK)
+}
+priv const END_BLOCK: [u8; 5] = [1, 0, 0, 0xff, 0xff]
+
+/// `std` ends each stream with a block marked as the last one. We take that mark away, and bring the stream to a whole
+/// byte with an empty block. That takes four bytes or five: how many bits were free in the last byte, `std` does not
+/// tell. So we look which of the two reads back as what went in; and if neither does, the piece goes in as it is.
+priv fn Deflater.piece(mut d: Deflater, data: [u8], mut out: std.bytes.Bytes) {
+    let packed: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_with_scratch_into(data, mut d.scratch, mut packed)
+    if packed.len() + 5 < data.len && packed[0] & 1 == 1 {
+        packed[0] = packed[0] & 0xfe
+        let ends: Vec<Vec<u8>> = [[0u8, 0, 0xff, 0xff].to_vec(), [0u8, 0, 0, 0xff, 0xff].to_vec()]
+        for extra in ends {
+            let all = std.bytes.Bytes.with_capacity(packed.len() + 10)
+            all.push_bytes(packed)
+            all.push_bytes(extra)
+            let end = all.len()
+            all.push_bytes(END_BLOCK)
+            let back: Vec<u8> = std.compress.deflate.inflate_raw(all, data.len) catch { _ => continue }
+            if back.view_of() == data { out.push_bytes(all.view_of()[0..end]); return }
+        }
+    }
+    out.push_byte(0)
+    out.push_u16_le(data.len.to_u16())
+    out.push_u16_le((0xffff - data.len).to_u16())
+    out.push_bytes(data)
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Packing { Plain, Gzip, Zstd }
+
+/// A file that is written, packed on the way.
+pub struct Packer { priv how: Packing, priv deflater: Deflater = Deflater {}, priv crc: u32 = 0, priv size: u64 = 0, priv hold: std.bytes.Bytes = std.bytes.Bytes.new(), priv begun: bool = false }
+
+/// So much is packed into one frame of zstd: the more, the better it packs.
+priv const FRAME: u64 = 4194304
+
+pub fn Packer.of(how: Packing) -> Packer { Packer { how } }
+
+pub fn Packer.add(mut p: Packer, data: [u8], mut out: std.bytes.Bytes) {
+    match p.how {
+        .Plain => out.push_bytes(data),
+        .Gzip => {
+            if !p.begun { p.begun = true; out.push_bytes(GZIP_HEAD) }
+            p.crc = std.hash.crc32_from(p.crc, data)
+            p.size += data.len
+            p.deflater.add(data, mut out)
+        }
+        .Zstd => {
+            p.begun = true
+            p.hold.push_bytes(data)
+            if p.hold.len() >= FRAME { out.push_bytes(std.compress.zstd.compress(p.hold)); p.hold.clear() }
+        }
+    }
+}
+priv const GZIP_HEAD: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]
+
+pub fn Packer.finish(mut p: Packer, mut out: std.bytes.Bytes) {
+    match p.how {
+        .Plain => (),
+        .Gzip => { p.add([], mut out); p.deflater.finish(mut out); out.push_u32_le(p.crc); out.push_u32_le((p.size % 4294967296).to_u32()) }
+        .Zstd => if p.hold.len() > 0 || !p.begun { out.push_bytes(std.compress.zstd.compress(p.hold)); p.hold.clear() },
+    }
+}
+
+/// What is read from a packed file, in parts.
+pub struct Unpacker { priv how: Packing, priv gz: std.compress.gzip.Decoder, priv zst: std.compress.zstd.Decoder, priv done: bool = false }
+
+/// So much comes out at once.
+priv const STEP: u64 = 1048576
+
+pub struct Corrupt { pub why: str }
+
+pub fn Unpacker.of(how: Packing) -> Unpacker {
+    Unpacker { how, gz: std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX }), zst: std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX, max_window: 134217728 }) }
+}
+
+/// Gives `packed` to it and puts what comes out into `out`: how many bytes of `packed` it took. Give it the rest, and
+/// then nothing, as long as something comes out.
+pub fn Unpacker.add(mut u: Unpacker, packed: [u8], mut out: Vec<u8>) -> u64 fails { Corrupt } {
+    match u.how {
+        .Plain => { out.append_copy(packed.to_vec()); packed.len }
+        .Gzip => { let (n, _) = u.gz.push_bounded(packed, STEP, mut out) catch { e => fail Corrupt { why: "$e" } }; n }
+        .Zstd => { let (n, _) = u.zst.push_bounded(packed, STEP, mut out) catch { e => fail Corrupt { why: "$e" } }; n }
+    }
+}
+
+/// The input is over. True: there is nothing more, and the stream ended as it should.
+pub fn Unpacker.finish(mut u: Unpacker, mut out: Vec<u8>) -> bool fails { Corrupt } {
+    match u.how {
+        .Plain => true,
+        .Gzip => { let _ = u.gz.finish_bounded(STEP, mut out) catch { e => fail Corrupt { why: "$e" } }; u.gz.is_finished() }
+        .Zstd => {
+            if u.done { return true }
+            let (_, n) = u.zst.push_bounded([], STEP, mut out) catch { e => fail Corrupt { why: "$e" } }
+            if n > 0 { return false }
+            let _ = u.zst.finish_reuse(mut out) catch { e => fail Corrupt { why: "$e" } }
+            u.done = true
+            true
+        }
+    }
+}

@@ -1,22 +1,62 @@
-/// What the domain `user` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The accounts of the machine, and those in which a Hero lives. To make, change or remove one is work for an operation, and
+/// for one account only one of them runs at a time.
 namespace sal.user
 
-pub layer UserApi.Live: UserApi {
-    fn user_current() -> OsUser fails { rpcbin.Fault } { rpcbin.not_made("user_current")? }
-    fn user_os_list() -> std.Vec<OsUser> fails { rpcbin.Fault } { rpcbin.not_made("user_os_list")? }
-    fn user_os_groups() -> std.Vec<OsGroup> fails { rpcbin.Fault } { rpcbin.not_made("user_os_groups")? }
-    fn user_list() -> std.Vec<HeroUserInfo> fails { rpcbin.Fault } { rpcbin.not_made("user_list")? }
-    fn user_info(name: str) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_info")? }
-    fn user_create(req: HeroUserCreateInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_create")? }
-    fn user_create_result(op_id: str) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_create_result")? }
-    fn user_delete(req: HeroUserOpReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_delete")? }
-    fn user_delete_result(op_id: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("user_delete_result")? }
-    fn user_reset(req: HeroUserOpReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_reset")? }
-    fn user_reset_result(op_id: str) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_reset_result")? }
-    fn user_repair(req: RepairInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_repair")? }
-    fn user_repair_result(op_id: str) -> std.Vec<RepairReport> fails { rpcbin.Fault } { rpcbin.not_made("user_repair_result")? }
-    fn user_limits_set(req: LimitsInput) -> HeroUserInfo fails { rpcbin.Fault } { rpcbin.not_made("user_limits_set")? }
-    fn user_host_bootstrap(op: sal.shared.OpOptions) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("user_host_bootstrap")? }
-    fn user_host_bootstrap_result(op_id: str) -> HostReport fails { rpcbin.Fault } { rpcbin.not_made("user_host_bootstrap_result")? }
-    fn user_host_verify() -> HostReport fails { rpcbin.Fault } { rpcbin.not_made("user_host_verify")? }
+priv const CREATE: str = "user.user_create"
+priv const DELETE: str = "user.user_delete"
+priv const RESET: str = "user.user_reset"
+priv const REPAIR: str = "user.user_repair"
+priv const PREPARE: str = "user.user_host_bootstrap"
+
+priv fn check(name: str) fails { rpcbin.Fault } { check_name(name) catch { t => fail sal.engine.fault(t) } }
+
+priv fn order(kind: str, title: str, op: Option<sal.shared.OpOptions>, lock: str, secrets: Vec<str>, work: UserWork) -> sal.shared.OpRef needs { sal.engine.Engine, rpcbin.Caller, std.sys.Clock, std.sys.Random } {
+    sal.engine.submit(sal.engine.Order { kind: kind.clone(), title: title.clone(), options: op.clone(), locks: [sal.engine.Lock { key: lock.clone(), alone: true }], secrets: secrets.clone(), work: .User(work.clone()) })
+}
+
+pub layer UserApi.Live: UserApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn user_current() -> OsUser fails { rpcbin.Fault } { myself() catch { t => fail sal.engine.fault(t) } }
+    fn user_os_list() -> std.Vec<OsUser> fails { rpcbin.Fault } { all_os_users() }
+    fn user_os_groups() -> std.Vec<OsGroup> fails { rpcbin.Fault } { all_os_groups() }
+    fn user_list() -> std.Vec<HeroUserInfo> fails { rpcbin.Fault } { provide { ToolReport.Journal } { hero_users()? } catch { t => fail sal.engine.fault(t) } }
+    fn user_info(name: str) -> HeroUserInfo fails { rpcbin.Fault } {
+        check(name)?
+        provide { ToolReport.Journal } { hero_user(name)? } catch { t => fail sal.engine.fault(t) }
+    }
+    fn user_create(req: HeroUserCreateInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        check(req.name)?
+        order(CREATE, "create Hero user ${req.name}", req.op, "user:${req.name}", if req.password is .Some(p) { [p.clone()] } else { [] }, .Create { r: req.clone(), again: false })
+    }
+    fn user_create_result(op_id: str) -> HeroUserInfo fails { rpcbin.Fault } { sal.engine.result<HeroUserInfo>(op_id, CREATE)? }
+    fn user_delete(req: HeroUserOpReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        check(req.name)?
+        order(DELETE, "delete Hero user ${req.name}", req.op, "user:${req.name}", [], .Delete { name: req.name.clone() })
+    }
+    fn user_delete_result(op_id: str) -> bool fails { rpcbin.Fault } { sal.engine.result<bool>(op_id, DELETE)? }
+    fn user_reset(req: HeroUserOpReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        check(req.name)?
+        order(RESET, "reset Hero user ${req.name}", req.op, "user:${req.name}", [], .Create { r: HeroUserCreateInput { name: req.name.clone(), reset: true }, again: true })
+    }
+    fn user_reset_result(op_id: str) -> HeroUserInfo fails { rpcbin.Fault } { sal.engine.result<HeroUserInfo>(op_id, RESET)? }
+    fn user_repair(req: RepairInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        if req.name.is_some() == req.r#all { fail sal.engine.fault(machine.invalid("give exactly one of name / all")) }
+        if req.name is .Some(n) { check(n)? }
+        order(REPAIR, "repair ${req.name.clone() ?? "every Hero user"}${if req.dry_run { " --dry-run" } else { "" }}", req.op, "user", [], .Repair { name: req.name.clone(), dry: req.dry_run })
+    }
+    fn user_repair_result(op_id: str) -> std.Vec<RepairReport> fails { rpcbin.Fault } { sal.engine.result<Vec<RepairReport>>(op_id, REPAIR)? }
+    fn user_limits_set(req: LimitsInput) -> HeroUserInfo fails { rpcbin.Fault } {
+        check(req.name)?
+        if req.memory is .None && req.cpu is .None { fail sal.engine.fault(machine.invalid("give memory and/or cpu")) }
+        provide { ToolReport.Journal } { limit(req)? } catch { t => fail sal.engine.fault(t) }
+    }
+    fn user_host_bootstrap(op: sal.shared.OpOptions) -> sal.shared.OpRef fails { rpcbin.Fault } { order(PREPARE, "bootstrap the Hero host", .Some(op.clone()), "user", [], .PrepareHost) }
+    fn user_host_bootstrap_result(op_id: str) -> HostReport fails { rpcbin.Fault } { sal.engine.result<HostReport>(op_id, PREPARE)? }
+    fn user_host_verify() -> HostReport fails { rpcbin.Fault } { provide { machine.Report.Quiet } { host_report() } }
+}
+
+priv fn limit(r: LimitsInput) -> HeroUserInfo needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } fails { machine.Trouble } {
+    check_limits(r.memory, r.cpu)?
+    let _ = hero_user(r.name)?
+    set_limits(r.name, r.memory, r.cpu)?
+    hero_user(r.name)?
 }

@@ -1,0 +1,143 @@
+/// One face for apt, apk, pacman and brew. Every call is a program with its arguments, never a line for a shell. What changes
+/// something runs as root, by `sudo -n` when we are not; what only asks runs as we are.
+namespace sal.package
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Action { Install, Remove, Upgrade }
+pub fn verb(a: Action) -> str { match a { .Install => "install", .Remove => "remove", .Upgrade => "upgrade" } }
+
+priv const LIMIT_MS: u64 = 900000
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// By the files of the system. Alpine and Arch before Ubuntu, as a system made from one of them can have the file of Ubuntu too.
+pub fn kind() -> PackageManagerKind needs { std.sys.Fs } fails { machine.Trouble } {
+    if is_there("/usr/bin/sw_vers") { return .Brew }
+    if is_there("/etc/alpine-release") { return .Apk }
+    if is_there("/etc/arch-release") || is_like_arch(std.sys.Fs.read_text("/etc/os-release") ?? "") { return .Pacman }
+    if is_there("/etc/debian_version") || (std.sys.Fs.read_text("/etc/lsb-release") ?? "").contains("Ubuntu") { return .Apt }
+    fail machine.unsupported("no supported package manager on this platform (apt, apk, pacman, brew)")
+}
+
+pub fn is_like_arch(os_release: str) -> bool {
+    for l in std.text.lines(os_release) {
+        let at = l.find("=") catch { _ => continue }
+        let (key, value) = (l[0..at].clone(), l[at + 1..l.len()].trim().replace("\"", ""))
+        if key == "ID" && value == "arch" || key == "ID_LIKE" && std.text.split_whitespace(value).contains("arch") { return true }
+    }
+    false
+}
+
+priv fn program_of(k: PackageManagerKind) -> str { match k { .Apt => "apt-get", .Apk => "apk", .Pacman => "pacman", .Brew => "brew" } }
+
+priv const DPKG_FORMAT: str = "$${Package}\\t$${Version}\\t$${db:Status-Abbrev}\\t$${binary:Summary}\\n"
+
+pub fn change_line(k: PackageManagerKind, a: Action, name: str) -> Vec<str> {
+    match k {
+        .Apt => match a { .Install => ["apt-get", "install", "-y", "--quiet", name.clone()], .Remove => ["apt-get", "remove", "-y", "--quiet", name.clone()], .Upgrade => ["apt-get", "install", "--only-upgrade", "-y", "--quiet", name.clone()] },
+        .Apk => match a { .Install => ["apk", "add", "--no-cache", name.clone()], .Remove => ["apk", "del", name.clone()], .Upgrade => ["apk", "upgrade", "--no-cache", name.clone()] },
+        .Pacman => match a { .Remove => ["pacman", "-Rs", "--noconfirm", name.clone()], _ => ["pacman", "-S", "--needed", "--noconfirm", name.clone()] },
+        .Brew => match a { .Install => ["brew", "install", "--quiet", name.clone()], .Remove => ["brew", "uninstall", "--quiet", name.clone()], .Upgrade => ["brew", "upgrade", "--quiet", name.clone()] },
+    }
+}
+pub fn refresh_line(k: PackageManagerKind) -> Vec<str> { match k { .Apt => ["apt-get", "update", "-y", "--quiet"], .Apk => ["apk", "update"], .Pacman => ["pacman", "-Sy", "--noconfirm"], .Brew => ["brew", "update", "--quiet"] } }
+pub fn upgrade_line(k: PackageManagerKind) -> Vec<str> { match k { .Apt => ["apt-get", "upgrade", "-y", "--quiet"], .Apk => ["apk", "upgrade", "--no-cache"], .Pacman => ["pacman", "-Syu", "--noconfirm"], .Brew => ["brew", "upgrade", "--quiet"] } }
+
+/// The same as root. brew refuses to be root. `env` brings the setting past what sudo clears.
+pub fn as_root(k: PackageManagerKind, line: Vec<str>, is_root: bool) -> Vec<str> {
+    if is_root || k == PackageManagerKind.Brew { return line.clone() }
+    let out: Vec<str> = ["sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive"]
+    for a in line { out.push(a.clone()) }
+    out
+}
+
+/// What the program said when it failed, as an error.
+pub fn failed(what: str, code: i32, said: str) -> machine.Trouble {
+    let m = "Command failed with code $code: ${said.trim()}"
+    let t = machine.Trouble { exit_code: .Some(code), ..machine.trouble(.ProcessFailed, "$what: $m").at_step(what) }
+    if m.contains("sudo") || m.contains("a terminal is required") || m.contains("password") { t.hinted("the SAL needs root or passwordless sudo for apt / apk / pacman changes") } else { t }
+}
+
+priv fn run_line(what: str, line: Vec<str>, silent: bool) -> machine.Outcome needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let env: Map<str, str> = Map.new()
+    env.insert("DEBIAN_FRONTEND", "noninteractive")
+    let o = machine.run(machine.Spec { program: line[0].clone(), args: line.slice(1, line.len()), env, timeout_ms: LIMIT_MS, most_bytes: 67108864, src: "package", silent }) catch { t => fail machine.trouble(.ToolMissing, "$what: cannot run the package manager: ${t.message}") }
+    if o.cancelled { fail machine.trouble(.Cancelled, "$what: ${line[0]} stopped: cancelled").at_step(what) }
+    if o.timed_out { fail machine.trouble(.Timeout, "$what: ${line[0]} stopped: ran past its time limit").at_step(what) }
+    o
+}
+
+priv fn asked(what: str, line: Vec<str>) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = run_line(what, line, true)?
+    let code = o.code ?? -1
+    if code != 0 { fail failed(what, code, o.stderr()) }
+    o.stdout()
+}
+
+/// Asks what may well be answered with no: then "". Only a stop is an error.
+priv fn asked_softly(what: str, line: Vec<str>) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    asked(what, line) catch { t => if t.code == machine.Code.Cancelled || t.code == machine.Code.Timeout { fail t } else { "" } }
+}
+
+pub fn change(what: str, k: PackageManagerKind, line: Vec<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc } fails { machine.Trouble } {
+    let o = run_line(what, as_root(k, line, sal.system.is_root()), false)?
+    let code = o.code ?? -1
+    if code != 0 { fail failed(what, code, o.stderr()) }
+}
+
+pub fn about_manager() -> PackageManagerInfo needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc } fails { machine.Trouble } {
+    let k = kind()?
+    let o = machine.run(machine.Spec { program: program_of(k), args: ["--version"], timeout_ms: 20000, most_bytes: 65536, src: "package", grace_ms: 2000, silent: true })?
+    let version = ""
+    for l in std.text.lines(o.stdout()) { if version == "" { version = l.trim().clone() } }
+    PackageManagerInfo { name: k, version, needs_sudo: k != PackageManagerKind.Brew && !sal.system.is_root() }
+}
+
+priv const LISTING: str = "list installed packages"
+
+pub fn all_installed(k: PackageManagerKind) -> Vec<Entry> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    match k {
+        .Apt => dpkg_in(asked(LISTING, ["dpkg-query", "-W", "-f", DPKG_FORMAT])?),
+        .Apk => apk_in(asked(LISTING, ["apk", "info", "-vv"])?),
+        .Pacman => pacman_in(asked(LISTING, ["pacman", "-Qs"])?),
+        .Brew => brew_in(asked(LISTING, ["brew", "list", "--formula", "--versions"])?),
+    }
+}
+
+priv fn first(all: Vec<Entry>) -> Option<str> { if all.is_empty() { .None } else { all[0].version.clone() } }
+
+/// None: it is not installed.
+pub fn version_of(what: str, k: PackageManagerKind, name: str) -> Option<str> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    match k {
+        .Apt => first(dpkg_in(asked_softly(what, ["dpkg-query", "-W", "-f", DPKG_FORMAT, name.clone()])?)),
+        .Pacman => first(pacman_in(asked_softly(what, ["pacman", "-Q", name.clone()])?)),
+        .Brew => first(brew_in(asked_softly(what, ["brew", "list", "--formula", "--versions", name.clone()])?)),
+        .Apk => {
+            // It names the package when it is there, and the version only in the list.
+            if asked_softly(what, ["apk", "info", "-e", name.clone()])?.trim() == "" { return .None }
+            let version = ""
+            for e in all_installed(k)? { if e.name == name { version = e.version.clone() ?? "" } }
+            .Some(version)
+        }
+    }
+}
+
+/// For so many finds the version is looked up, in one go.
+priv const WITH_VERSION: u64 = 300
+priv const SEARCHING: str = "search packages"
+
+pub fn find(k: PackageManagerKind, query: str) -> Vec<Entry> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    match k {
+        .Apk => return apk_in(asked(SEARCHING, ["apk", "search", "-v", "--no-cache", query.clone()])?),
+        .Pacman => return pacman_in(asked(SEARCHING, ["pacman", "-Ss", query.clone()])?),
+        .Brew => return brew_search_in(asked(SEARCHING, ["brew", "search", query.clone()])?),
+        .Apt => (),
+    }
+    let found = apt_search_in(asked(SEARCHING, ["apt-cache", "search", query.clone()])?)
+    if found.is_empty() { return found }
+    let line: Vec<str> = ["apt-cache", "policy"]
+    for i in 0..std.num.min(found.len(), WITH_VERSION) { line.push(found[i].name.clone()) }
+    let versions = apt_policy_in(asked_softly(SEARCHING, line)?)
+    for i in 0..found.len() { found[i].version = versions.lookup(found[i].name) }
+    found
+}

@@ -1,0 +1,238 @@
+/// The images with a whole Hero in them, called solutions: start one, keep one as a file, bring it back, and what is known of
+/// the last build. The build itself is not made.
+namespace sal.container
+
+priv const RUN: str = "container_solutions_builder"
+priv const SOLVE: str = "container.solution"
+priv const MARK: str = "org.hero.solution"
+/// The port on which the router of a solution listens inside its container.
+priv const ROUTER: u32 = 9998
+
+priv fn is_low(b: u8) -> bool { std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) }
+priv fn all_of(s: str, good: u8 -> bool) -> bool { for b in std.bytes.of_str(s) { if !good(b) { return false } }; true }
+
+pub fn is_container_name(n: str) -> bool { n != "" && n.len() <= 128 && std.text.is_ascii_alnum(n.byte(0)) && all_of(n, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-' }) }
+pub fn is_repo_name(n: str) -> bool { n != "" && n.len() <= 64 && all_of(n, { b => is_low(b) || b == '_' || b == '-' }) }
+
+/// `name[:tag]` or `registry/space/name[:tag]`.
+pub fn is_image_ref(r: str) -> bool {
+    let (name, tag) = split_ref(r)
+    let good = name != "" && name.len() <= 255 && !name.contains("..") && !name.starts_with("/") && !name.starts_with(".") && !name.starts_with("-") && !name.ends_with("/") && all_of(name, { b => is_low(b) || b == '/' || b == '.' || b == '_' || b == '-' || b == ':' })
+    let t = tag ?? "latest"
+    good && !r.contains("@") && t != "" && t.len() <= 128 && !t.starts_with(".") && !t.starts_with("-") && all_of(t, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-' })
+}
+priv fn tagged(r: str) -> str { let (repo, tag) = split_ref(r); "$repo:${tag ?? "latest"}" }
+
+pub fn solutions_root() -> str needs { machine.Places } { "${machine.Places.all().var}/container_solutions" }
+
+// ---- the request for a build ----
+
+priv const IMAGES: Vec<(str, str)> = [("alpine", "hero_os_alpine"), ("builder", "hero_os_builder"), ("complete", "hero_os_builder_complete"), ("core", "hero_os_core"), ("starter", "hero_os_starter"), ("provider", "hero_os_provider")]
+
+priv fn check_base(base: Option<HeroImage>) fails { machine.Trouble } {
+    match base ?? .Core {
+        .Core | .Starter | .Provider => {}
+        .Alpine => fail not_base("Alpine"),
+        .Builder => fail not_base("Builder"),
+        .Complete => fail not_base("Complete"),
+    }
+}
+priv fn not_base(what: str) -> machine.Trouble { machine.invalid("custom base $what: core, starter or provider") }
+
+/// Whether a request for a build makes sense, before anything is asked of the engine.
+pub fn SolutionBuildReq.check(r: SolutionBuildReq) fails { machine.Trouble } {
+    for s in r.services { if !is_repo_name(s.trim()) { fail machine.invalid("service ${std.json.encode(s)}: a repo name, [a-z0-9_-]") } }
+    let orgs: Map<str, str> = Map.new()
+    for c in r.custom.clone() ?? [] {
+        let n = c.name.trim()
+        let taken = !is_repo_name(n)
+        for (_, repo) in IMAGES { if repo == n { taken = true } }
+        if taken { fail machine.invalid("custom image ${std.json.encode(n)}: [a-z0-9_-], and not one of the hero_os images") }
+        check_base(c.base)?
+        for given in c.services {
+            let e = given.trim()
+            let at = e.find("/") ?? e.len()
+            let (org, repo) = if at < e.len() { (e[0..at].clone(), e[at + 1..e.len()].clone()) } else { ("", e.clone()) }
+            if !is_repo_name(repo) || (at < e.len() && !is_repo_name(org)) { fail machine.invalid("service ${std.json.encode(e)}: a repo name or org/repo, [a-z0-9_-]") }
+            if org == "" { continue }
+            let other = orgs.lookup(repo) ?? org
+            if other != org { fail machine.invalid("service $repo named under two orgs: $other and $org") }
+            orgs.insert(repo, org)
+        }
+    }
+    let push = (r.push.clone() ?? "").trim()
+    while push.ends_with("/") { push = push[0..push.len() - 1].clone() }
+    for b in std.bytes.of_str(push) { if std.text.is_ascii_upper(b) || std.text.is_ascii_space(b) { fail machine.invalid("push ${std.json.encode(push)}: a registry prefix such as docker.io/myorg") } }
+}
+
+// ---- what is known of the builds ----
+
+priv fn state_file(name: str) -> str needs { machine.Places } { "${solutions_root()}/default_build/$name.json" }
+
+/// A file of the last build, or `.None` when there was none.
+priv fn saved(name: str) -> Option<str> needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let p = state_file(name)
+    let raw = std.sys.Fs.read(p) catch { e => { if e.kind is .NotFound { return .None }; fail machine.of_io(p, e) } }
+    .Some(std.text.from_utf8_lossy(raw.view_of()))
+}
+
+pub fn last_request() -> Option<SolutionBuildReq> needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let .Some(t) = saved("request")? else { return .None }
+    .Some(std.json.decode<SolutionBuildReq>(t) catch { e => fail machine.internal("${state_file("request")}: unreadable request: $e").hinted("start a new build with solution_build") })
+}
+
+/// The quality that the last build was made at, or `now` when there was none.
+priv fn last_quality(now: str) -> str needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let .Some(t) = saved("settings")? else { return now.clone() }
+    let v = std.json.Value.parse(t) catch { e => fail machine.internal("${state_file("settings")}: $e").hinted("start the build again with solution_build") }
+    text(v, "quality")
+}
+
+pub fn is_active(state: str) -> bool {
+    let busy: Vec<str> = ["pending", "waiting_deps", "blocked", "starting", "running", "retrying", "stopping"]
+    busy.contains(state)
+}
+
+/// hero_proc gives a time as a number or as text.
+pub fn when(v: std.json.Value, key: str) -> Option<rpcbin.Time> {
+    if signed(v, key) is .Some(n) { return .Some(rpcbin.Time { secs: n }) }
+    let n = std.num.parse_i64(text(v, key)) catch { _ => return .None }
+    .Some(rpcbin.Time { secs: n })
+}
+
+priv fn page_of(run: str) -> str { "/local/hero_proc/ui/?tab=runs&sel=$run" }
+
+pub fn run_of(v: std.json.Value) -> SolutionRun {
+    let (sid, state) = (text(v, "sid"), text(v, "status"))
+    SolutionRun { sid: sid.clone(), active: is_active(state), state, admin_url: page_of(sid), started: when(v, "started_at"), finished: when(v, "finished_at") }
+}
+
+/// All runs of the build, the newest first; one that did not begin yet is newer than all.
+pub fn runs() -> Vec<SolutionRun> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let out: Vec<SolutionRun> = []
+    let all = ask_proc("jobs", "run_list_full", "{}")?
+    for i in 0..all.len() { if all.at_view(i) is .Some(r) && text(r, "name") == RUN { out.push(run_of(r)) } }
+    out.sort_by_key { r => -begun(r) }
+    out
+}
+priv fn begun(r: SolutionRun) -> i64 { if r.started is .Some(t) { t.secs } else { std.i64.MAX } }
+
+/// The jobs of a run. One that still goes on has lasted until now.
+pub fn jobs_of(run: std.json.Value, now: i64) -> Vec<SolutionJob> {
+    each_of(run, "jobs") { j =>
+        let (from, to) = (when(j, "job.started_at"), when(j, "job.finished_at"))
+        let ms: Option<u64> = if from is .Some(f) { let end = if to is .Some(t) { t.secs } else { now }; .Some((std.num.max(end - f.secs, 0) * 1000).to_u64()) } else { .None }
+        SolutionJob { name: text(j, "job.name"), state: text(j, "job.status"), duration_ms: ms, error: full(j, "job.error") }
+    }
+}
+
+/// `quality` is the one in the settings now.
+pub fn Conn.solutions(c: Conn, quality: str, now: i64) -> SolutionStatus needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let request = last_request()?
+    let q = last_quality(quality)?
+    let st = SolutionStatus { request: request.clone() }
+    for (role, repo) in IMAGES { st.images.push(c.image_state("$repo:$q", role)) }
+    if request is .Some(r) { for x in r.custom.clone() ?? [] { st.images.push(c.image_state("${x.name.trim()}:$q", "custom")) } }
+    let arch = if (try c.info()) is .Ok(i) { i.arch.clone() } else { "" }
+    // As in Rust: when the engine does not say what it is, the folder is that of arm64.
+    st.builds_dir = "${machine.Places.all().var}/builds/${if arch == "amd64" || arch == "x86_64" { "linux-musl-x86_64" } else { "linux-musl-arm64" }}/$q"
+    st.runs = runs()?
+    let last = ask_service(Method { service: "hero_proc", domain: "jobs", name: "run_status" }, "{\"sid\":\"$RUN\"}") catch { n => { if n.is_missing() { return st }; fail no_proc(n) } }
+    let sid = text(last, "sid")
+    let state = text(last, "state")
+    let run = SolutionRun { sid: sid.clone(), active: is_active(state), state, admin_url: page_of(sid), jobs: jobs_of(last, now) }
+    for r in st.runs { if r.sid == sid { run.started = r.started; run.finished = r.finished } }
+    st.run = .Some(run)
+    st
+}
+
+priv fn Conn.image_state(c: Conn, image: str, role: str) -> SolutionImage needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let v = c.look_image(image) catch { _ => return SolutionImage { image: image.clone(), role: role.clone() } }
+    let d = image_detail_of(v)
+    SolutionImage { image: image.clone(), role: role.clone(), exists: true, size_bytes: .Some(d.summary.size_bytes), created: .Some(d.summary.created) }
+}
+
+/// Removes runs of the build with their jobs and logs: one, or all with "". One that still goes on is stopped first.
+pub fn forget_runs(only: str) -> Vec<str> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let doomed = [r.clone() for r in runs()? if only == "" || r.sid == only]
+    if only != "" && doomed.is_empty() { fail machine.missing("$only is not a run of the solutions build ($RUN)") }
+    for r in doomed { if r.active { let _ = ask_proc("jobs", "run_stop", "{\"sid\":${std.json.encode(r.sid)}}")? } }
+    for r in doomed { let _ = ask_proc("jobs", "run_delete", "{\"sid\":${std.json.encode(r.sid)}}")? }
+    [r.sid.clone() for r in doomed]
+}
+
+// ---- as a file ----
+
+/// Where an image is kept when the caller names no file.
+pub fn export_path(r: SolutionExportReq) -> str needs { machine.Places } {
+    let name = (r.name.clone() ?? "").trim()
+    let label = if name == "" { tagged((r.image.clone() ?? "").trim()) } else { name }
+    "${solutions_root()}/exports/${label.replace("/", "_").replace(":", "_")}.tgz"
+}
+
+/// An image, or a container as an image with all that is in it now, and beside the file its sha256.
+pub fn Conn.keep_solution(c: Conn, r: SolutionExportReq, dest: str) -> FileResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let (name, image) = ((r.name.clone() ?? "").trim(), (r.image.clone() ?? "").trim())
+    if (name == "") == (image == "") { fail machine.invalid("give exactly one of name (a container) or image") }
+    if name != "" {
+        let d = c.detail(name)?
+        let repo = "hero_export/${name.lower()}"
+        if !is_image_ref(repo) { fail machine.invalid("container name ${std.json.encode(name)} does not make an image name; pass image") }
+        machine.info(SOLVE, "committing $name to $repo:latest (paused meanwhile)")
+        image = c.commit(ContainerCommitReq { id: d.summary.id.clone(), repo, tag: .Some("latest"), message: .Some("solution_export"), pause: d.summary.state is .Running })?.image
+    } else {
+        if !is_image_ref(image) { fail machine.invalid("image ${std.json.encode(image)}: not an image reference") }
+        image = tagged(image)
+        let _ = c.look_image(image)?
+    }
+    machine.info(SOLVE, "saving $image to $dest")
+    let f = c.save([image.clone()], dest, r.overwrite)?
+    let side = "$dest.sha256"
+    std.sys.Fs.write(side, std.bytes.of_str("${f.sha256}  ${last_part(dest, "/")}\n")) catch { e => fail machine.of_io(side, e) }
+    machine.info(SOLVE, "sha256 ${f.sha256} (${f.bytes} bytes)")
+    machine.info(SOLVE, "$image kept in ${f.path}")
+    f
+}
+
+/// The file that an import reads: `src` itself, or for a download the one that it is kept in.
+pub fn import_path(src: str) -> str needs { machine.Places } {
+    if !machine.is_web(src) { return src.clone() }
+    let name = last_part(src.split("?")[0].split("#")[0], "/")
+    if name == "" || name.starts_with(".") || !all_of(name, { b => std.text.is_ascii_alnum(b) || b == '.' || b == '_' || b == '-' }) { name = "import.tgz" }
+    "${solutions_root()}/exports/$name"
+}
+
+/// Fetches a kept solution, with the sum that its server has beside it when the caller gave none. Gives file and sum.
+pub fn fetch_solution(src: str, sha256: str) -> (str, str) needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let dest = import_path(src)
+    let want = first_word(sha256)
+    if want == "" {
+        let side = "$dest.sha256"
+        if (try machine.download(machine.Ask { url: "$src.sha256" }, side, .None, .None)) is .Ok(_) {
+            want = first_word(std.text.from_utf8_lossy((std.sys.Fs.read(side) ?? []).view_of()))
+            machine.info(SOLVE, "expecting sha256 from ${machine.shown_url(src)}.sha256")
+        }
+    }
+    machine.info(SOLVE, "downloading ${machine.shown_url(src)} to $dest")
+    let _ = machine.download(machine.Ask { url: src.clone() }, dest, if want == "" { .None } else { .Some(want.clone()) }, .None)?
+    (dest, want)
+}
+
+/// Loads a file that [[Conn.keep_solution]] or `docker save` made. It is checked first: with the sum that the caller gives, or
+/// with the one in the file beside it.
+pub fn Conn.bring_solution(c: Conn, src: str, sha256: str) -> Vec<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let want = first_word(sha256)
+    if want == "" { want = first_word(std.text.from_utf8_lossy((std.sys.Fs.read("$src.sha256") ?? []).view_of())) }
+    if want == "" { machine.warn(SOLVE, "no sha256 to check against: loading unverified") } else {
+        let got = weigh(src)?.sha256
+        if got != want { fail machine.invalid("$src: sha256 $got, expected $want") }
+        machine.info(SOLVE, "sha256 ok ($got)")
+    }
+    let loaded = c.load(src)?
+    for i in loaded {
+        let v = c.look_image(i) catch { _ => std.json.Value.Null }
+        if image_detail_of(v).summary.labels.lookup(MARK) is .Some(_) { machine.info(SOLVE, "loaded $i: run it with container_solution_run") } else { machine.warn(SOLVE, "loaded $i: not a solution image") }
+    }
+    loaded
+}
+priv fn first_word(s: str) -> str { let w = s.split_whitespace(); if w.is_empty() { "" } else { w[0].lower() } }

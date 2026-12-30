@@ -1,9 +1,56 @@
-/// The operations of `guest`: what a worker does for each of them.
+/// What an operation of the domain `guest` does: it makes a guest.
 namespace sal.guest
 
-pub enum GuestWork { Nothing }
+pub struct GuestWork { pub socket: str, pub ms: u64, pub req: GuestCreateReq, pub owner: str }
 
-/// Does it, and gives the result as JSON.
+/// Does it. The result is JSON, as the caller gets it.
 pub fn do_guest(w: GuestWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+    let c = sal.container.reach(w.socket, w.ms)?
+    let name = w.req.name.clone()
+    if own_guest(c, name, w.owner)? is .Some(d) {
+        machine.info("sal.guest", "guest $name is there already")
+        return std.json.encode(sal.container.ContainerCreated { id: d.summary.id.clone(), name, warnings: ["exists"] })
+    }
+    let old = check_place(c, w.req, w.owner)?
+    if !old { let _ = c.make_volume(sal.container.VolumeCreateReq { name: volume_name(name), labels: .Some(owner_labels(w.owner)) })? }
+    machine.info("sal.guest", "creating guest $name")
+    std.json.encode(c.create(spec_of(w.req, w.owner, builds_view()))?)
+}
+
+/// The container of that name, when it is a guest of `owner`.
+pub fn own_guest(c: sal.container.Conn, name: str, owner: str) -> Option<sal.container.ContainerDetail> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let d = c.detail(name) catch { t => { if t.code == .NotFound { return .None }; fail t } }
+    if d.summary.name == name && is_guest_of(d.summary.labels, owner) { .Some(d) } else { .None }
+}
+
+/// Whether the volume of a guest is there, and whose it is.
+pub fn own_volume(c: sal.container.Conn, name: str, owner: str) -> Option<bool> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    for v in c.volumes()? { if v.name == volume_name(name) { return .Some(is_guest_of(v.labels, owner)) } }
+    .None
+}
+
+/// Whether this caller can have one more guest, of that name. Gives whether its volume is there already.
+pub fn check_place(c: sal.container.Conn, r: GuestCreateReq, owner: str) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let there = try c.look(r.name)
+    if there is .Ok(_) { fail taken(r.name) }
+    if there is .Err(t) && t.code != .NotFound { fail t.clone() }
+    let volume = own_volume(c, r.name, owner)?
+    if volume is .Some(false) { fail taken(r.name) }
+    let mine: u64 = 0
+    for s in c.list(true, "", "$OWNER=$owner")? { if is_guest_of(s.labels, owner) { mine += 1 } }
+    check_cap(mine, most_guests())?
+    check_room(free_in(std.text.from_utf8_lossy((std.sys.Fs.read("/proc/meminfo") ?? []).view_of())), memory_limit(r.memory_bytes))?
+    volume is .Some(true)
+}
+
+/// The setting of this Hero, which hero_router keeps. Without one it is the usual number.
+priv fn most_guests() -> u64 needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let v = sal.container.ask_service(sal.container.Method { service: "hero_router", domain: "secrets", name: "secret_get_by_key" }, "{\"key\":\"GUEST_MAX_PER_ROUTER\"}") catch { _ => std.json.Value.Null }
+    most_of(sal.container.text(v, "value"))
+}
+
+/// The builds of this Hero, when it has them: a folder that is not there would fail the create.
+pub fn builds_view() -> str needs { machine.Places, std.sys.Fs } {
+    let p = "${machine.Places.all().var}/install/builds"
+    if (try std.sys.Fs.list(p)) is .Ok(_) { p } else { "" }
 }

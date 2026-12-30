@@ -1,0 +1,211 @@
+/// The changes an engine makes for us.
+namespace sal.container
+
+priv const SRC: str = "container"
+
+priv fn grace(ms: Option<u64>) -> str { if ms is .Some(n) { "?t=${(n + 999) / 1000}" } else { "" } }
+/// The name that an engine knows for a signal.
+pub fn signal_name(s: sal.shared.Signal) -> str {
+    match s {
+        .Probe => "", .Hup => "SIGHUP", .Int => "SIGINT", .Quit => "SIGQUIT", .Kill => "SIGKILL", .Usr1 => "SIGUSR1", .Usr2 => "SIGUSR2", .Pipe => "SIGPIPE", .Alrm => "SIGALRM",
+        .Term => "SIGTERM", .Cont => "SIGCONT", .Stop => "SIGSTOP", .Tstp => "SIGTSTP", .Winch => "SIGWINCH",
+    }
+}
+
+priv fn short(id: str) -> str { id[0..std.num.min(id.len(), 12)].clone() }
+
+/// `verb` is start, stop, restart, kill, pause or unpause. False: it was so already.
+pub fn Conn.switch(c: Conn, id: str, verb: str, more: str) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { c.act("POST", "/containers/${seg(id, "container")?}/$verb$more", "container $verb")? }
+pub fn Conn.remove(c: Conn, id: str, force: bool, volumes: bool) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = c.act("DELETE", "/containers/${seg(id, "container")?}?force=$force&v=$volumes", "container remove")?; true }
+
+/// Pulls the image when it is not here and nobody forbade that.
+pub fn Conn.create(c: Conn, given: ContainerSpec) -> ContainerCreated needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let _ = seg(given.image, "image")?
+    let sp = given.checked()?
+    if (sp.pull ?? true) && !c.ask("GET", "/images/${sp.image}/json", Body.None)?.good() {
+        machine.info(SRC, "image ${sp.image} not present, pulling")
+        let _ = c.pull(sp.image, sp.platform.clone() ?? "", .None)?
+    }
+    let parts: Vec<str> = []
+    if some(sp.name) is .Some(n) { parts.push("name=${query(n)}") }
+    if some(sp.platform) is .Some(p) { parts.push("platform=${query(p)}") }
+    let v = c.json("POST", "/containers/create${if parts.is_empty() { "" } else { "?${std.text.join(parts, "&")}" }}", Body.Json(sp.body()), "container create")?
+    let id = text(v, "Id")
+    let name = bare(text(c.look(id) catch { _ => std.json.Value.Null }, "Name"))
+    machine.info(SRC, "created container $name (${short(id)})")
+    ContainerCreated { id, name, warnings: texts(v, "Warnings") }
+}
+
+/// Collects one stream of a program: whole lines go to the log of the operation, the bytes are kept up to a limit.
+pub struct Sink { pub origin: machine.Origin, pub most: u64, priv kept: std.bytes.Bytes = std.bytes.Bytes.new(), priv line: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub fn Sink.take(mut s: Sink, part: [u8]) needs { machine.Report } {
+    let room = std.num.min(less(s.most, s.kept.len()), part.len())
+    s.kept.push_bytes(part[0..room])
+    for i in 0..part.len() { if part[i] == '\n' { machine.Report.output(s.origin, SRC, std.text.from_utf8_lossy(s.line.view_of())); s.line.clear() } else { s.line.push_byte(part[i]) } }
+}
+pub fn Sink.done(mut s: Sink) -> str needs { machine.Report } {
+    if s.line.len() > 0 { machine.Report.output(s.origin, SRC, std.text.from_utf8_lossy(s.line.view_of())) }
+    std.text.from_utf8_lossy(s.kept.view_of())
+}
+
+pub fn Conn.exec(c: Conn, r: ContainerExecReq, most: u64) -> ContainerExecResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    if r.cmd.is_empty() { fail machine.invalid("exec needs a command") }
+    let o = Obj {}
+    o.flag("AttachStdout", true)
+    o.flag("AttachStderr", true)
+    o.flag("Tty", false)
+    o.put("Cmd", strings(r.cmd))
+    o.put("Env", strings(env_list(r.env)))
+    o.maybe("WorkingDir", r.workdir)
+    o.maybe("User", r.user)
+    let id = text(c.json("POST", "/containers/${seg(r.id, "container")?}/exec", Body.Json(o.done()), "exec create")?, "Id")
+    let (out, err, frames) = (Sink { origin: .Stdout, most }, Sink { origin: .Stderr, most }, Frames {})
+    c.stream("POST", "/exec/$id/start", [], Body.Json("{\"Detach\":false,\"Tty\":false}"), "exec start") { part => frames.feed(part) { s, b => if s == 2 { err.take(b) } else { out.take(b) } } }?
+    machine.go_on()?
+    let code = (signed(c.get("/exec/$id/json", "exec inspect")?, "ExitCode") ?? -1).to_i32()
+    ContainerExecResult { exit_code: code, success: code == 0, stdout: out.done(), stderr: err.done() }
+}
+
+pub fn Conn.run(c: Conn, r: ContainerRunReq) -> ContainerRunResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    // The engine would take the container away, with all that it said, before we read it: then we do it ourselves.
+    let ours = r.wait && r.spec.auto_remove
+    let spec = r.spec.clone()
+    if ours { spec.auto_remove = false }
+    let made = c.create(spec)?
+    let _ = c.switch(made.id, "start", "") catch { t => { let _ = try c.remove(made.id, true, false); fail t } }
+    machine.info(SRC, "started ${made.name}")
+    let res = ContainerRunResult { id: made.id.clone(), name: made.name.clone() }
+    if !r.wait { return res }
+    let w = c.json("POST", "/containers/${made.id}/wait", Body.None, "container wait")?
+    if full(w, "Error.Message") is .Some(e) { fail machine.internal("container wait: $e") }
+    let code = signed(w, "StatusCode") ?? -1
+    let l = c.logs(made.id, .None, .None, false)?
+    for line in l.stdout.lines() { machine.Report.output(.Stdout, SRC, line) }
+    for line in l.stderr.lines() { machine.Report.output(.Stderr, SRC, line) }
+    machine.info(SRC, "${made.name} exited with $code")
+    if ours { let _ = c.remove(made.id, true, false)? }
+    ContainerRunResult { exit_code: .Some(code.to_i32()), stdout: .Some(l.stdout), stderr: .Some(l.stderr), ..res }
+}
+
+/// Reads what an engine says while it works: one JSON on each line. `each` gets all of them.
+pub fn Conn.follow(c: Conn, method: str, path: str, headers: Vec<(str, str)>, body: Body, what: str, each: std.json.Value -> ()) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let (rest, last) = (std.bytes.Bytes.new(), "")
+    c.stream(method, path, headers, body, what) { part =>
+        for i in 0..part.len() { if part[i] == '\n' { let v = heard(rest.view_of(), what, mut last)?; rest.clear(); each(v) } else { rest.push_byte(part[i]) } }
+    }?
+    if rest.len() > 0 { each(heard(rest.view_of(), what, mut last)?) }
+}
+
+/// One line of it: an error ends the work, the rest is shown.
+priv fn heard(line: [u8], what: str, mut last: str) -> std.json.Value needs { machine.Report } fails { machine.Trouble } {
+    let v = std.json.Value.parse_bytes(line) catch { _ => return .Null }
+    let bad = text_in(v, "error")
+    if bad is .None { bad = text_in(v, "errorDetail.message") }
+    if bad is .Some(e) { fail machine.trouble(.ProcessFailed, "$what: $e") }
+    for l in shown(v).lines() { if l.trim() != "" && l != last { machine.Report.output(.Stdout, SRC, l); last = l.clone() } }
+    v
+}
+
+/// The text of one message. The bars that grow with each part of a layer are left out.
+pub fn shown(v: std.json.Value) -> str {
+    if text_in(v, "stream") is .Some(s) { return s.trim_end() }
+    let .Some(s) = text_in(v, "status") else { return "" }
+    if find(v, "progressDetail.current") is .Some(_) { return "" }
+    if text_in(v, "id") is .Some(id) { "$id: $s" } else { s }
+}
+
+pub fn Conn.image_result(c: Conn, image: str, digest: Option<str>) -> ImageResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let v = c.look_image(image)?
+    let out = ImageResult { image: image.clone(), id: text(v, "Id"), digest: digest.clone(), size_bytes: number(v, "Size") }
+    if digest is .Some(_) { return out }
+    // Only a digest of this same name: an image that was tagged from another one has the digests of that one too.
+    let head = "${split_ref(image).0}@"
+    let mine = [d[head.len()..d.len()].clone() for d in texts(v, "RepoDigests") if d.starts_with(head)]
+    if mine.is_empty() { return out }
+    out.digest = .Some(mine[0].clone())
+    if mine.len() > 1 {
+        // Podman lists the index and the manifest of each platform; its own inspect says from which one this image is.
+        let own = text(c.get("/libpod/images/$image/json", "image inspect") catch { _ => std.json.Value.Null }, "Digest")
+        if mine.contains(own) { out.digest = .Some(own) }
+    }
+    out
+}
+
+pub fn Conn.pull(c: Conn, image: str, platform: str, auth: Option<RegistryAuth>) -> ImageResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let (name, given) = split_ref(seg(image, "image")?)
+    let by_digest = name.contains("@")
+    let tag = given ?? "latest"
+    let path = "/images/create?fromImage=${query(name)}"
+    if !by_digest { path.push("&tag=${query(tag)}") }
+    if platform != "" { path.push("&platform=${query(platform)}") }
+    let digest: Option<str> = .None
+    c.follow("POST", path, [login(auth)], Body.None, "image pull") { v => let s = text(v, "status"); if s.starts_with("Digest: ") { digest = .Some(s[8..s.len()].trim()) } }?
+    c.image_result(if by_digest { name } else { "$name:$tag" }, digest)?
+}
+
+pub fn Conn.push(c: Conn, image: str, auth: Option<RegistryAuth>) -> ImageResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let (name, given) = split_ref(seg(image, "image")?)
+    let tag = given ?? "latest"
+    let (digest, size): (Option<str>, u64) = (.None, 0)
+    c.follow("POST", "/images/$name/push?tag=${query(tag)}", [login(auth)], Body.None, "image push") { v =>
+        // One kind of store says it in `aux`, the other only in its last line.
+        if text_in(v, "aux.Digest") is .Some(d) { digest = .Some(d); size = number(v, "aux.Size") } else if pushed_digest(text(v, "status")) is .Some((d, n)) { digest = .Some(d); size = n }
+    }?
+    let res = c.image_result("$name:$tag", .None)?
+    if digest is .Some(_) { res.digest = digest }
+    if size > 0 { res.size_bytes = size }
+    res
+}
+
+/// `v1: digest: sha256:... size: 1025`.
+pub fn pushed_digest(status: str) -> Option<(str, u64)> {
+    let at = status.find("digest: ") catch { _ => return .None }
+    let w = status[at + 8..status.len()].split_whitespace()
+    if w.is_empty() || !w[0].starts_with("sha256:") { return .None }
+    .Some((w[0].clone(), if w.len() > 2 && w[1] == "size:" { std.num.parse_u64(w[2]) ?? 0 } else { 0 }))
+}
+
+pub fn Conn.tag(c: Conn, image: str, repo: str, tag: Option<str>) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = c.act("POST", "/images/${seg(image, "image")?}/tag?repo=${query(seg(repo, "repo")?)}&tag=${query(some(tag) ?? "latest")}", "image tag")?; true }
+
+pub fn Conn.remove_image(c: Conn, image: str, force: bool, parents: bool) -> Vec<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let v = c.json("DELETE", "/images/${seg(image, "image")?}?force=$force&noprune=${!parents}", Body.None, "image remove")?
+    [x.clone() for x in each_of(v, "") { e => full(e, "Untagged") ?? text(e, "Deleted") } if x != ""]
+}
+
+pub fn Conn.commit(c: Conn, r: ContainerCommitReq) -> ImageResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let tag = some(r.tag) ?? "latest"
+    let path = "/commit?container=${query(seg(r.id, "container")?)}&repo=${query(seg(r.repo, "repo")?)}&tag=${query(tag)}&pause=${r.pause}"
+    if some(r.message) is .Some(m) { path.push("&comment=${query(m)}") }
+    for ch in r.changes.clone() ?? [] { path.push("&changes=${query(ch)}") }
+    let _ = c.json("POST", path, Body.Json("{}"), "container commit")?
+    c.image_result("${r.repo}:$tag", .None)?
+}
+
+/// Everything that nothing uses. The caller decides that; here nothing asks again.
+pub fn Conn.prune(c: Conn, what: str) -> PruneResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let v = c.json("POST", "/${what}s/prune", Body.None, "$what prune")?
+    let removed = if what == "container" { texts(v, "ContainersDeleted") } else { [x.clone() for x in each_of(v, "ImagesDeleted") { e => full(e, "Deleted") ?? text(e, "Untagged") } if x != ""] }
+    PruneResult { removed, reclaimed_bytes: number(v, "SpaceReclaimed") }
+}
+
+pub fn Conn.make_volume(c: Conn, r: VolumeCreateReq) -> VolumeInfo needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let o = Obj {}
+    o.text("Name", seg(r.name, "volume")?)
+    o.text("Driver", some(r.driver) ?? "local")
+    o.put("Labels", string_map(r.labels.clone() ?? Map.new()))
+    volume_of(c.json("POST", "/volumes/create", Body.Json(o.done()), "volume create")?)
+}
+pub fn Conn.remove_volume(c: Conn, name: str, force: bool) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = c.act("DELETE", "/volumes/${seg(name, "volume")?}?force=$force", "volume remove")?; true }
+
+pub fn Conn.make_network(c: Conn, r: NetworkCreateReq) -> NetworkInfo needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let o = Obj {}
+    o.text("Name", seg(r.name, "network")?)
+    o.text("Driver", some(r.driver) ?? "bridge")
+    o.flag("Internal", r.internal)
+    o.put("Labels", string_map(r.labels.clone() ?? Map.new()))
+    if some(r.subnet) is .Some(s) { o.put("IPAM", "{\"Config\":[{\"Subnet\":${std.json.encode(s)}}]}") }
+    let id = text(c.json("POST", "/networks/create", Body.Json(o.done()), "network create")?, "Id")
+    network_of(c.get("/networks/$id", "network inspect")?)
+}
+pub fn Conn.remove_network(c: Conn, name: str) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = c.act("DELETE", "/networks/${seg(name, "network")?}", "network remove")?; true }

@@ -1,0 +1,16 @@
+# Verify install_list and install_status return structured tool inventory.
+flow sal_test_system_install_inventory "Verify build toolchain probe inventory"
+on_failure fail_fast
+
+all_tools = blood_system_sal.install.install_list()
+    expect size(all_tools) >= 4
+
+base = blood_system_sal.install.install_status(name='base')
+    expect base.name == 'base'
+
+rust = blood_system_sal.install.install_status(name='rust')
+    expect rust.name == 'rust'
+
+output tool_count = size(all_tools)
+output base_installed = base.?installed.orValue(false)
+output rust_installed = rust.?installed.orValue(false)

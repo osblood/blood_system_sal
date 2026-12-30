@@ -1,0 +1,98 @@
+/// Linked work trees: make one, take it away, forget those that are gone. And the store of objects made smaller.
+namespace sal.git
+
+pub fn Repo.worktree_add(r: Repo, q: GitWorktreeAddReq, path: str) -> GitWorktree needs { Tools } fails { machine.Trouble } {
+    let start = some(q.start) ?? "HEAD"
+    let branch = if q.detach ?? false { Option<str>.None } else { some(q.branch) }
+    let args: Vec<str> = ["worktree", "add"]
+    if branch is .Some(b) {
+        let mine = r.has_branch(b)?
+        if q.create ?? false {
+            if mine { fail machine.invalid("a branch named '$b' already exists") }
+            r.branch_create(b, r.need_commit(start)?, false, .None)?
+        } else if !mine {
+            let .Some(there) = r.one_remote_branch(b)? else { fail machine.invalid("invalid reference: $b") }
+            r.branch_create(b, there, false, .None)?
+            r.set_upstream(b, .Some(there[13..there.len()].clone()))?
+        }
+        if r.head_ref() == .Some("refs/heads/$b") || r.elsewhere(b)? is .Some(_) { fail machine.invalid("'$b' is already checked out in another worktree") }
+        if exists(path) { fail failed("failed to make directory '$path': directory exists") }
+        for a in ["--", path.clone(), b.clone()] { args.push(a.clone()) }
+    } else {
+        if exists(path) { fail machine.invalid("$path already exists") }
+        for a in ["--detach", "--", path.clone(), r.commit_of(start)? ?? { fail failed("revspec '$start' not found") }] { args.push(a.clone()) }
+    }
+    make_folder(parent(path))?
+    r.run(args)?.must()?
+    let made = open_at(path, .None)?
+    made.fill_large()?
+    let h = made.head()?
+    GitWorktree { path: path.clone(), head: h.commit ?? "", branch: if h.detached { .None } else { h.branch.clone() }, detached: h.detached }
+}
+
+pub fn Repo.worktree_remove(r: Repo, path: str, force: bool) needs { Tools } fails { machine.Trouble } {
+    let found = GitWorktree { path: "" }
+    let all = worktrees_of(r.ask(["worktree", "list", "--porcelain", "-z"])?)
+    for i in 1..std.num.max(all.len(), 1) { if real(all[i].path) == real(path) { found = all[i].clone() } }
+    if found.path == "" { fail machine.invalid("worktree not found: $path") }
+    if !force {
+        if exists("${found.path}/.git") && !open_at(found.path, .None)?.entries(false, .Normal, .No)?.is_empty() { fail dirty("'$path' contains modified or untracked files, use force to delete it") }
+        if found.locked { fail machine.invalid("'$path' is locked, use force to delete it") }
+    }
+    r.run(["worktree", "remove", "--force", "--force", "--", found.path.clone()])?.must()?
+    if is_there(found.path) { std.sys.Fs.remove_tree(found.path) catch { e => fail of_io(e) } }
+}
+
+/// Forgets work trees whose folder is gone, and names them.
+pub fn Repo.worktree_prune(r: Repo) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let dir = "${r.common}/worktrees"
+    let out: Vec<str> = []
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir) ?? []]
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    for n in names {
+        if is_there("$dir/$n/locked") { continue }
+        let at = (std.sys.Fs.read_text("$dir/$n/gitdir") ?? "").trim()
+        if at != "" && exists(at) { continue }
+        std.sys.Fs.remove_tree("$dir/$n") catch { e => fail of_io(e) }
+        out.push(n.clone())
+    }
+    if (std.sys.Fs.list(dir) ?? []).is_empty() { let _ = try machine.Disk.remove_dir(dir) }
+    out
+}
+
+/// Packs what lies loose and is still in use, and only that. What nothing leads to stays: somebody may need it yet.
+pub fn Repo.gc(r: Repo, prune: bool, only_say: bool) -> GitGcReport needs { Tools } fails { machine.Trouble } {
+    let store = "${r.common}/objects"
+    let loose: Map<str, bool> = Map.new()
+    for d in std.sys.Fs.list(store) catch { e => fail of_io(e) } {
+        if d.name.len() != 2 || !std.enc.is_lower_hex(d.name) { continue }
+        for f in std.sys.Fs.list("$store/${d.name}") catch { e => fail of_io(e) } { if f.name.len() == 38 && std.enc.is_lower_hex(f.name) { loose.insert("${d.name}${f.name}", true) } }
+    }
+    let todo: Vec<str> = []
+    let names = ""
+    for l in r.ask(["rev-list", "--objects", "--ignore-missing", "--reflog", "--all", "--"])?.split("\n") {
+        let id = l.splitn(" ", 2)[0].clone()
+        if loose.lookup(id) is .Some(_) { todo.push(id); names.push("$l\n") }
+    }
+    if r.head_commit()? is .Some(_) && r.head_ref() is .None {
+        for l in r.ask(["rev-list", "--objects", "HEAD", "--"])?.split("\n") { let id = l.splitn(" ", 2)[0].clone(); if loose.lookup(id) is .Some(_) && !todo.contains(id) { todo.push(id); names.push("$l\n") } }
+    }
+    let out = GitGcReport { loose_before: loose.len().to_u32(), packed: todo.len().to_u32() }
+    if only_say { out.pruned = if prune { out.packed } else { 0 }; return out }
+    if todo.is_empty() { return out }
+    make_folder("$store/pack")?
+    let hash = r.feed(["pack-objects", "--quiet", "$store/pack/pack"], std.bytes.of_str(names), Map.new())?.good()?.text().trim()
+    let pack = "$store/pack/pack-$hash.pack"
+    if !exists(pack) || !exists("$store/pack/pack-$hash.idx") { fail failed("the new pack $pack is missing") }
+    out.pack = .Some(pack)
+    if !prune { return out }
+    // What is taken away is what the new pack itself says it has.
+    let packed: Map<str, bool> = Map.new()
+    for l in r.ask(["verify-pack", "--verbose", "$store/pack/pack-$hash.idx"])?.split("\n") { packed.insert(l.splitn(" ", 2)[0].clone(), true) }
+    for id in todo {
+        if packed.lookup(id) is .None { fail failed("$id does not read from the new pack; kept loose") }
+        if (try std.sys.Fs.remove("$store/${id[0..2]}/${id[2..40]}")) is .Ok(_) { out.pruned += 1 }
+        let _ = try machine.Disk.remove_dir("$store/${id[0..2]}")
+    }
+    out
+}

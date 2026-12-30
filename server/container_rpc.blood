@@ -1,0 +1,26 @@
+/// Calls to hero_proc and hero_router of this Hero, by the name of the method: JSON-RPC on their text socket.
+namespace sal.container
+
+/// Why there is no answer. `code` 0: nobody answered at all.
+pub struct NoAnswer { pub code: i64, pub text: str }
+
+pub fn NoAnswer.is_missing(n: NoAnswer) -> bool { n.code == -32004 || n.code == -32002 || n.text.lower().contains("not found") }
+
+priv const ASK_MS: u64 = 30000
+
+/// A method of another service of this Hero.
+pub struct Method { pub service: str, pub domain: str, pub name: str }
+
+/// `params` is a JSON object with the arguments by name.
+pub fn ask_service(to: Method, params: str) -> std.json.Value needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { NoAnswer } {
+    let c = Conn { socket: "${machine.Places.all().sockets}/local/${to.service}/rpc.sock", until: clock_ms() + ASK_MS }
+    let a = c.collect("POST", "/api/${to.domain}/rpc", [], Body.Json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":${std.json.encode(to.name)},\"params\":$params}")) catch { t => fail NoAnswer { code: 0, text: "${to.name}: ${t.message}" } }
+    let v = std.json.Value.parse_bytes(a.body.view_of()) catch { _ => fail NoAnswer { code: 0, text: "${to.name}: HTTP ${a.status} without JSON" } }
+    if find(v, "error") is .Some(e) { fail NoAnswer { code: signed(e, "code") ?? 0, text: text(e, "message") } }
+    let .Some(r) = find(v, "result") else { return .Null }
+    r.to_owned()
+}
+
+pub fn no_proc(n: NoAnswer) -> machine.Trouble { machine.trouble(.DependencyUnavailable, "hero_proc: ${n.text}").hinted("is hero_proc running? hero_proc system ping") }
+
+pub fn ask_proc(domain: str, method: str, params: str) -> std.json.Value needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { ask_service(Method { service: "hero_proc", domain: domain.clone(), name: method.clone() }, params) catch { n => fail no_proc(n) } }

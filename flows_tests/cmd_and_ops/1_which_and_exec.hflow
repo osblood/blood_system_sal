@@ -1,0 +1,15 @@
+# Resolve sh with cmd_which and run a command with stdin via cmd_exec.
+flow sal_test_cmd_which_and_exec "Verify cmd_which and cmd_exec with stdin"
+on_failure fail_fast
+
+sh_path = blood_system_sal.cmd.cmd_which(program='sh')
+    expect sh_path != ''
+
+exec_op = blood_system_sal.cmd.cmd_exec(req={args=['-c', 'cat'], program=sh_path, stdin='sal-cmd-ok\n'})
+waited = sal_test_wait_op(op_id=exec_op.op_id)
+res = blood_system_sal.cmd.cmd_exec_result(op_id=exec_op.op_id)
+    after waited
+    expect res.?success.orValue(false) && res.?exit_code.orValue(-1) == 0 && res.?stdout.orValue('') == 'sal-cmd-ok\n'
+
+output sh_path = sh_path
+output stdout = res.?stdout.orValue('')

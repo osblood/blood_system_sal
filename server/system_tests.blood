@@ -1,0 +1,132 @@
+namespace sal.system
+
+test "an ssh address" {
+    assert SshAddr.parse("root@10.20.0.12:2222")?.shown() == "root@10.20.0.12:2222"
+    assert SshAddr.parse("ssh://host")?.shown() == "root@host:22"
+    assert SshAddr.parse("me@[fe80::1]:23")?.shown() == "me@[fe80::1]:23"
+    assert SshAddr.parse("fe80::1")?.host == "fe80::1"
+    assert SshAddr.parse("a.b:2222")?.plain_name() == "a_b_2222"
+    for (bad, why) in [("@h", "empty user"), ("[fe80::1", "unclosed '['"), ("[a]b", "text after ']'"), ("root@", "empty host"), ("h:x", "bad port"), ("h:0", "bad port")] {
+        if (try SshAddr.parse(bad)) is .Err(t) { assert t.message == "ssh address '$bad': $why" } else { assert false }
+    }
+    assert target(.Some("  "), .None)? is .None
+}
+
+test "what a script said" {
+    let r = Ran { code: .Some(3), out: ["A=1 ", "A=2", "B="], err: ["", "one", "two", "three", "four"] }
+    assert r.markers("A") == ["1", "2"]
+    assert r.marker("B") == .Some("")
+    assert r.why() == "exit 3: two / three / four"
+    assert Ran {}.why() == "no output"
+    assert quoted("a'b") == "'a'\\''b'"
+    assert never_opened(Ran { code: .Some(255), err: ["x", "ssh connect h: refused"] }, "e") == "ssh connect h: refused"
+    assert never_opened(Ran { code: .Some(255), err: ["x"] }, "e") == ""
+    assert never_opened(Ran {}, "e") == "e"
+    assert is_refusal("Host key verification failed.")
+}
+
+test "a host as it describes itself" {
+    let p = probe_of(Ran { out: ["OS_ID=ubuntu", "SYSNAME=Linux", "ARCH=x86_64", "USER=u", "UID=0", "PKG=apt", "HERO_PROC=1"] }, "")
+    assert (p.platform.clone(), p.is_root, p.sudo.clone(), p.hero_proc_running) == ("linux-musl-x86_64", true, "none", true)
+    assert probe_line(p) == "ubuntu ? x86_64 (linux-musl-x86_64), user u sudo none, packages apt, engine none, lab none, hero_proc runs"
+    assert (farm_platform("Darwin", "arm64"), farm_platform("Linux", "aarch64"), farm_platform("FreeBSD", "x86_64")) == ("macos-arm64", "linux-musl-arm64", "")
+}
+
+test "the processor" {
+    let old = ticks_in("cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 100 800 0 0 0 0 0 0\nintr 1\n")
+    let now = ticks_in("cpu  150 0 150 900 0 0 0 0 0 0\ncpu0 150 0 150 900 0 0 0 0 0 0\n")
+    assert old.len() == 2
+    assert busy_percent(old[0], now[0]) == 50.0f32
+    assert busy_percent(now[0], now[0]) == 0.0f32
+}
+
+test "a process, with a name that has brackets" {
+    let line = "42 (a) b) S 7 42 42 0 -1 4194304 1 0 0 0 30 12 0 0 20 0 1 0 5000 1000 25 18446744073709551615 0"
+    let .Some(p) = process_in(line) else { assert false; return }
+    assert (p.name.clone(), p.parent, p.ticks, p.began) == ("a) b", 7u32, 42u64, 5000u64)
+}
+
+test "memory and its pressure" {
+    let m = memory_of("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nBuffers: 10 kB\nCached: 200 kB\nShmem: 50 kB\nSReclaimable: 40 kB\nSwapTotal: 20 kB\nSwapFree: 5 kB\n", "")
+    assert (m.total, m.used, m.cached, m.swap_used) == (1024000u64, 614400u64, 204800u64, 15360u64)
+    assert m.pressure == MemoryPressure.Normal
+    assert pressure_of("", 4, 100) == MemoryPressure.Critical
+    assert pressure_of("some avg10=12.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n", 50, 100) == MemoryPressure.Warning
+}
+
+test "traffic" {
+    let t = traffic_in("Inter-|   Receive\n face |bytes\n    lo: 5 0 0 0 0 0 0 0 5 0\n  eth0: 100 1 0 0 0 0 0 0 200 1 0 0 0 0 0 0\n")
+    assert [x.name.clone() for x in t if x.name == "eth0"] == ["eth0"]
+    assert per_second(100, 2000) == 50
+    assert per_second(100, 0) == 0
+}
+
+test "a secret is not shown" {
+    for n in ["FORGE_TOKEN", "DB_PASSWORD", "API_KEY"] { assert is_secret_name(n) }
+    assert !is_secret_name("PATH")
+    assert has_url_password("postgres://me:word@host/db")
+    assert !has_url_password("https://host/a:b@c")
+    assert !shown_command(["tool", "--token=abcdef"], "tool").contains("abcdef")
+    assert std.text.char_count(shown_command(["tool", "x".repeat(500)], "tool")) <= 121
+}
+
+test "the file systems" {
+    let m = mounts_in("/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /mnt/a\\040b xfs rw 0 0\nproc /proc proc rw 0 0\n")
+    assert [x.at.clone() for x in m if x.device.starts_with("/dev/")] == ["/", "/mnt/a b"]
+}
+
+priv fn some_place() -> machine.Where { machine.Where { home: "/h", root: "/h/hero", code: "/h/hero/code", var: "/h/hero/var", build: "/h/hero/build", cfg: "/h/hero/cfg", bin: "/h/hero/bin", sockets: "/s", path: "", env: [], own: "/h/hero/var/x" } }
+
+test "what may go to free space, and why not" {
+    provide { std.sys.MemFs, machine.Places.At(some_place()) } {
+        for d in ["/h/hero/build/a", "/h/.cache/pip", "/tmp/x", "/h/doc", "/h/hero/var/db", "/h/marked", "/h/hero/code"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/h/marked/CACHEDIR.TAG", "")?
+        std.sys.write_text("/h/hero/build/file", "")?
+        for p in ["/h/hero/build/a", "/h/.cache/pip", "/tmp/x"] { check_free(p)? }
+        for (p, why) in [
+            ("/h/hero/build/file", "/h/hero/build/file is not a folder"),
+            ("/h", "/h is a Hero path or holds one: it is not removed to free space"),
+            ("/", "/ is a Hero path or holds one: it is not removed to free space"),
+            ("/h/hero/code", "/h/hero/code is a Hero path or holds one: it is not removed to free space"),
+            ("/h/hero/build", "/h/hero/build is a Hero path or holds one: it is not removed to free space"),
+            ("/h/doc", "/h/doc holds files that cannot be made again: only build output, caches and temp folders are removed to free space"),
+            ("/h/hero/var/db", "/h/hero/var/db holds files that cannot be made again: only build output, caches and temp folders are removed to free space"),
+            ("/h/marked", "/h/marked is not in the builds, the caches or the temp folder: only what is in one of them is removed to free space"),
+        ] { if (try check_free(p)) is .Err(t) { assert t.message == why } else { assert p == "" } }
+        assert (try check_free("/h/none")) is .Err(_)
+    }
+}
+
+test "only what lies in a place of ours can be removed" {
+    let g = ground_of(some_place(), "/tmp")
+    assert is_cleanable(g, "/h/hero/build/a")
+    assert is_cleanable(g, "/h/.cache/pip")
+    assert is_cleanable(g, "/tmp/x")
+    for p in ["/h/hero/build", "/h/.cache", "/tmp", "/h/doc", "/h/hero/var/db", "/h/hero/buildings", "/", "/etc"] { assert !is_cleanable(g, p) }
+}
+
+test "numbers of a benchmark" {
+    assert count_primes(100) == 25
+    assert multiply(10) == 1000
+    assert share_of([5.0, 1.0, 3.0, 4.0], 0.5) == 4.0 && share_of([], 0.5) == 0.0 && share_of([1.0], 0.99) == 1.0
+    assert miss_rate(1.0, 1.0) == 0.01 && miss_rate(0.0, 2.0) == 0.01 && miss_rate(1.0, 1.5) == 0.3
+    assert uuid_of(Vec.filled(16, 0xffu8)) == "ffffffff-ffff-4fff-bfff-ffffffffffff"
+}
+
+test "what ping and iperf3 say" {
+    let t = ping_in("64 bytes from h: icmp_seq=1 ttl=64 time=1.0 ms\n64 bytes from h: icmp_seq=2 ttl=64 time=3.0 ms\n2 packets transmitted, 2 received, 20% packet loss, time 1ms\n", "h", 5)?
+    assert t.min_ms == 1.0 && t.max_ms == 3.0 && t.avg_ms == 2.0 && t.stddev_ms == 1.0
+    assert t.packet_loss_percent == 20.0 && t.samples == 5u32
+    if (try ping_in("", "h", 5)) is .Err(e) { assert e.message == "benchmark: Parse error: No latency data found in ping output" } else { assert false }
+    assert iperf_in("{\"start\":{},\"end\":{\"streams\":[],\"sum_sent\":{\"bits_per_second\":5,\"bytes\":1},\"sum_received\":{\"bits_per_second\":7.5}}}")? == 7.5
+    assert (try iperf_in("{\"error\":\"x\"}")) is .Err(_)
+}
+
+test "a host that could be more than a host" {
+    for s in ["localhost", "a-b.example", "10.0.0.1", "fe80::1"] { assert checked_host(s)? == s }
+    for s in ["", "a;b", "a b", "-c", "a$$b"] { assert (try checked_host(s)) is .Err(_) }
+    for s in ["-c", "", "a b", " a"] { if (try check_server(.Some(s.clone()))) is .Err(t) { assert t.message == "network_server ${std.json.encode(s)} is not a host name" } else { assert false } }
+    check_server(.Some("host"))?
+}
+
+test "the calls to hero_proc have ids" { for (_, _, id) in sal.hero_proc.IDS { assert id.len() == 16 } }

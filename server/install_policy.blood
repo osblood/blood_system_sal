@@ -1,0 +1,54 @@
+/// Settings of this Hero, which hero_router keeps, and the update policy of a repo among them: `<REPO>_UPDATE`. Not set
+/// is `auto`. `<REPO>_UPDATE_AVAILABLE` names the build that a `manual` repo could take.
+namespace sal.install
+
+pub fn policy_key(repo: str) -> str { "${bare(repo).upper()}_UPDATE" }
+pub fn available_key(repo: str) -> str { "${policy_key(repo)}_AVAILABLE" }
+
+/// Another word than these reads as `auto`.
+pub fn policy_in(value: str) -> UpdatePolicy { if value.trim().lower() == "manual" { .Manual } else { .Auto } }
+
+priv fn settings_router() -> rpcbin.Peer needs { machine.Places } { sal.router.at(machine.Places.all().sockets) }
+priv fn open_settings() -> rpcbin.Peer needs { machine.Places, std.sys.Net } fails { rpcbin.Fault } { let r = settings_router(); sal.router.open(r, r.r#service, r.path)? }
+priv fn is_unset(key: str, f: rpcbin.Fault) -> bool { f.text == "secret '$key' not found" }
+
+/// The row of a key; None when nobody set it.
+priv fn row(key: str) -> Option<sal.secrets.Secret> needs { machine.Places, std.sys.Net } fails { machine.Trouble } {
+    let failed = "cannot read $key: secret '$key' could not be read"
+    let p = open_settings() catch { f => fail unreachable("$failed: ${f.text}") }
+    let got = provide { sal.secrets.SecretsCalls.Remote(p) } { try sal.secrets.SecretsCalls.secret_get_by_key(key) }
+    sal.router.close(settings_router(), p)
+    match got { .Ok(s) => .Some(s), .Err(f) => if is_unset(key, f) { .None } else { fail unreachable("$failed: ${f.text}") } }
+}
+
+/// "": it is not set.
+pub fn setting(key: str) -> str needs { machine.Places, std.sys.Net } fails { machine.Trouble } { if row(key)? is .Some(s) { s.value.trim().clone() } else { "" } }
+
+priv fn write(key: str, value: str, about: str) needs { machine.Places, std.sys.Net } fails { machine.Trouble } {
+    let tags: Vec<str> = if row(key)? is .Some(s) { s.tags.clone() } else { [] }
+    let p = open_settings() catch { f => fail unreachable("cannot write $key: ${f.text}") }
+    let said = provide { sal.secrets.SecretsCalls.Remote(p) } { try sal.secrets.SecretsCalls.secret_set(sal.secrets.Secret { key: key.clone(), value: value.clone(), description: about.clone(), tags }) }
+    sal.router.close(settings_router(), p)
+    if said is .Err(f) { fail unreachable("cannot write $key: ${f.text}") }
+}
+
+priv fn clear(key: str) needs { machine.Places, std.sys.Net } fails { machine.Trouble } {
+    let failed = "cannot remove $key: secret '$key' could not be removed"
+    let p = open_settings() catch { f => fail unreachable("$failed: ${f.text}") }
+    let said = provide { sal.secrets.SecretsCalls.Remote(p) } { try sal.secrets.SecretsCalls.secret_delete(key) }
+    sal.router.close(settings_router(), p)
+    if said is .Err(f) && !is_unset(key, f) { fail unreachable("$failed: ${f.text}") }
+}
+
+pub fn policy_of(repo: str) -> ReleasePolicy needs { machine.Places, std.sys.Net } fails { machine.Trouble } {
+    ReleasePolicy { repo: repo.clone(), policy: policy_in(setting(policy_key(repo))?), available: setting(available_key(repo))? }
+}
+
+/// `auto` takes the setting away, and with it the note of what could be had.
+pub fn set_policy(repo: str, p: UpdatePolicy) -> ReleasePolicy needs { machine.Places, std.sys.Net } fails { machine.Trouble } {
+    match p {
+        .Auto => { clear(policy_key(repo))?; clear(available_key(repo))? }
+        .Manual => write(policy_key(repo), "manual", "update policy: manual = the update flow installs nothing, it notes the update")?,
+    }
+    policy_of(repo)?
+}

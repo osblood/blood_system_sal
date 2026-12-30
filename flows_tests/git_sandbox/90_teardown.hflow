@@ -1,0 +1,11 @@
+# Remove the git_sandbox test directory under $PATH_VAR.
+flow sal_test_git_teardown "Tear down git_sandbox repository"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+cleaned = sal_test_clean_dir(dir_name=dir_name)
+
+output removed = cleaned.removed_path
+output gone = cleaned.gone

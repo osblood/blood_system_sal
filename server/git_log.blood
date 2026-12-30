@@ -1,0 +1,321 @@
+/// Commits: read them, walk them, and what git can say about them.
+namespace sal.git
+
+/// A commit as git keeps it.
+pub struct Raw { pub tree: str = "", pub parents: Vec<str> = [], pub author: GitPerson = GitPerson {}, pub committer: GitPerson = GitPerson {}, pub signature: str = "", pub message: str = "" }
+
+/// `Name <mail> 1700000000 +0100`
+pub fn person_of(text: str) -> GitPerson {
+    let open = text.find("<") catch { _ => return GitPerson { name: text.trim() } }
+    let close = text.rfind(">") catch { _ => return GitPerson { name: text.trim() } }
+    let when: Vec<str> = if close + 1 < text.len() { text[close + 1..text.len()].trim().split(" ") } else { [""] }
+    let secs: Option<i64> = try std.text.parse_i64(when[0])
+    GitPerson { name: text[0..open].trim(), email: if close > open { text[open + 1..close].trim() } else { "" }, time: .Some(rpcbin.Time { secs: secs ?? 0 }), offset: .Some(if when.len() > 1 { minutes(when[1]) } else { 0 }) }
+}
+/// `+0130` is 90.
+pub fn minutes(zone: str) -> i32 {
+    if zone.len() != 5 { return 0 }
+    let n = (number(zone[1..3]) ?? 0) * 60 + (number(zone[3..5]) ?? 0)
+    if zone.starts_with("-") { -n.to_i32() } else { n.to_i32() }
+}
+pub fn zone_of(offset: i32) -> str {
+    let n = if offset < 0 { (-offset).to_u64() } else { offset.to_u64() }
+    "${if offset < 0 { "-" } else { "+" }}${two(n / 60)}${two(n % 60)}"
+}
+
+/// Reads the text of a commit object.
+pub fn raw_of(text: str) -> Raw {
+    let out = Raw {}
+    let at: u64 = 0
+    let inside = false
+    while at < text.len() {
+        let end = text.find_from("\n", at) catch { _ => text.len() }
+        let l = text[at..end].clone()
+        at = std.num.min(end + 1, text.len())
+        if l == "" { break }
+        if l.starts_with(" ") { if inside { out.signature.push("\n${l[1..l.len()]}") }; continue }
+        inside = false
+        if l.starts_with("tree ") { out.tree = l[5..l.len()].clone() }
+        else if l.starts_with("parent ") { out.parents.push(l[7..l.len()].clone()) }
+        else if l.starts_with("author ") { out.author = person_of(l[7..l.len()]) }
+        else if l.starts_with("committer ") { out.committer = person_of(l[10..l.len()]) }
+        else if l.starts_with("gpgsig ") { out.signature = l[7..l.len()].clone(); inside = true }
+    }
+    out.message = text[at..text.len()].clone()
+    out
+}
+
+priv fn one_line(s: str) -> str { s.trim().replace("\n", " ").trim() }
+
+/// The first part of a message as one line, and the rest.
+pub fn split_message(message: str) -> (str, Option<str>) {
+    let at = message.find("\n\n") catch { _ => return (one_line(message), .None) }
+    let body = message[at + 2..message.len()].trim()
+    (one_line(message[0..at]), if body == "" { .None } else { .Some(body) })
+}
+
+/// What a list of commits says of each before it is read.
+priv struct Listed { priv id: str, priv short: str, priv trailers: Vec<GitTrailer> }
+
+priv const LIST_FORM: str = "--format=%H%x00%h%x00%(trailers:only=true,unfold=true,separator=%x01,key_value_separator=%x02)%x00"
+
+/// Reads the output in [[LIST_FORM]].
+priv fn listed_of(text: str) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    let p = text.split("\0")
+    let i: u64 = 0
+    while i + 2 < p.len() {
+        let one = Listed { id: p[i].trim(), short: p[i + 1].clone(), trailers: [] }
+        for t in p[i + 2].split("\x01") { let kv = t.splitn("\x02", 2); if kv.len() == 2 { one.trailers.push(GitTrailer { key: kv[0].clone(), value: kv[1].trim_end() }) } }
+        out.push(one)
+        i += 3
+    }
+    out
+}
+
+/// Reads the objects of `git cat-file --batch`, in its order.
+pub fn batch_of(out: Vec<u8>) -> Vec<(str, str, Vec<u8>)> {
+    let all: Vec<(str, str, Vec<u8>)> = []
+    let at: u64 = 0
+    while at < out.len() {
+        let end = at
+        while end < out.len() && out[end] != '\n' { end += 1 }
+        let head = std.text.from_utf8_lossy(out.view_of()[at..end]).split(" ")
+        at = end + 1
+        if head.len() != 3 { continue }
+        let n = number(head[2]) ?? 0
+        if at + n > out.len() { break }
+        all.push((head[0].clone(), head[1].clone(), out.view_of()[at..at + n].to_vec()))
+        at += n + 1
+    }
+    all
+}
+pub fn Repo.objects(r: Repo, ids: Vec<str>) -> Vec<(str, str, Vec<u8>)> needs { Tools } fails { machine.Trouble } {
+    if ids.is_empty() { return [] }
+    batch_of(r.feed(["cat-file", "--batch"], std.bytes.of_str("${std.text.join(ids, "\n")}\n"), Map.new())?.good()?.out)
+}
+
+priv fn Repo.commits(r: Repo, found: Vec<Listed>) -> Vec<GitCommit> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<GitCommit> = []
+    let objects = r.objects([l.id.clone() for l in found])?
+    for i in 0..std.num.min(found.len(), objects.len()) {
+        let raw = raw_of(std.text.from_utf8_lossy(objects[i].2.view_of()))
+        while raw.message.starts_with("\n") { raw.message = raw.message[1..raw.message.len()].clone() }
+        let (subject, body) = split_message(raw.message)
+        out.push(GitCommit { id: found[i].id.clone(), short_id: found[i].short.clone(), tree: raw.tree.clone(), parents: raw.parents.clone(), author: raw.author.clone(), committer: raw.committer.clone(), subject, body, message: raw.message.clone(), trailers: found[i].trailers.clone(), signed: raw.signature != "" })
+    }
+    out
+}
+
+pub fn Repo.commit_get(r: Repo, rev: str) -> GitCommit needs { Tools } fails { machine.Trouble } {
+    let id = r.need_commit(rev)?
+    let all = r.commits(listed_of(r.ask(["log", "--no-walk", LIST_FORM, id])?))?
+    if all.is_empty() { fail failed("$rev cannot be read") }
+    all[0].clone()
+}
+
+priv fn or_head(s: str) -> str { if s == "" { "HEAD" } else { s.clone() } }
+
+/// `a..b`, `a...b` or one revision, as commits that git walks. An empty side is HEAD.
+pub fn Repo.range(r: Repo, range: str) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    if range.contains("...") {
+        let p = range.splitn("...", 2)
+        let (a, b) = (r.need_commit(or_head(p[0]))?, r.need_commit(or_head(p[1]))?)
+        let out: Vec<str> = [a.clone(), b.clone()]
+        if r.common_base(a, b)? is .Some(base) { out.push("^$base") }
+        return out
+    }
+    if range.contains("..") {
+        let p = range.splitn("..", 2)
+        let b = r.need_commit(or_head(p[1]))?
+        return [b, "^${r.need_commit(or_head(p[0]))?}"]
+    }
+    [r.need_commit(or_head(range))?]
+}
+
+pub fn Repo.common_base(r: Repo, a: str, b: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["merge-base", a.clone(), b.clone()])?
+    if s.code == 1 { .None } else { .Some(s.good()?.text().trim()) }
+}
+
+pub fn Repo.is_ancestor(r: Repo, a: str, d: str) -> bool needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["merge-base", "--is-ancestor", a.clone(), d.clone()])?
+    if s.code > 1 { s.must()? }
+    s.is_good()
+}
+
+pub fn Repo.count(r: Repo, range: str) -> u32 needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["rev-list", "--count"]
+    for x in r.range(range)? { args.push(x.clone()) }
+    (number(r.line(args)?) ?? 0).to_u32()
+}
+
+/// So many messages are read at a time while a search goes on.
+priv const AT_ONCE: u64 = 500
+
+pub fn Repo.log(r: Repo, q: GitLogReq) -> Vec<GitCommit> needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["log", "--date-order", "--full-history", LIST_FORM]
+    let every = q.r#all ?? false
+    let specs = r.rels(list(q.paths))
+    if some(q.range) is .Some(x) { for y in r.range(x)? { args.push(y.clone()) } }
+    else if r.head_commit()? is .Some(id) { args.push(id) }
+    else if !every { return [] }
+    if every { for x in ["--branches", "--remotes", "--tags"] { args.push(x.clone()) } }
+    for x in list(q.exclude) { if x.contains("*") { args.push("--not"); args.push("--glob=$x"); args.push("--not") } else { args.push("^${r.need_commit(x)?}") } }
+    if q.first_parent ?? false { args.push("--first-parent") }
+    if q.no_merges ?? false { args.push("--no-merges") }
+    if q.since is .Some(t) { args.push("--since-as-filter=${t.secs}") }
+    if q.until is .Some(t) { args.push("--until=${t.secs}") }
+    let search: Option<regex.Matcher> = .None
+    if some(q.grep) is .Some(g) { search = .Some(regex.Matcher.compile(g, regex.CompileOptions {}) catch { e => fail machine.invalid("grep: ${e.why}") }) }
+    let turned = q.reverse ?? false
+    let limit = (q.limit ?? 0).to_u64()
+    if turned { args.push("--reverse") } else if limit > 0 && search is .None { args.push("--max-count=$limit") }
+    args.push("--")
+    // The whole repository is no path: then git would leave out commits that change nothing.
+    if !specs.contains("") { for p in specs { args.push(p.clone()) } }
+    let found = listed_of(r.ask(args)?)
+    let out: Vec<GitCommit> = []
+    let at: u64 = 0
+    while at < found.len() && (limit == 0 || out.len() < limit) {
+        let to = std.num.min(found.len(), at + if limit > 0 && search is .None { limit } else { AT_ONCE })
+        for c in r.commits(found.slice(at, to))? {
+            if search is .Some(m) && !regex.is_match(m, c.message) { continue }
+            if limit == 0 || out.len() < limit { out.push(c.clone()) }
+        }
+        at = to
+    }
+    if q.with_files ?? false { r.add_files(mut out, q.renames ?? false)? }
+    if q.graph ?? false { let named = r.names_on_commits()?; draw(mut out, named) }
+    out
+}
+
+/// The files of each commit that is no merge.
+priv fn Repo.add_files(r: Repo, mut all: Vec<GitCommit>, renames: bool) needs { Tools } fails { machine.Trouble } {
+    let ids = [c.id.clone() for c in all if c.parents.len() < 2]
+    if ids.is_empty() { return }
+    let text = r.feed(["diff-tree", "--stdin", "--root", "-r", "-z", "--no-ext-diff", "--name-status", if renames { "--find-renames=50%" } else { "--no-renames" }], std.bytes.of_str("${std.text.join(ids, "\n")}\n"), Map.new())?.good()?.text()
+    let files = files_by_commit(text)
+    for i in 0..all.len() { if files.lookup(all[i].id) is .Some(f) { all[i].files = f } }
+}
+
+/// Reads `git diff-tree --stdin -z --name-status`: an id, and behind it what changed.
+pub fn files_by_commit(text: str) -> Map<str, Vec<GitFileChange>> {
+    let out: Map<str, Vec<GitFileChange>> = Map.new()
+    let p = parts_of(text)
+    let i: u64 = 0
+    let id = ""
+    let mine = ""
+    while i <= p.len() {
+        if i == p.len() || p[i].len() >= 40 {
+            if id != "" { out.insert(id.clone(), names_of(mine)) }
+            if i < p.len() { id = p[i].trim() }
+            mine = ""
+            i += 1
+            continue
+        }
+        let n: u64 = if p[i].starts_with("R") || p[i].starts_with("C") { 3 } else { 2 }
+        for k in i..std.num.min(i + n, p.len()) { mine.push("${p[k]}\0") }
+        i += n
+    }
+    out
+}
+
+pub fn Repo.describe(r: Repo, rev: str, tags: bool, always: bool) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let id = r.commit_of(rev)? ?? { fail failed("revspec '$rev' not found") }
+    let args: Vec<str> = ["describe", "--abbrev=7"]
+    if tags { args.push("--tags") }
+    args.push(id.clone())
+    let s = r.run(args)?
+    if s.is_good() { .Some(s.text().trim()) } else if always { .Some(id[0..7].clone()) } else { .None }
+}
+
+/// The lines of a text; the end of the last one makes no line more.
+pub fn lines_of(text: str) -> Vec<str> {
+    let all = text.split("\n")
+    if all[all.len() - 1] == "" { let _: Option<str> = try all.pop() }
+    let out: Vec<str> = []
+    for l in all { out.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }) }
+    out
+}
+
+pub fn Repo.blame(r: Repo, q: GitBlameReq) -> Vec<GitBlameLine> needs { Tools } fails { machine.Trouble } {
+    let rev = some(q.rev)
+    if rev is .None { r.need_files()? }
+    let rel = r.rel(q.file)
+    let at = ""
+    let content: Vec<u8> = []
+    if rev is .Some(x) {
+        at = r.need_commit(x)?
+        let s = r.run(["cat-file", "blob", "$at:$rel"])?
+        if !s.is_good() { fail failed("the path '$rel' does not exist in the given tree") }
+        content = s.out.clone()
+    } else {
+        content = std.sys.Fs.read("${r.root}/$rel") catch { e => fail of_files(io_words(e)) }
+        let known = r.head_commit()?
+        if known is .None || r.object_of("HEAD:$rel")? is .None { fail failed("the path '$rel' does not exist in the given tree") }
+    }
+    let n = lines_of(std.text.from_utf8_lossy(content.view_of())).len()
+    let (low, high): (u64, u64) = (1, n)
+    if q.start is .Some(a) && q.end is .Some(b) { low = std.num.max(a, 1); high = std.num.min(std.num.max(b, 1), n) }
+    if low > high { fail machine.invalid("blame: line range $low..$high outside the $n-line file") }
+    let args: Vec<str> = ["blame", "--line-porcelain", "-L", "$low,$high"]
+    if at != "" { args.push(at.clone()) }
+    args.push("--")
+    args.push(rel.clone())
+    blame_of(r.ask(args)?, sal.engine.now_s())
+}
+
+/// Reads `git blame --line-porcelain`.
+pub fn blame_of(text: str, now: i64) -> Vec<GitBlameLine> {
+    let out: Vec<GitBlameLine> = []
+    let one = GitBlameLine { time: rpcbin.Time { secs: now } }
+    let first = true
+    for l in text.split("\n") {
+        if l.starts_with("\t") {
+            one.content = if l.ends_with("\r") { l[1..l.len() - 1].clone() } else { l[1..l.len()].clone() }
+            if one.commit is .None { one.author = "Not Committed Yet"; one.time = rpcbin.Time { secs: now } }
+            out.push(one.clone())
+            first = true
+            continue
+        }
+        if first {
+            let f = l.split(" ")
+            if f.len() < 3 { continue }
+            one = GitBlameLine { line_no: number(f[2]) ?? 0, commit: if f[0].starts_with("0000000000") { .None } else { .Some(f[0].clone()) }, time: rpcbin.Time { secs: now } }
+            first = false
+        } else if l.starts_with("author ") { one.author = l[7..l.len()].clone() } else if l.starts_with("author-time ") { let t: Option<i64> = try std.text.parse_i64(l[12..l.len()]); one.time = rpcbin.Time { secs: t ?? now } }
+    }
+    out
+}
+
+/// Which commits of `head` have landed in `upstream` as the same change.
+pub fn Repo.cherry(r: Repo, q: GitCherryReq) -> GitCherry needs { Tools } fails { machine.Trouble } {
+    let (up, head) = (r.need_commit(q.upstream)?, r.need_commit(some(q.head) ?? "HEAD")?)
+    let .Some(base) = r.common_base(up, head)? else { return GitCherry {} }
+    let cap = q.upstream_cap ?? 0
+    if cap > 0 && r.count("$base..$up")? > cap { return GitCherry {} }
+    let (landed, open) = r.split_by_patch(up, head)?
+    GitCherry { known: true, landed, unlanded: open }
+}
+/// The commits of `right` that `left` has not, the oldest first: those whose change `left` has all the same, and the others.
+pub fn Repo.split_by_patch(r: Repo, left: str, right: str) -> (Vec<str>, Vec<str>) needs { Tools } fails { machine.Trouble } {
+    let (landed, open): (Vec<str>, Vec<str>) = ([], [])
+    for l in r.ask(["rev-list", "--reverse", "--topo-order", "--cherry-mark", "--right-only", "--no-merges", "$left...$right"])?.split("\n") {
+        if l.starts_with("=") { landed.push(l[1..l.len()].clone()) } else if l.len() > 1 { open.push(l[1..l.len()].clone()) }
+    }
+    (landed, open)
+}
+
+/// The log of a reference is a file, the newest line last.
+pub fn Repo.reflog(r: Repo, name: str) -> Vec<GitReflogEntry> needs { std.sys.Fs } {
+    let folder = if name == "HEAD" { r.git_dir.clone() } else { r.common.clone() }
+    let bytes: Vec<u8> = std.sys.Fs.read("$folder/logs/$name") ?? []
+    let out = [reflog_line(l) for l in std.text.from_utf8_lossy(bytes.view_of()).split("\n") if l.len() > 82]
+    out.reverse()
+    out
+}
+pub fn reflog_line(l: str) -> GitReflogEntry {
+    let p = l.splitn("\t", 2)
+    GitReflogEntry { old: p[0][0..40].clone(), new: p[0][41..81].clone(), committer: person_of(p[0][82..p[0].len()]), message: if p.len() > 1 { p[1].clone() } else { "" } }
+}

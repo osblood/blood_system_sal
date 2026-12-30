@@ -1,0 +1,134 @@
+/// The packages of a host over SSH: one script, that works with the package manager it finds there, as root or by `sudo -n`.
+namespace sal.package
+
+/// An upgrade of everything over a slow mirror takes long.
+priv const REMOTE_S: u64 = 1800
+
+/// It writes `PKG=<changed|unchanged|failed> <name>` for each package. It ends with 10: not root and no sudo without a password;
+/// 11: no manager that we know; 12: the index could not be refreshed; 13: the upgrade of everything failed.
+priv const SCRIPT: Vec<str> = [
+    "if [ \"$$(id -u)\" = 0 ]; then SUDO=\"\"",
+    "elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then SUDO=\"sudo -n\"",
+    "else echo \"$$(id -un) is not root and has no passwordless sudo\" >&2; exit 10; fi",
+    "PM=\"\"",
+    "for c in apt-get apk dnf pacman zypper; do",
+    "  if command -v $$c >/dev/null 2>&1; then PM=$$c; break; fi",
+    "done",
+    "[ -n \"$$PM\" ] || { echo \"no supported package manager on this host (apt-get, apk, dnf, pacman, zypper)\" >&2; exit 11; }",
+    "echo \"MANAGER=$$PM\"",
+    "APT=\"env DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"",
+    "ver() {",
+    "  case $$PM in",
+    "    apt-get) dpkg-query -W -f='$${Status} $${Version}\\n' \"$$1\" 2>/dev/null | awk '$$3 == \"installed\" { print $$4 }' ;;",
+    "    apk) if apk info -e \"$$1\" >/dev/null 2>&1; then v=$$(apk list -I \"$$1\" 2>/dev/null | awk 'NR == 1 { print $$1 }'); echo \"$${v:-installed}\"; fi ;;",
+    "    dnf|zypper) rpm -q --qf '%{VERSION}-%{RELEASE}\\n' \"$$1\" 2>/dev/null | grep -v 'not installed' | head -n 1 ;;",
+    "    pacman) pacman -Q \"$$1\" 2>/dev/null | awk '{ print $$2 }' ;;",
+    "  esac",
+    "}",
+    "all() {",
+    "  case $$PM in",
+    "    apt-get) dpkg-query -W -f='$${Status} $${Package} $${Version}\\n' 2>/dev/null | awk '$$3 == \"installed\" { print $$4\" \"$$5 }' ;;",
+    "    apk) apk info -v 2>/dev/null ;;",
+    "    dnf|zypper) rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' ;;",
+    "    pacman) pacman -Q ;;",
+    "  esac | sort",
+    "}",
+    "refresh() {",
+    "  case $$PM in",
+    "    apt-get) $$SUDO $$APT update ;;",
+    "    apk) $$SUDO apk update ;;",
+    "    dnf) $$SUDO dnf -y makecache ;;",
+    "    pacman) $$SUDO pacman -Sy --noconfirm ;;",
+    "    zypper) $$SUDO zypper --non-interactive refresh ;;",
+    "  esac",
+    "}",
+    "one() {",
+    "  case $$PM:$$1 in",
+    "    apt-get:install) $$SUDO $$APT install --no-install-recommends \"$$2\" ;;",
+    "    apt-get:remove) $$SUDO $$APT remove \"$$2\" ;;",
+    "    apt-get:upgrade) $$SUDO $$APT install --only-upgrade --no-install-recommends \"$$2\" ;;",
+    "    apk:install) $$SUDO apk add \"$$2\" ;;",
+    "    apk:remove) $$SUDO apk del \"$$2\" ;;",
+    "    apk:upgrade) $$SUDO apk add --upgrade \"$$2\" ;;",
+    "    dnf:install) $$SUDO dnf install -y \"$$2\" ;;",
+    "    dnf:remove) $$SUDO dnf remove -y \"$$2\" ;;",
+    "    dnf:upgrade) $$SUDO dnf upgrade -y \"$$2\" ;;",
+    "    pacman:install) $$SUDO pacman -S --noconfirm --needed \"$$2\" ;;",
+    "    pacman:remove) $$SUDO pacman -R --noconfirm \"$$2\" ;;",
+    "    pacman:upgrade) $$SUDO pacman -S --noconfirm \"$$2\" ;;",
+    "    zypper:install) $$SUDO zypper --non-interactive install \"$$2\" ;;",
+    "    zypper:remove) $$SUDO zypper --non-interactive remove \"$$2\" ;;",
+    "    zypper:upgrade) $$SUDO zypper --non-interactive update \"$$2\" ;;",
+    "  esac",
+    "}",
+    "everything() {",
+    "  case $$PM in",
+    "    apt-get) $$SUDO $$APT upgrade ;;",
+    "    apk) $$SUDO apk upgrade ;;",
+    "    dnf) $$SUDO dnf upgrade -y ;;",
+    "    pacman) $$SUDO pacman -Su --noconfirm ;;",
+    "    zypper) $$SUDO zypper --non-interactive update ;;",
+    "  esac",
+    "}",
+    "if [ \"$$UPDATE\" = 1 ]; then",
+    "  echo \"refresh the package index ($$PM)\"",
+    "  refresh </dev/null || { echo \"refreshing the package index ($$PM) failed\" >&2; exit 12; }",
+    "fi",
+    "if [ $$# -eq 0 ]; then",
+    "  B=$$(all)",
+    "  echo \"upgrade all packages ($$PM)\"",
+    "  everything </dev/null || { echo \"upgrading all packages ($$PM) failed\" >&2; exit 13; }",
+    "  all | while read -r n v; do",
+    "    [ -n \"$$n\" ] || continue",
+    "    printf '%s\\n' \"$$B\" | grep -qxF \"$$n $$v\" || echo \"PKG=changed $$n\"",
+    "  done",
+    "  exit 0",
+    "fi",
+    "for n in \"$$@\"; do",
+    "  b=$$(ver \"$$n\")",
+    "  if [ \"$$ACTION\" = install ]; then [ -n \"$$b\" ] && { echo \"PKG=unchanged $$n\"; continue; }",
+    "  else [ -z \"$$b\" ] && { echo \"PKG=unchanged $$n\"; continue; }; fi",
+    "  echo \"$$ACTION $$n ($$PM)\"",
+    "  if one \"$$ACTION\" \"$$n\" </dev/null; then",
+    "    a=$$(ver \"$$n\")",
+    "    if [ \"$$a\" != \"$$b\" ]; then echo \"PKG=changed $$n\"; else echo \"PKG=unchanged $$n\"; fi",
+    "  else",
+    "    echo \"PKG=failed $$n\"",
+    "  fi",
+    "done",
+]
+
+pub fn remote_script(a: Action, names: Vec<str>, refresh: bool) -> str {
+    let given = std.text.join([sal.system.quoted(n) for n in names], " ")
+    "set -u\nACTION=${verb(a)}\nUPDATE=${if refresh { "1" } else { "0" }}\nset -- $given\n${std.text.join(SCRIPT, "\n")}\n"
+}
+
+/// Why the script failed, by its exit code.
+pub fn remote_failed(a: Action, label: str, code: Option<i32>, why: str) -> machine.Trouble {
+    match code ?? 0 {
+        10 => machine.trouble(.Forbidden, "$label: $why").hinted("log in as root, or give the user passwordless sudo"),
+        11 => machine.unsupported("$label: $why"),
+        12 => machine.trouble(.ProcessFailed, "refresh the package index on $label: $why").at_step("update_index"),
+        _ => machine.Trouble { exit_code: code, ..machine.trouble(.ProcessFailed, "${verb(a)} on $label: $why").at_step(verb(a)) },
+    }
+}
+
+pub fn outcome_in(r: sal.system.Ran) -> PackageOpResult {
+    let out = PackageOpResult {}
+    for m in r.markers("PKG") {
+        let at = m.find(" ") catch { _ => continue }
+        let (state, name) = (m[0..at].clone(), m[at + 1..m.len()].trim().clone())
+        if state == "changed" { out.changed.push(name) } else if state == "unchanged" { out.unchanged.push(name) } else { out.failed.push(name) }
+    }
+    out
+}
+
+pub fn apply_there(r: sal.system.Remote, a: Action, names: Vec<str>, refresh: bool) -> PackageOpResult needs { machine.Report, machine.Places, std.sys.Net, std.sys.Clock } fails { machine.Trouble } {
+    let label = r.addr.shown()
+    machine.info("package", "${verb(a)} ${if names.is_empty() { "all packages" } else { std.text.join(names, " ") }} on $label over ssh")
+    let ran = sal.system.run_there(r, "sal_package_${verb(a)}_${r.addr.plain_name()}", remote_script(a, names, refresh), REMOTE_S, true)?
+    if !ran.ok { fail remote_failed(a, label, ran.code, ran.why()) }
+    let out = outcome_in(ran)
+    machine.info("package", "$label: ${out.changed.len()} changed, ${out.unchanged.len()} unchanged, ${out.failed.len()} failed")
+    out
+}

@@ -1,0 +1,123 @@
+/// What has changed since the last commit.
+namespace sal.git
+
+/// One file of the status, before it goes to a caller.
+pub fn Repo.status(r: Repo, q: GitStatusReq) -> GitStatus needs { Tools } fails { machine.Trouble } {
+    let s = scope_of(q.r#scope)?
+    r.need_files()?
+    let specs = r.rels(list(q.paths))
+    let untracked = q.untracked ?? GitListing.Normal
+    // With a scope each new file is named: the folder that holds it may lie half outside.
+    let walk = !s.is_all() && untracked != .No
+    let found = r.entries(q.renames ?? true, if walk { .No } else { untracked }, q.ignored ?? .No)?
+    if walk { for p in r.new_files(s)? { found.push(GitStatusEntry { path: p.clone(), code: "??" }) } }
+    let entries: Vec<GitStatusEntry> = []
+    for e in found {
+        let p = bare_path(e.path)
+        if (specs.is_empty() || within_any(p, specs)) && s.keeps(p) { entries.push(e.clone()) }
+    }
+    if q.line_counts ?? false {
+        let counts = r.counts()?
+        for e in entries { if e.code == "UU" { counts.insert(e.path.clone(), (0, 0)) } }
+        for i in 0..entries.len() { if entries[i].code != "??" && counts.lookup(entries[i].path) is .Some((more, less)) { entries[i].insertions = .Some(more); entries[i].deletions = .Some(less) } }
+    }
+    let limit = (q.limit ?? 0).to_u64()
+    let cut = limit > 0 && entries.len() > limit
+    if cut { entries.truncate(limit) }
+    let h = r.head()?
+    let (gone, ahead, behind) = r.distance(h)?
+    let clean = true
+    for e in entries { if e.code != "!!" { clean = false } }
+    let print: Option<str> = if q.fingerprint ?? false { .Some(r.fingerprint(h)?) } else { .None }
+    GitStatus { branch: h.branch.clone(), head: h.commit.clone(), upstream: h.upstream.clone(), upstream_gone: gone, ahead, behind, clean, entries, truncated: cut, fingerprint: print }
+}
+
+/// A folder has a `/` at its end.
+pub fn bare_path(p: str) -> str { let q = p.clone(); while q.ends_with("/") { q = q[0..q.len() - 1].clone() }; q }
+
+priv fn listing(l: GitListing) -> str { match l { .No => "no", .Normal => "normal", .All => "all" } }
+
+/// All that git reports, by path. Ignored files are a question of their own: git takes one depth for both.
+pub fn Repo.entries(r: Repo, renames: bool, untracked: GitListing, ignored: GitListing) -> Vec<GitStatusEntry> needs { Tools } fails { machine.Trouble } {
+    let out = status_of(r.ask(["status", "--porcelain=v2", "-z", if renames { "--find-renames=50%" } else { "--no-renames" }, "--untracked-files=${listing(untracked)}"])?)
+    if ignored != .No { for e in status_of(r.ask(["status", "--porcelain=v2", "-z", "--no-renames", "--ignored=traditional", "--untracked-files=${listing(ignored)}"])?) { if e.code == "!!" { out.push(e.clone()) } } }
+    out.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// Reads `git status --porcelain=v2 -z`.
+pub fn status_of(text: str) -> Vec<GitStatusEntry> {
+    let out: Vec<GitStatusEntry> = []
+    let parts = parts_of(text)
+    let i: u64 = 0
+    while i < parts.len() {
+        let l = parts[i].clone()
+        i += 1
+        if l.starts_with("? ") { out.push(GitStatusEntry { path: l[2..l.len()].clone(), code: "??" }) }
+        else if l.starts_with("! ") { out.push(GitStatusEntry { path: l[2..l.len()].clone(), code: "!!" }) }
+        else if l.starts_with("u ") { let f = l.splitn(" ", 11); if f.len() == 11 { out.push(GitStatusEntry { path: f[10].clone(), code: "UU" }) } }
+        else if l.starts_with("1 ") { let f = l.splitn(" ", 9); if f.len() == 9 { out.push(GitStatusEntry { path: f[8].clone(), code: f[1].replace(".", " ") }) } }
+        else if l.starts_with("2 ") {
+            let f = l.splitn(" ", 10)
+            if f.len() == 10 && i < parts.len() { out.push(GitStatusEntry { path: f[9].clone(), orig_path: .Some(parts[i].clone()), code: f[1].replace(".", " ") }) }
+            i += 1
+        }
+    }
+    out
+}
+
+/// Files that are neither known nor ignored, each by its name.
+pub fn Repo.new_files(r: Repo, s: Scope) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["ls-files", "--others", "--exclude-standard", "-z"]
+    if s.below != "" { args.push("--"); args.push(s.below.clone()) }
+    let out: Vec<str> = []
+    // A repository inside this one has a `/` at its end: it is not ours.
+    for p in r.run(args)?.good()?.parts() { if !p.ends_with("/") && s.keeps(p) { out.push(p.clone()) } }
+    out.sort()
+    out
+}
+
+/// The commit to compare with; before the first one, the tree with nothing in it.
+pub const NO_TREE: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+pub fn Repo.base(r: Repo) -> str needs { Tools } fails { machine.Trouble } { r.head_commit()? ?? NO_TREE }
+
+priv fn Repo.counts(r: Repo) -> Map<str, (u32, u32)> needs { Tools } fails { machine.Trouble } {
+    let out: Map<str, (u32, u32)> = Map.new()
+    for c in numstat_of(r.ask(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", r.base()?, "--"])?) { out.insert(c.path.clone(), (c.insertions.to_u32(), c.deletions.to_u32())) }
+    out
+}
+
+/// Whether the upstream is gone, and how many commits lie ahead and behind.
+priv fn Repo.distance(r: Repo, h: Head) -> (bool, u32, u32) needs { Tools } fails { machine.Trouble } {
+    let .Some(up) = h.upstream.clone() else { return (false, 0, 0) }
+    let .Some(there) = r.object_of(up)? else { return (true, 0, 0) }
+    let .Some(here) = h.commit.clone() else { return (false, 0, 0) }
+    let two = r.line(["rev-list", "--left-right", "--count", "$here...$there"])?.split("\t")
+    (false, (number(two[0]) ?? 0).to_u32(), if two.len() > 1 { (number(two[1]) ?? 0).to_u32() } else { 0 })
+}
+
+/// The same text as long as nothing has changed: the commit, and a hash of all that differs from it, new files too.
+pub fn Repo.fingerprint(r: Repo, h: Head) -> str needs { Tools } fails { machine.Trouble } {
+    let base = r.base()?
+    let open = r.torn()?
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--full-index", base.clone(), "--"]
+    for p in open { args.push(but(p)) }
+    let patch = r.with_index(true) { env =>
+        // New files count as added, with their content.
+        let _ = r.run_with(["add", "--intent-to-add", "--ignore-errors", "--", "."], env)?
+        start(Run { env: env.clone(), settings: QUOTED, patterns: true, ..r.to_run(args) })?.good()?.text()
+    }?
+    let id = r.feed(["hash-object", "--stdin"], std.bytes.of_str(plain_patch(patch, r.torn_parts(open, "", false, false, true)?)), Map.new())?.good()?.text().trim()
+    "${h.commit ?? ""}:$id"
+}
+
+/// Works on an index of its own, beside that of the repository, which stays as it is. `full`: it begins as a copy.
+pub fn Repo.with_index<T>(r: Repo, full: bool, f: (Map<str, str>) -> T from { f } fails E) -> T needs { Tools } fails { machine.Trouble, E } {
+    let mine = "${r.git_dir}/sal-index-${std.os.current_pid()}-${std.text.fmt_hex_u64(std.sys.Clock.now(), 0)}"
+    if full && exists("${r.git_dir}/index") { std.sys.Fs.copy_file("${r.git_dir}/index", mine) catch { e => fail of_files(io_words(e)) } }
+    defer drop_index(mine)
+    let env: Map<str, str> = Map.new()
+    env.insert("GIT_INDEX_FILE", mine.clone())
+    f(env)?
+}
+priv fn drop_index(file: str) needs { std.sys.Fs } { for x in [file.clone(), "$file.lock"] { let _ = try std.sys.Fs.remove(x) } }

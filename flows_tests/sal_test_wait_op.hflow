@@ -1,0 +1,25 @@
+# Wait for a blood_system_sal async operation to reach a terminal state and
+# assert that it succeeded.
+flow sal_test_wait_op "Wait for a SAL operation to succeed"
+on_failure fail_fast
+
+# Operation id returned by an [op] SAL method.
+input op_id: string
+
+soon = blood_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=30000})
+    timeout 40s
+    no retry
+    expect soon.state != 'queued' && soon.state != 'running' && soon.state != 'cancelling'
+
+late = blood_system_sal.op.op_get(op_id=op_id)
+    when soon.failed
+    retry 20 backoff 1s max 10s
+    expect late.state != 'queued' && late.state != 'running' && late.state != 'cancelling'
+
+settled = join soon
+    ok: soon
+    failed: late
+
+verdict = validate settled.state as 'succeeded'
+
+output state = verdict

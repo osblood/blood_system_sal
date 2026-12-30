@@ -1,0 +1,123 @@
+/// Subvolumes, snapshots and quotas. A subvolume and a snapshot are made as ourselves, so they are ours; to look at them, to
+/// remove one and to change quotas takes root. Paths were checked by who calls this.
+namespace sal.btrfs
+
+/// What kind of failure it was: only that decides what the caller is told.
+@derive(Copy, std.Eq)
+pub enum Failure { Missing, Command, Path, Quota, QuotaOff, Unreadable }
+
+pub struct BtrfsFault { pub kind: Failure, pub text: str }
+
+/// As it stands inside another message.
+pub fn BtrfsFault.shown(f: BtrfsFault) -> str {
+    let kind = match f.kind { .Missing => "IO error", .Command => "Btrfs command failed", .Path => "Invalid path", .Quota => "Quota error", .QuotaOff => "Quota not enabled", .Unreadable => "Parse error" }
+    "$kind: ${f.text}"
+}
+
+pub fn trouble_of(what: str, f: BtrfsFault) -> machine.Trouble {
+    match f.kind {
+        .Missing => machine.trouble(.ToolMissing, "$what: cannot run the btrfs tools: ${f.text}").hinted("install btrfs-progs"),
+        .Path => machine.invalid("$what: ${f.text}"),
+        .QuotaOff => machine.conflict("$what: ${f.text}").hinted("turn quotas on first (btrfs_quota_enable)"),
+        .Unreadable => machine.internal("$what: ${f.text}"),
+        _ => {
+            let said = f.shown()
+            let t = machine.trouble(.ProcessFailed, "$what: $said").at_step(what)
+            if said.contains("sudo") || said.contains("password is required") { t.hinted("the SAL needs root or passwordless sudo for btrfs show, list, delete and quotas") }
+            else if said.contains("Operation not permitted") { t.hinted("the SAL's user may not change this subvolume") }
+            else { t }
+        }
+    }
+}
+
+/// So much a list of all subvolumes can be.
+priv const MOST: u64 = 67108864
+
+priv fn run(argv: Vec<str>) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    let spec = machine.Spec { program: argv[0].clone(), args: argv.slice(1, argv.len()), silent: true, most_bytes: MOST }
+    let o = provide { machine.Report.Quiet } { machine.run(spec)? } catch { t => fail BtrfsFault { kind: if t.code == machine.Code.ToolMissing { .Missing } else { .Command }, text: if t.code == machine.Code.ToolMissing { "No such file or directory (os error 2)" } else { t.message.clone() } } }
+    if o.code == .Some(0i32) { return o.stdout() }
+    let said = o.stderr().trim()
+    fail BtrfsFault { kind: .Command, text: "Command '${argv[0]}' failed with exit code ${o.code ?? -1}: ${if said == "" { "no error message available" } else { said }}" }
+}
+priv fn run_as_root(argv: Vec<str>) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { run(sal.user.rooted(argv, sal.user.is_root()))? }
+
+priv fn inside(f: BtrfsFault, kind: Failure, what: str) -> BtrfsFault { BtrfsFault { kind, text: "$what: ${f.shown()}" } }
+priv fn unreadable(what: str, e: std.json.Bad) -> BtrfsFault { BtrfsFault { kind: .Unreadable, text: "$what: ${e.format()}" } }
+
+priv fn must_be_btrfs(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { let _ = run_as_root(show_filesystem(path)) catch { f => fail inside(f, .Path, "Failed to verify Btrfs filesystem at $path") } }
+priv fn parent_of(path: str) -> str { std.path.parent(path) catch { _ => "/" } }
+
+pub fn all_mounts() -> Vec<BtrfsMount> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    let json = run(show_mounts()) catch { f => {
+        // `findmnt` found none.
+        if f.text.contains("exit code 1") { return [] }
+        fail f
+    } }
+    mounts_in(json) catch { e => fail unreadable("findmnt JSON", e) }
+}
+
+pub fn usage_of(path: str) -> BtrfsUsage needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    let json = run(show_usage(path))?
+    usage_in(json, path) catch { e => fail unreadable("Failed to parse JSON output", e) }
+}
+
+pub fn subvolumes_of(path: str) -> Vec<BtrfsSubvolumeEntry> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { subvolumes_in(run_as_root(list_subvolumes(path))?) }
+
+priv fn read_subvolume(path: str) -> BtrfsSubvolume needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    match subvolume_in(run_as_root(show_subvolume(path))?, path) { .Ok(s) => s, .Err(what) => fail BtrfsFault { kind: .Unreadable, text: what } }
+}
+pub fn subvolume_at(path: str) -> BtrfsSubvolume needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { read_subvolume(path) catch { f => fail inside(f, .Command, "Failed to get subvolume info for $path") } }
+
+pub fn make_subvolume(path: str) -> BtrfsSubvolume needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_be_btrfs(parent_of(path))?
+    if (try read_subvolume(path)) is .Ok(_) { fail BtrfsFault { kind: .Command, text: "Subvolume already exists at $path" } }
+    let _ = run(create_subvolume(path)) catch { f => fail inside(f, .Command, "Failed to create subvolume at $path") }
+    subvolume_at(path)?
+}
+
+pub fn make_snapshot(source: str, dest: str, readonly: bool) -> BtrfsSubvolume needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_be_btrfs(parent_of(dest))?
+    if sal.user.is_there(dest) { fail BtrfsFault { kind: .Path, text: "$dest already exists" } }
+    let _ = run(snapshot(source, dest, readonly)) catch { f => fail inside(f, .Command, "Failed to snapshot $source to $dest") }
+    subvolume_at(dest)?
+}
+
+/// Looked at first: what is no subvolume is called that, and not what the remove makes of it.
+pub fn remove_subvolume(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    let _ = subvolume_at(path)?
+    let _ = run_as_root(delete_subvolume(path)) catch { f => fail inside(f, .Command, "Failed to delete subvolume at $path") }
+}
+
+/// That `btrfs` does not want to show quotas means that they are off.
+priv fn has_quotas(path: str) -> bool needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    match try run_as_root(show_quota(path)) { .Ok(_) => true, .Err(f) => if f.kind == Failure.Command { false } else { fail inside(f, .Quota, "Failed to check quota status for $path") } }
+}
+priv fn must_have_quotas(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { if !has_quotas(path)? { fail BtrfsFault { kind: .QuotaOff, text: "Quota is not enabled for $path" } } }
+
+pub fn turn_quotas_on(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_be_btrfs(path)?
+    if has_quotas(path)? { return }
+    let _ = run_as_root(enable_quota(path)) catch { f => fail inside(f, .Quota, "Failed to enable quota for $path") }
+}
+
+priv fn read_quotas(path: str) -> Vec<BtrfsQuotaGroup> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    let json = run_as_root(read_quota(path))?
+    quotas_in(json) catch { e => fail unreadable("Failed to parse JSON output", e) }
+}
+priv fn quotas_at(path: str) -> Vec<BtrfsQuotaGroup> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_have_quotas(path)?
+    read_quotas(path) catch { f => fail inside(f, .Quota, "Failed to list qgroups for $path") }
+}
+pub fn quotas_of(path: str) -> Vec<BtrfsQuotaGroup> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { must_be_btrfs(path)?; quotas_at(path)? }
+
+/// `.None` takes the limit away. Gives the group as it is after that; `.Err` when it is not there any more.
+pub fn limit_subvolume(path: str, most: Option<u64>) -> std.Result<BtrfsQuotaGroup, str> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_be_btrfs(path)?
+    must_have_quotas(path)?
+    let group = "0/${subvolume_at(path)?.id}"
+    let shown = if most is .Some(n) { "Some($n)" } else { "None" }
+    let _ = run_as_root(limit_quota(most, group, path)) catch { f => fail inside(f, .Quota, "Failed to set limit $shown for subvolume $path (qgroup $group)") }
+    for q in quotas_at(path)? { if q.qgroup == group { return .Ok(q.clone()) } }
+    .Err(group)
+}

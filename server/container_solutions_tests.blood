@@ -1,0 +1,71 @@
+namespace sal.container
+
+priv fn lines_of(s: str) -> Vec<str> { [l.clone() for l in s.lines()] }
+
+test "container: what the deploy script says" {
+    let said = lines_of("installing podman\nGROUP=added\nCONFIGURE=failed: could not write /etc/x;\nSOCKET=/run/a.sock\nSOCKET=/run/b.sock\nENGINE=podman\nINSTALLED=1\n\n")
+    assert reported(said, "SOCKET", "here")? == "/run/b.sock" && marker(said, "NOPE") is .None && last_word(said) == "INSTALLED=1"
+    let steps = script_steps(said)
+    assert steps.len() == 2 && steps[0].name == .User && steps[0].state == .Done && steps[1].name == .Configure && steps[1].state == .Failed && steps[1].detail == "could not write /etc/x;"
+    assert script_steps(lines_of("CONFIGURE=ok"))[0].state == .Done && script_steps([]).is_empty()
+    assert (try reported(lines_of("ENGINE="), "ENGINE", "here")) is .Err(_)
+}
+
+test "container: the deploy script gets words and nothing of a caller" {
+    let s = deploy_script(.Podman, true, false)
+    assert s.starts_with("set -eu\nWANT=podman\nINSTALL=1\nGROUP=0\n# A socket counts") && s.contains("XDG_RUNTIME_DIR:-/run/user/") && s.ends_with("echo \"INSTALLED=1\"\n")
+    assert deploy_script(.Docker, false, true).starts_with("set -eu\nWANT=docker\nINSTALL=0\nGROUP=1\n")
+}
+
+test "container: why a deploy on another host failed" {
+    assert is_refused("Host key verification failed.") && is_refused("ssh: root@h: Permission denied (publickey).") && !is_refused("connection timed out")
+    assert failed_there(lines_of("no container engine found and install is off"), "h").code == .NotFound
+    assert failed_there(lines_of("not a Linux host: install an engine by hand"), "h").code == .NotSupported
+    assert failed_there(lines_of("Permission denied (publickey)"), "h").code == .Forbidden
+    assert failed_there([], "h").message == "engine deploy on h failed: no output"
+}
+
+test "container: tunnels" {
+    let k = Known { name: "host", ssh: "root@host:22", remote_socket: "/run/docker.sock" }
+    let j = Known { name: "host_2222", ssh: "root@host:2222", remote_socket: "/run/docker.sock" }
+    let t = tunnel_of(std.json.Value.parse("{\"job_sid\":\"01\",\"name\":\"sal_engine_host\",\"target\":\"ssh:root@host:22\",\"bind\":\"/s\",\"dest\":\"/run/docker.sock\",\"status\":\"running\",\"mode\":\"local\"}")?)
+    assert t.leads(k) && !t.leads(j) && t.job == "01"
+    let both: Vec<Known> = [k.clone(), j.clone()]
+    assert (if owner_of("sal_solution_host_2222_web", both) is .Some(x) { x.name.clone() } else { "" }) == "host_2222"
+    assert (if owner_of("sal_solution_host_web", both) is .Some(x) { x.name.clone() } else { "" }) == "host"
+    assert owner_of("sal_engine_host", both) is .None
+}
+
+test "container: names of solutions" {
+    for good in ["alpine", "alpine:3.22", "docker.io/library/x:Tag_1", "localhost:5000/x"] { assert is_image_ref(good) }
+    for bad in ["", "Alpine", "a b", "a;b", "../a", "/a", "a/", "a:", "a:-x", "a@sha256:00"] { assert !is_image_ref(bad) }
+    assert is_container_name("test_a.b-1") && !is_container_name("_a") && !is_container_name("a/b") && !is_container_name("")
+}
+
+test "container: requests for a build" {
+    SolutionBuildReq { services: ["hero_db"], custom: .Some([SolutionCustom { name: "mine", services: ["org/repo", "hero_db"] }]), push: .Some("docker.io/me/") }.check()?
+    let bad: Vec<SolutionBuildReq> = [
+        SolutionBuildReq { services: ["a;b"] }, SolutionBuildReq { push: .Some("Docker.io/me") }, SolutionBuildReq { custom: .Some([SolutionCustom { name: "hero_os_core" }]) },
+        SolutionBuildReq { custom: .Some([SolutionCustom { name: "x", base: .Some(.Builder) }]) }, SolutionBuildReq { custom: .Some([SolutionCustom { name: "x", services: ["/r"] }]) },
+        SolutionBuildReq { custom: .Some([SolutionCustom { name: "x", services: ["a/r", "b/r"] }]) },
+    ]
+    for r in bad { assert (try r.check()) is .Err(_) }
+}
+
+test "container: runs of hero_proc" {
+    let v = std.json.Value.parse("{\"sid\":\"02\",\"status\":\"running\",\"started_at\":\"100\",\"finished_at\":null,\"jobs\":[{\"job\":{\"name\":\"alpine\",\"status\":\"succeeded\",\"started_at\":100,\"finished_at\":\"103\",\"error\":\"\"}},{\"job\":{\"name\":\"core\",\"status\":\"running\",\"started_at\":103}},{\"job\":{\"name\":\"push\",\"status\":\"pending\"}}]}")?
+    let r = run_of(v)
+    assert r.active && r.admin_url == "/local/hero_proc/ui/?tab=runs&sel=02" && (if r.started is .Some(t) { t.secs } else { 0 }) == 100 && r.finished is .None
+    let jobs = jobs_of(v, 110)
+    assert jobs.len() == 3 && jobs[0].duration_ms is .Some(3000) && jobs[0].error is .None && jobs[1].duration_ms is .Some(7000) && jobs[2].duration_ms is .None
+    assert is_active("retrying") && !is_active("failed")
+}
+
+test "container: what a solution runs as" {
+    let s = solution_spec("test_a.b", "hero_os_core:x", .Some(20000))
+    let p = (s.ports ?? [])[0].clone()
+    assert (s.hostname ?? "") == "test-a-b" && p.container_port == 9998 && p.host_port is .Some(20000) && ((s.env ?? Map.new()).lookup("HERO_ROUTER_PUBLIC_PORT") ?? "") == "9998"
+    let shut = solution_spec("a", "i", .Some(0))
+    assert (shut.ports ?? []).is_empty() && ((shut.env ?? Map.new()).lookup("HERO_ROUTER_PUBLIC_PORT") ?? "") == "0"
+    assert (solution_spec("a", "i", .None).ports ?? [])[0].host_port is .None
+}

@@ -1,0 +1,10 @@
+namespace sal.path
+
+test "what changed, by the name that was asked for" {
+    assert shown_change("/a", "/a", false, "/a/b/c") == .Some("/a/b/c")
+    assert shown_change("/a", "/a", false, "/a") == .Some("/a")
+    assert shown_change("/a", "/a", false, "/ab") is .None
+    // Of a file its folder is watched, and only the file is told of.
+    assert shown_change("/a/f", "/a", true, "/a/f") == .Some("/a/f")
+    assert shown_change("/a/f", "/a", true, "/a/g") is .None
+}

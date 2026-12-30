@@ -1,0 +1,73 @@
+/// Removes an account and all that is of it. The order counts: first what runs, then its network, its files and its limits,
+/// and the account itself last, so that a remove that broke off can be asked for again.
+namespace sal.user
+
+/// So long its processes get to end.
+priv const END_MS: u64 = 15000
+
+priv fn wait_for_end(name: str) -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let begun = std.sys.Clock.now() / 1000000
+    while true {
+        if !probe_ok(["pgrep", "-u", name.clone()]) { return true }
+        if std.sys.Clock.now() / 1000000 - begun >= END_MS { return false }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    false
+}
+
+priv fn remove_if_there(path: str, tree: bool, what: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if !is_there(path) { return }
+    best(if tree { remove_tree(path) } else { remove_file(path) })
+    say(what)
+}
+
+/// The rules of an account that may not use `sudo`, or no longer.
+pub fn remove_sudo(name: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    for f in sudo_files(name) { if is_there(f) { say("  removing sudoers $f"); best(remove_file(f)) } }
+}
+
+pub fn remove_user(name: str) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if name == "root" { fail machine.internal("cannot delete user 'root'") }
+    // The name becomes a path that is removed with all in it.
+    check_name(name)?
+    refuse_unmanaged(name)?
+    let (home, there) = (home_of(name), exists(name))
+    // Asked now: without the account nobody knows its number, and the files with its limits bear that.
+    let uid: Option<u32> = .None
+    try { uid = .Some(uid_of(name)?) } catch { _ => () }
+    say("Removing user '$name'...")
+    if there {
+        best(end_processes(name))
+        say("  Killed remaining user processes")
+        if !wait_for_end(name) { warn("  Processes still running for '$name' — userdel may refuse") }
+    }
+    best(linger(name, false))
+    // Before the bridge, for a device of it hangs on that.
+    remove_net(name)
+    remove_bridge(bridge_of(name))
+    for f in ["/usr/local/bin/nsshell-$name", "/usr/local/bin/ns-enter-$name"] { remove_if_there(f, false, "  Removed legacy wrapper: $f") }
+    remove_if_there("/etc/sudoers.d/ns-$name", false, "  Removed legacy ns sudoers: /etc/sudoers.d/ns-$name")
+    remove_if_there("/run/screen/S-$name", true, "  Removed screen socket dir: /run/screen/S-$name")
+    remove_if_there("$home/hero/cfg", true, "  Removed legacy config: $home/hero/cfg")
+    // Whether it is there is not asked: we may not be allowed to see it.
+    let gone = as_root(remove_tree(home)) catch { t => fail at(t, "rm homedir") }
+    if !is_good(gone) { fail machine.internal("rm -rf $home failed") }
+    say("  Removed $home")
+    remove_if_there(sudo_file(name), false, "  Removed sudoers entry")
+    if uid is .Some(n) { clear_limits(n) }
+    if there {
+        let o = as_root(remove_account(name)) catch { t => fail at(t, "userdel") }
+        if !is_good(o) { fail machine.internal("userdel $name failed") }
+        say("  User deleted")
+    } else { say("  User did not exist") }
+    say("Done. User '$name' fully removed.")
+}
+
+priv fn remove_bridge(bridge: str) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let gone = delete_bridge(bridge, OVERLAY)
+    // The daemon can be away, or have left the device behind.
+    if root_ok(show_link(bridge)) { best(delete_link(bridge)); say("  removed residual kernel bridge: $bridge") }
+    if gone { say("  Deleted mycelium bridge: $bridge") }
+    // Once more: the first try can have come too early.
+    if root_ok(show_link(bridge)) { best(delete_link(bridge)); say("  Removed residual kernel bridge: $bridge") }
+}

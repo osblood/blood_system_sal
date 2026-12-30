@@ -1,0 +1,150 @@
+/// What a machine needs before it can build: the packages of the system, Rust, sccache, dioxus and a compiler for programs
+/// without libraries. The versions are those of the fleet: another one is replaced.
+namespace sal.install
+
+priv const RUST: str = "1.99"
+/// `dx` refuses to build when it is another than the crate.
+priv const DIOXUS: str = "0.7.10"
+priv const SCCACHE: str = "0.19.0"
+priv const LIMIT_MS: u64 = 3600000
+pub const TOOLS: Vec<ToolName> = [.Base, .Rust, .Sccache, .Dioxus, .MuslCross]
+
+pub fn tool_word(t: ToolName) -> str { match t { .Base => "base", .Rust => "rust", .Sccache => "sccache", .Dioxus => "dioxus", .MuslCross => "musl_cross" } }
+/// These come from the package manager.
+pub fn uses_packages(t: ToolName) -> bool { t == .Base || t == .MuslCross }
+/// The program that must be there.
+priv fn program_of(t: ToolName) -> str { match t { .Base => "git", .Rust => "cargo", .Sccache => "sccache", .Dioxus => "dx", .MuslCross => "musl-gcc" } }
+
+priv fn cargo_home() -> str needs { machine.Places } { "${machine.Places.all().root}/rust/cargo" }
+priv fn rust_env() -> Map<str, str> needs { machine.Places } {
+    let env: Map<str, str> = Map.new()
+    env.insert("RUSTUP_HOME", "${machine.Places.all().root}/rust/rustup")
+    env.insert("CARGO_HOME", cargo_home())
+    env
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }; s.kind is .File }
+
+/// "": it is nowhere.
+priv fn where_is(program: str) -> str needs { machine.Places, std.sys.Fs } {
+    let w = machine.Places.all()
+    for p in ["${w.bin}/$program", "${cargo_home()}/bin/$program"] { if is_file(p) { return p.clone() } }
+    machine.which(program, w.path) catch { _ => "" }
+}
+
+pub fn status_of(t: ToolName) -> ToolStatus needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let path = where_is(program_of(t))
+    if path == "" { return ToolStatus { name: t } }
+    ToolStatus { name: t, installed: true, version: version_at(path), path: .Some(path) }
+}
+
+/// The first line that it says of itself. A broken one says nothing, and is stopped after 10 seconds.
+priv fn version_at(path: str) -> Option<str> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let o = provide { machine.Report.Quiet } { try machine.run(machine.Spec { program: path.clone(), args: ["--version"], env: rust_env(), timeout_ms: 10000, silent: true }) }
+    match o { .Ok(x) => if x.code == .Some(0i32) { first_line(x.stdout()) } else { .None }, .Err(_) => .None }
+}
+pub fn first_line(text: str) -> Option<str> { let all = std.text.lines(text); if all.is_empty() || all[0].trim() == "" { .None } else { .Some(all[0].trim().clone()) } }
+
+priv fn arch() -> str { match std.os.host_cpu() { .Aarch64 => "aarch64", _ => "x86_64" } }
+/// rustup takes the system from the name of its own file. The loader of a system with musl (Alpine) is `/lib/ld-musl-*`.
+priv fn host_triple() -> str needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("/lib") ?? [] { if e.name.starts_with("ld-musl-") { return "${arch()}-unknown-linux-musl" } }
+    "${arch()}-unknown-linux-gnu"
+}
+
+priv fn step(program: str, args: Vec<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let env = rust_env()
+    env.insert("PATH", "${cargo_home()}/bin:${machine.Places.all().path}")
+    let o = machine.run(machine.Spec { program: program.clone(), args: args.clone(), env, timeout_ms: LIMIT_MS, src: "install" })?
+    if o.code == .Some(0i32) { return }
+    if o.cancelled { fail machine.trouble(.Cancelled, "$program was cancelled") }
+    if o.timed_out { fail machine.trouble(.Timeout, "$program did not finish within ${LIMIT_MS / 60000} min") }
+    let said = std.text.lines(o.stderr())
+    fail machine.Trouble { exit_code: o.code, ..machine.trouble(.ProcessFailed, "$program ${std.text.join(args, " ")} failed: ${if said.is_empty() { "" } else { said[said.len() - 1].clone() }}") }
+}
+
+/// What follows once rustup is there: the pinned toolchain, and the two other systems that we build for.
+pub fn rust_steps(arch: str) -> Vec<Vec<str>> {
+    [
+        ["toolchain", "install", RUST, "--profile", "minimal", "-c", "clippy", "-c", "rustfmt", "-c", "llvm-tools"], ["default", RUST],
+        ["target", "add", "--toolchain", RUST, "wasm32-unknown-unknown"], ["target", "add", "--toolchain", RUST, "$arch-unknown-linux-musl"],
+    ]
+}
+
+priv fn install_rust() needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let rustup = "${cargo_home()}/bin/rustup"
+    if !is_file(rustup) {
+        let first = "${cargo_home()}/rustup-init"
+        std.sys.Fs.make_dir_all(cargo_home()) catch { e => fail machine.of_io(cargo_home(), e) }
+        defer drop_quietly(first)
+        get_checked("https://static.rust-lang.org/rustup/dist/${host_triple()}/rustup-init", first)?
+        machine.Disk.set_mode(first, 0o755) catch { e => fail machine.of_io(first, e) }
+        step(first, ["-y", "--no-modify-path", "--default-toolchain", "none"])?
+    }
+    for args in rust_steps(arch()) { step(rustup, args)? }
+}
+
+priv fn install_sccache() needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if (status_of(.Sccache).version ?? "").ends_with(SCCACHE) { return }
+    let name = "sccache-v$SCCACHE-${arch()}-unknown-linux-musl"
+    let archive = "${cargo_home()}/$name.tar.gz"
+    std.sys.Fs.make_dir_all(cargo_home()) catch { e => fail machine.of_io(cargo_home(), e) }
+    defer drop_quietly(archive)
+    get_checked("https://github.com/mozilla/sccache/releases/download/v$SCCACHE/$name.tar.gz", archive)?
+    let packed = std.sys.Fs.read(archive) catch { e => fail machine.of_io(archive, e) }
+    put_program(machine.Places.all().bin, "sccache", from_archive(packed, "sccache", archive)?)?
+}
+
+/// The file with this name out of a `.tar.gz`.
+pub fn from_archive(packed: Vec<u8>, name: str, at: str) -> Vec<u8> fails { machine.Trouble } {
+    let plain = std.compress.gzip.decompress(packed.view_of(), 1073741824) catch { _ => fail machine.internal("$at: it cannot be unpacked") }
+    let r = tar.Reader.new()
+    r.push(plain.view_of())
+    r.finish()
+    let out: Vec<u8> = []
+    let (inside, found) = (false, false)
+    while !found {
+        let next = r.next() catch { _ => fail machine.internal("$at: it cannot be read") }
+        match next {
+            .Entry { header } => { inside = header.kind is .Regular && (header.path == name || header.path.ends_with("/$name")) }
+            .Data { at: from, len } => if inside { for b in r.buffer()[from..from + len] { out.push(b) } }
+            .EntryEnd => { found = inside }
+            _ => break,
+        }
+    }
+    if !found { fail machine.internal("$at: holds no $name") }
+    out
+}
+
+/// In one step: whoever runs the old one goes on with it.
+pub fn put_program(dir: str, name: str, bytes: Vec<u8>) needs { machine.Disk, std.sys.Fs } fails { machine.Trouble } {
+    let (new, to) = ("$dir/.$name.new", "$dir/$name")
+    std.sys.Fs.make_dir_all(dir) catch { e => fail machine.of_io(dir, e) }
+    errdefer drop_quietly(new)
+    std.sys.Fs.write(new, bytes) catch { e => fail machine.of_io(new, e) }
+    machine.Disk.set_mode(new, 0o755) catch { e => fail machine.of_io(new, e) }
+    let is = std.sys.Fs.read(new) catch { e => fail machine.of_io(new, e) }
+    if sha256_of(is.view_of()) != sha256_of(bytes.view_of()) { fail machine.internal("$new: sha256 ${sha256_of(is.view_of())}, expected ${sha256_of(bytes.view_of())}") }
+    std.sys.Fs.rename(new, to) catch { e => fail machine.of_io(to, e) }
+}
+
+priv fn install_dioxus() needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if (status_of(.Dioxus).version ?? "").contains(DIOXUS) { return }
+    let cargo = where_is("cargo")
+    if cargo == "" { fail machine.trouble(.ToolMissing, "dx compiles with cargo: install the rust tool first") }
+    step(cargo, ["install", "dioxus-cli", "--version", DIOXUS, "--locked", "--force"])?
+}
+
+priv fn add_packages(names: Vec<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let r = sal.package.apply(.Install, names)?
+    if !r.failed.is_empty() { fail machine.trouble(.ProcessFailed, "packages failed: ${std.json.encode(r.failed)}") }
+}
+
+/// Does nothing where the pinned version is there already.
+pub fn install_tool(t: ToolName) -> ToolStatus needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    match t {
+        .Base => add_packages(["curl", "git", "git-lfs", "jq", "rsync", "unzip"])?, .Rust => install_rust()?, .Sccache => install_sccache()?,
+        .Dioxus => install_dioxus()?, .MuslCross => add_packages(["musl-tools"])?,
+    }
+    status_of(t)
+}

@@ -1,0 +1,381 @@
+/// What uses the disk: the home (and the root of the Hero and the temp folder, when they lie outside it) is measured a
+/// minute after the start, then every hour, and when somebody asks. The last measurement and the ones before it are in
+/// `space.json` in the folder of the service, so each folder says how much it grew. It counts blocks as `du` does: a file
+/// with two names once, no other file system, no link followed.
+namespace sal.system
+
+/// Folders are kept from this size on, and so deep below the place that is measured.
+priv const KEEP_BYTES: u64 = 20971520
+priv const KEEP_DEPTH: u64 = 6
+/// In the history only from this size on.
+priv const HISTORY_BYTES: u64 = 52428800
+priv const EVERY_S: i64 = 3600
+/// Folders that could not be read, as many as are named.
+priv const BLIND_MOST: u64 = 2000
+priv const WALKERS: u64 = 4
+
+/// Who makes a folder that it can make again leaves one of these in it.
+priv const MARKERS: Vec<str> = ["CACHEDIR.TAG", ".rustc_info.json"]
+
+@derive(std.Json, std.Copy) pub struct Dir { pub bytes: u64 = 0, pub files: u64 = 0, pub marker: bool = false }
+@derive(std.Json) pub struct Snapshot { pub at: i64, pub sizes: Map<str, u64> = Map.new(), pub blind: Vec<str> = [], pub v: u32 = 0 }
+/// The file.
+@derive(std.Json) pub struct Measured {
+    pub at: i64 = 0, pub took_s: u64 = 0, pub unreadable: u64 = 0, pub dirs: Map<str, Dir> = Map.new(), pub blind: Vec<str> = [], pub v: u32 = 0,
+    /// The oldest first.
+    pub snapshots: Vec<Snapshot> = [],
+}
+
+priv fn measured_file() -> str needs { machine.Places } { "${machine.Places.all().own}/space.json" }
+pub fn read_measured() -> Measured needs { machine.Places, std.sys.Fs } { std.json.decode<Measured>(text_of(measured_file())) catch { _ => Measured {} } }
+priv fn write_measured(m: Measured) needs { machine.Places, std.sys.Fs } { std.sys.Fs.write_atomic(measured_file(), std.bytes.of_str(std.json.encode(m))) ?? () }
+
+/// The places that matter here. They come from the environment, so they are read once and handed on.
+pub struct Ground { pub home: str, pub hero: Vec<(str, str)>, pub build: str, pub cache: str, pub temp: str, pub roots: Vec<str> }
+
+pub fn from_env(env: Vec<str>, name: str) -> str { for x in env { if x.starts_with("$name=") { return x[name.len() + 1..x.len()].clone() } }; "" }
+
+pub fn ground_of(w: machine.Where, temp: str) -> Ground {
+    let cache = from_env(w.env, "XDG_CACHE_HOME")
+    let roots: Vec<str> = [w.home.clone()]
+    for p in [w.root.clone(), temp.clone()] { let inside = false; for r in roots { inside = inside || lies_in(p, r) }; if !inside { roots.push(p.clone()) } }
+    Ground { home: w.home.clone(), hero: [("Hero", w.root.clone()), ("Hero code", w.code.clone()), ("Hero data", w.var.clone()), ("Hero builds", w.build.clone())], build: w.build.clone(), cache: if cache.starts_with("/") { cache } else { "${w.home}/.cache" }, temp: temp.clone(), roots }
+}
+pub fn ground() -> Ground needs { machine.Places, std.sys.Fs } {
+    let w = machine.Places.all()
+    let temp = from_env(w.env, "TMPDIR")
+    if temp == "" { temp = "/tmp" }
+    while temp.len() > 1 && temp.ends_with("/") { temp = temp[0..temp.len() - 1].clone() }
+    let real = std.sys.Fs.read_link(temp) ?? temp.clone()
+    let g = ground_of(w, if real.starts_with("/") { real } else { temp })
+    g.roots = [r.clone() for r in g.roots if std.sys.Fs.exists(r) ?? false]
+    g
+}
+
+/// ------------------------------------------------------------------ the walk
+/// What one walker saw.
+struct Walked { keep: Map<str, Dir> = Map.new(), unreadable: u64 = 0, blind: Vec<str> = [] }
+
+/// One name in a folder.
+priv struct Item { path: str, is_dir: bool, bytes: u64, dev: u64, ino: u64, links: u64, is_marker: bool }
+
+priv fn item_at(dir: str, name: str) -> Option<Item> needs { std.os.Libc } {
+    let path = machine.below(dir, name)
+    let st = std.sys.zero_stat()
+    if std.os.lstat_code(path, mut st) != 0 { return .None }
+    let kind = std.sys.stat_mode(st) & 0o170000
+    .Some(Item { path, is_dir: kind == 0o040000, bytes: std.sys.stat_blocks(st).to_u64() * 512, dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), links: if kind == 0o120000 { 1 } else { std.sys.stat_nlink(st) }, is_marker: MARKERS.contains(name) })
+}
+
+/// True the first time that this file is seen, under whichever of its names.
+priv fn is_first(seen: std.sync.Mutex<Map<(u64, u64), bool>>, i: Item) -> bool { i.links <= 1 || seen.with { mut all => if all.contains((i.dev, i.ino)) { false } else { all.insert((i.dev, i.ino), true); true } } }
+
+/// The bytes and files below a folder, all on the device `dev`.
+priv fn walk(mut w: Walked, dir: str, dev: u64, depth: u64, seen: std.sync.Mutex<Map<(u64, u64), bool>>) -> (u64, u64) needs { std.sys.Fs, std.os.Libc } {
+    if std.tasks.scope_cancelled() { return (0, 0) }
+    let names = std.sys.Fs.list_lossless(dir) catch { _ => { w.unreadable += 1; if w.blind.len() < BLIND_MOST { w.blind.push(dir.clone()) }; return (0, 0) } }
+    let (bytes, files, marker) = (0u64, 0u64, false)
+    let below: Vec<str> = []
+    for e in names.entries {
+        let .Some(i) = item_at(dir, e.name) else { continue }
+        if i.is_dir { bytes += i.bytes; if i.dev == dev { below.push(i.path.clone()) }; continue }
+        marker = marker || i.is_marker
+        if is_first(seen, i) { bytes += i.bytes; files += 1 }
+    }
+    for d in below { let (b, f) = walk(mut w, d, dev, depth + 1, seen); bytes += b; files += f }
+    if depth <= KEEP_DEPTH && (bytes >= KEEP_BYTES || depth == 0) { w.keep.insert(dir.clone(), Dir { bytes, files, marker }) }
+    (bytes, files)
+}
+
+/// A folder right below one of the roots.
+priv struct Part { path: str, dev: u64, root: u64 }
+/// What the walkers of one measurement share.
+priv struct Shared { parts: Vec<Part>, tops: Vec<Dir>, all: Walked }
+
+priv fn one_walker(work: std.sync.Mutex<Shared>, seen: std.sync.Mutex<Map<(u64, u64), bool>>) needs { std.sys.Fs, std.os.Libc } {
+    let w = Walked {}
+    while !std.tasks.scope_cancelled() {
+        let next: Option<Part> = work.with { mut s => let p: Option<Part> = try s.parts.pop(); p }
+        let .Some(p) = next else { break }
+        let (b, f) = walk(mut w, p.path, p.dev, 1, seen)
+        work.with { mut s => s.tops[p.root].bytes += b; s.tops[p.root].files += f }
+    }
+    work.with { mut s => for (k, d) in w.keep.entries() { s.all.keep.insert(k.clone(), d) }; s.all.unreadable += w.unreadable; for b in w.blind { s.all.blind.push(b.clone()) } }
+}
+
+/// The folders right below each root, and what lies in the root itself.
+priv fn first_parts(roots: Vec<str>) -> Shared needs { std.sys.Fs, std.os.Libc } {
+    let s = Shared { parts: [], tops: [], all: Walked {} }
+    for r in roots {
+        let top = Dir {}
+        let own = item_at(r, "")
+        let names = std.sys.Fs.list_lossless(r) catch { _ => { s.all.unreadable += 1; s.all.blind.push(r.clone()); s.tops.push(top); continue } }
+        for e in names.entries {
+            let .Some(i) = item_at(r, e.name) else { continue }
+            top.bytes += i.bytes
+            if !i.is_dir { top.files += 1; top.marker = top.marker || i.is_marker; continue }
+            if own is .Some(o) && o.dev == i.dev { s.parts.push(Part { path: i.path.clone(), dev: i.dev, root: s.tops.len() }) }
+        }
+        s.tops.push(top)
+    }
+    s
+}
+
+/// All of the roots. In the background one walker does it: that leaves the disk to others. None: the service stops.
+priv fn measure(roots: Vec<str>, background: bool) -> Option<Walked> needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let work = std.sync.Mutex.new(first_parts(roots))
+    let none: Map<(u64, u64), bool> = Map.new()
+    let seen = std.sync.Mutex.new(move none)
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..(if background { 1u64 } else { WALKERS }) { all.push_linear(fork { one_walker(work, seen) }) }
+        for t in move all { std.tasks.Task.join_ok(move t) }
+    }
+    let _ = std.sync.Mutex.into_inner(move seen)
+    let done = std.sync.Mutex.into_inner(move work)
+    if std.tasks.scope_cancelled() { return .None }
+    let out = done.all.clone()
+    for i in 0..roots.len() { out.keep.insert(roots[i].clone(), done.tops[i]) }
+    .Some(out)
+}
+
+/// All of the last 3 hours, one an hour for 2 days, one a day for 14 days.
+pub fn thin_snapshots(all: Vec<Snapshot>, now: i64) -> Vec<Snapshot> {
+    let taken: Map<(u8, i64), bool> = Map.new()
+    let out: Vec<Snapshot> = []
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let age = now - all[i].at
+        if age >= 14 * 86400 { continue }
+        let slot = if age < 3 * 3600 { (0u8, all[i].at) } else if age < 2 * 86400 { (1u8, all[i].at / 3600) } else { (2u8, all[i].at / 86400) }
+        if !taken.contains(slot) { taken.insert(slot, true); out.push(all[i].clone()) }
+    }
+    out.reverse()
+    out
+}
+
+/// The new measurement in place of the last one, which goes to the history.
+pub fn Measured.replace(mut m: Measured, w: Walked, now: i64, took_s: u64) {
+    if m.at > 0 {
+        let sizes: Map<str, u64> = Map.new()
+        for (p, d) in m.dirs.entries() { if d.bytes >= HISTORY_BYTES { sizes.insert(p.clone(), d.bytes) } }
+        m.snapshots.push(Snapshot { at: m.at, sizes, blind: m.blind.clone(), v: m.v })
+        m.snapshots = thin_snapshots(m.snapshots, now)
+    }
+    m.at = now
+    m.took_s = took_s
+    m.unreadable = w.unreadable
+    m.blind = w.blind.slice(0, std.num.min(w.blind.len(), BLIND_MOST))
+    m.v = 1
+    m.dirs = w.keep.clone()
+}
+
+/// Until the server stops.
+priv fn keep_measuring() needs { sal.engine.Engine, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let last = read_measured().at
+    let first = last == 0
+    let started = sal.engine.now_s()
+    let due = if !first && started - last < EVERY_S { last + EVERY_S } else { started + 60 }
+    while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) {
+        let now = sal.engine.now_s()
+        let asked = false
+        sal.engine.Engine.watched() { mut w => asked = w.asked; if asked || now >= due { w.asked = false; w.measuring = .Some(now) } }
+        if !asked && now < due { continue }
+        let begun = std.sys.Clock.now()
+        // The first one ever, and one that somebody waits for, may take what it can get.
+        let found = measure(ground().roots, !asked && !first)
+        if found is .Some(w) {
+            let m = read_measured()
+            m.replace(w, sal.engine.now_s(), (std.sys.Clock.now() - begun) / 1000000000)
+            write_measured(m)
+            first = false
+        }
+        sal.engine.Engine.watched() { mut w => w.measuring = .None }
+        due = sal.engine.now_s() + EVERY_S
+    }
+}
+
+/// ------------------------------------------------------------------ the report
+/// The measured folders, and for each the ones right below it, the largest first.
+pub struct Sizes { pub dirs: Map<str, Dir>, pub below: Map<str, Vec<str>> }
+
+pub fn sizes_of(dirs: Map<str, Dir>) -> Sizes {
+    let paths = dirs.keys()
+    paths.sort()
+    let below: Map<str, Vec<str>> = Map.new()
+    for p in paths { let up = machine.folder_of(p); if up != p { below.push_entry(up, p.clone()) } }
+    below.for_each_mut() { _, mut v => v.sort_by { a, b => size_in(dirs, b).cmp(size_in(dirs, a)) } }
+    Sizes { dirs: dirs.clone(), below }
+}
+priv fn size_in(dirs: Map<str, Dir>, path: str) -> u64 { if dirs.lookup(path) is .Some(d) { d.bytes } else { 0 } }
+fn Sizes.children(s: Sizes, path: str) -> Vec<str> { s.below.lookup(path) ?? [] }
+
+/// A path of the Hero itself, or a folder that holds one, or the home.
+priv fn holds_hero(g: Ground, path: str) -> bool {
+    if lies_in(g.home, path) { return true }
+    for (_, p) in g.hero { if lies_in(p, path) { return true } }
+    false
+}
+
+priv fn has_marker(dir: str) -> bool needs { std.sys.Fs } { for m in MARKERS { if std.sys.Fs.exists("$dir/$m") ?? false { return true } }; false }
+
+pub fn kind_of(g: Ground, dirs: Map<str, Dir>, path: str) -> SpaceKind needs { std.sys.Fs } {
+    if holds_hero(g, path) { return .Hero }
+    // A mark in it, or in a folder above it.
+    let at = path.clone()
+    while at != "" {
+        if if dirs.lookup(at) is .Some(d) { d.marker } else { has_marker(at) } { return .Build }
+        if at == g.home || at == "/" { break }
+        at = machine.folder_of(at)
+    }
+    if lies_in(path, g.build) { .Build } else if path != g.cache && lies_in(path, g.cache) { .Cache } else if path != g.temp && lies_in(path, g.temp) { .Temp } else { .Files }
+}
+pub fn can_be_made_again(k: SpaceKind) -> bool { match k { .Build | .Cache | .Temp => true, _ => false } }
+
+/// Whether a path holds, or lies in, a folder that could not be read.
+priv fn is_blind(blind: Vec<str>, path: str) -> bool { for b in blind { if lies_in(b, path) || lies_in(path, b) { return true } }; false }
+
+/// How much more than in an older measurement. None: one of the two did not see all of it.
+priv fn growth(old: Option<Snapshot>, blind: Vec<str>, path: str, bytes: u64) -> Option<i64> {
+    let .Some(s) = old else { return .None }
+    if s.v == 0 || is_blind(s.blind, path) || is_blind(blind, path) { return .None }
+    .Some(bytes.to_i64() - (s.sizes.lookup(path) ?? 0).to_i64())
+}
+
+/// The one nearest to so many seconds before, and at least `least` before.
+pub fn nearest(all: Vec<Snapshot>, at: i64, ago: i64, least: i64) -> Option<Snapshot> {
+    let (best, far): (Option<Snapshot>, i64) = (.None, std.i64.MAX)
+    for s in all { let d = ((at - s.at) - ago).abs(); if at - s.at >= least && d < far { far = d; best = .Some(s.clone()) } }
+    best
+}
+
+/// All that a report is made from.
+struct Reading { g: Ground, sizes: Sizes, hour: Option<Snapshot>, day: Option<Snapshot>, blind: Vec<str> }
+
+fn Reading.entry(r: Reading, path: str) -> SpaceEntry needs { std.sys.Fs } {
+    let d = r.sizes.dirs.lookup(path) ?? Dir {}
+    let kind = kind_of(r.g, r.sizes.dirs, path)
+    let name = machine.name_of(path)
+    SpaceEntry { path: path.clone(), name: if name == "" { path.clone() } else { name }, bytes: d.bytes, files: d.files, regenerable: can_be_made_again(kind), kind, grew_hour: growth(r.hour, r.blind, path, d.bytes), grew_day: growth(r.day, r.blind, path, d.bytes) }
+}
+
+/// Where the space really is: a large folder is followed down into its large folders. It is named itself when it has none,
+/// when it can go as a whole, or when much is left beside them.
+fn Reading.drill(r: Reading, root: str, floor: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    for p in r.sizes.children(root) {
+        let bytes = size_in(r.sizes.dirs, p)
+        if bytes < floor { break }
+        let large = [k.clone() for k in r.sizes.children(p) if size_in(r.sizes.dirs, k) >= floor]
+        if large.is_empty() || can_be_made_again(kind_of(r.g, r.sizes.dirs, p)) { out.push(p.clone()); continue }
+        r.drill(p, floor, mut out)
+        let under: u64 = 0
+        for k in large { under += size_in(r.sizes.dirs, k) }
+        if grown(bytes, under) >= std.num.max(floor, bytes / 3) { out.push(p.clone()) }
+    }
+}
+
+priv const GREW_FLOOR: i64 = 67108864
+
+priv fn Reading.up(r: Reading, p: str) -> i64 { growth(r.hour, r.blind, p, size_in(r.sizes.dirs, p)) ?? 0 }
+
+/// What grew in the last hour: followed down while one folder has most of it.
+fn Reading.grew(r: Reading) -> Vec<SpaceEntry> needs { std.sys.Fs } {
+    let out: Vec<SpaceEntry> = []
+    if r.hour is .None { return out }
+    let left = r.g.roots.clone()
+    while !left.is_empty() {
+        let at = left[left.len() - 1].clone()
+        left.truncate(left.len() - 1)
+        for p in r.sizes.children(at) {
+            let more = r.up(p)
+            if more < GREW_FLOOR { continue }
+            let best: i64 = 0
+            for q in r.sizes.children(p) { best = std.num.max(best, r.up(q)) }
+            if best * 10 >= more * 6 { left.push(p.clone()) } else { out.push(r.entry(p)) }
+        }
+    }
+    out.sort_by { a, b => (b.grew_hour ?? 0).cmp(a.grew_hour ?? 0) }
+    out.truncate(8)
+    out
+}
+
+/// `volumes` and `room_ago` come from the samples of the machine.
+pub fn report_of(m: Measured, g: Ground, volumes: Vec<Volume>, room_ago: Option<u64>, measuring: Option<i64>) -> SpaceReport needs { std.sys.Fs } {
+    let before: Option<Snapshot> = if m.snapshots.is_empty() { .None } else { .Some(m.snapshots[m.snapshots.len() - 1].clone()) }
+    // Without one of an hour ago, the one before.
+    let hour = nearest(m.snapshots, m.at, 3600, 2400)
+    let r = Reading { g: g.clone(), sizes: sizes_of(m.dirs), hour: if hour is .Some(_) { hour } else { before }, day: nearest(m.snapshots, m.at, 86400, 64800), blind: m.blind.clone() }
+    let named: Vec<(str, str)> = [("Home", g.home.clone())]
+    for x in g.hero { named.push(x.clone()) }
+    named.push(("Caches", g.cache.clone()))
+    named.push(("Temp", g.temp.clone()))
+    let places: Vec<SpacePlace> = []
+    for (label, p) in named {
+        if !m.dirs.contains(p) { continue }
+        let below = r.sizes.children(p)
+        below.truncate(8)
+        places.push(SpacePlace { label: label.clone(), entry: r.entry(p), children: [r.entry(c) for c in below] })
+    }
+    let total: u64 = 0
+    for x in g.roots { total += size_in(m.dirs, x) }
+    let large: Vec<str> = []
+    for x in g.roots { r.drill(x, std.num.max(total / 200, 268435456), mut large) }
+    large.sort_by { a, b => size_in(m.dirs, b).cmp(size_in(m.dirs, a)) }
+    large.truncate(15)
+    let room: Option<u64> = .None
+    for v in volumes { if room is .None && v.holds.contains("home") { room = .Some(v.available) } }
+    SpaceReport {
+        at: rpcbin.Time { secs: m.at }, took_ms: m.took_s * 1000, scanning: measuring is .Some(_), started_at: if measuring is .Some(t) { .Some(rpcbin.Time { secs: t }) } else { .None },
+        volumes: volumes.clone(), places, largest: [r.entry(p) for p in large], grew: r.grew(), unreadable: m.unreadable,
+        free_hour: if room is .Some(a) && room_ago is .Some(b) { .Some(a.to_i64() - b.to_i64()) } else { .None },
+    }
+}
+
+/// ------------------------------------------------------------------ freeing up
+/// The only places in which something is ever removed to free space: the builds, the caches and the temp folder. What a
+/// caller names must lie inside one of them, and is never one of them itself. A mark such as `CACHEDIR.TAG` elsewhere is
+/// not enough: anybody can put one in a folder.
+pub fn is_cleanable(g: Ground, path: str) -> bool {
+    for place in [g.build.clone(), g.cache.clone(), g.temp.clone()] { if place != "" && place != "/" && path != place && lies_in(path, place) { return true } }
+    false
+}
+
+/// Whether this folder may go to free space, and why not.
+pub fn check_free(path: str) needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let st = std.sys.Fs.lstat(path) catch { e => fail machine.of_io(path, e) }
+    if !(st.kind is .Dir) { fail machine.invalid("$path is not a folder") }
+    let g = ground()
+    let kind = kind_of(g, read_measured().dirs, path)
+    if kind is .Hero { fail machine.trouble(.Forbidden, "$path is a Hero path or holds one: it is not removed to free space") }
+    if !can_be_made_again(kind) { fail machine.trouble(.Forbidden, "$path holds files that cannot be made again: only build output, caches and temp folders are removed to free space") }
+    if path == g.cache || path == g.temp { fail machine.trouble(.Forbidden, "$path is the system's own folder: remove what is in it instead") }
+    if !is_cleanable(g, path) { fail machine.trouble(.Forbidden, "$path is not in the builds, the caches or the temp folder: only what is in one of them is removed to free space") }
+}
+
+/// The kept measurement without a folder that is gone.
+pub fn Measured.without(mut m: Measured, path: str, bytes: u64, files: u64) {
+    for p in m.dirs.keys() { if lies_in(p, path) { let _ = m.dirs.remove(p) } }
+    let up = machine.folder_of(path)
+    while up != "" {
+        let _ = m.dirs.modify(up) { mut d => d.bytes = grown(d.bytes, bytes); d.files = grown(d.files, files) }
+        if up == "/" { break }
+        up = machine.folder_of(up)
+    }
+}
+
+/// `policy` is that of the service: a denied place inside the folder stops it before anything is gone.
+pub fn free(path: str, policy: machine.Policy) -> FreeResult needs { machine.Disk, machine.Report, machine.Places, std.sys.Fs, std.os.Libc } fails { machine.Trouble } {
+    check_free(path)?
+    let none: Map<(u64, u64), bool> = Map.new()
+    let seen = std.sync.Mutex.new(move none)
+    let own = item_at(path, "")
+    let (bytes, files) = walk(mut Walked {}, path, if own is .Some(i) { i.dev } else { 0 }, KEEP_DEPTH + 1, seen)
+    let _ = std.sync.Mutex.into_inner(move seen)
+    machine.go_on()?
+    let _ = machine.remove(policy, path, true, false)?
+    let m = read_measured()
+    m.without(path, bytes, files)
+    write_measured(m)
+    FreeResult { path: path.clone(), freed: bytes, files }
+}

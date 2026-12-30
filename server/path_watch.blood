@@ -1,0 +1,78 @@
+/// Tells who follows it what changes below a path. Each watch is a task of its own, and ends when nobody listens any more.
+namespace sal.path
+
+/// Somebody who wants to follow a path, and is not served yet.
+pub struct WatchAsk { pub topic: str, pub path: str, pub policy: machine.Policy, pub since_ms: u64 }
+
+@derive(std.Json) priv struct Watching { path: str }
+@derive(Copy, std.Json) priv struct Lagged { skipped: u64 }
+
+/// So many at once: each needs a task, and marks in the system for each folder.
+priv const WATCHES: u64 = 64
+
+pub fn follow_path(path: str) -> rpcbin.Follow needs { sal.engine.Engine, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    if !machine.is_there(path) { fail sal.engine.fault(machine.missing("$path does not exist")) }
+    let ask = WatchAsk { topic: sal.engine.new_id("path"), path: path.clone(), policy: sal.engine.policy(), since_ms: sal.engine.now_ms() }
+    let topic = ask.topic.clone()
+    let full = false
+    sal.engine.Engine.watched() { mut w => if w.watches >= WATCHES { full = true } else { w.watches += 1; w.asks.push(ask.clone()) } }
+    if full { fail sal.engine.fault(machine.conflict("$WATCHES paths are watched already")) }
+    rpcbin.Follow { topic }
+}
+
+priv fn kind_of(k: watch.Kind) -> PathChangeKind { match k { .Create => .Create, .Update => .Modify, .Delete => .Remove } }
+
+/// The path as the caller asked for it, for one that is seen: of a file we watch its folder, and tell only of itself.
+pub fn shown_change(asked: str, root: str, is_file: bool, seen: str) -> Option<str> {
+    if is_file { return if seen == asked { .Some(asked.clone()) } else { .None } }
+    if seen == root { return .Some(asked.clone()) }
+    if seen.starts_with("$root/") { .Some("$asked${seen[root.len()..seen.len()]}") } else { .None }
+}
+
+priv fn may_tell(p: machine.Policy, path: str) -> bool needs { std.sys.Fs } { p.admits(path, .Read) && p.admits(machine.leads_to(path), .Read) }
+
+priv fn serve_one(a: WatchAsk) needs { sal.engine.Engine, sal.engine.Audience, rpcbin.Live, machine.Disk, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let is_file = !machine.is_dir(a.path)
+    let root = if is_file { machine.folder_of(a.path) } else { a.path.clone() }
+    let w = watch.Watch.open(watch.Config { ignore: [], coalesce_ms: 50, gitignore: false })?
+    if w.attach(root) is .None { rpcbin.Live.publish(a.topic, "path.lagged", std.json.encode(Lagged { skipped: 0 })) }
+    let told = false
+    while (try std.tasks.sleep(std.time.millis(1))) is .Ok(_) {
+        let heard = sal.engine.Audience.hears(a.topic)
+        if !heard && sal.engine.now_ms() >= a.since_ms + sal.engine.COMES_MS { break }
+        // Said once somebody is there: from then on nothing is missed.
+        if heard && !told { told = true; rpcbin.Live.publish(a.topic, "path.watching", std.json.encode(Watching { path: a.path.clone() })) }
+        let found: Vec<watch.Event> = []
+        let _ = w.next_batch(mut found, 200) catch { _ => break }
+        for e in found {
+            let .Some(path) = shown_change(a.path, root, is_file, e.path) else { continue }
+            if !may_tell(a.policy, path) { continue }
+            rpcbin.Live.publish(a.topic, "path.change", std.json.encode(PathChange { path: path.clone(), kind: kind_of(e.kind), at: rpcbin.Time { secs: sal.engine.now_s() } }))
+        }
+        let lost: Vec<watch.Overflow> = []
+        if w.take_overflow(mut lost) > 0 { rpcbin.Live.publish(a.topic, "path.lagged", std.json.encode(Lagged { skipped: lost.len() })) }
+    }
+    watch.Watch.close(move w)
+}
+
+priv fn serve() needs { sal.engine.Engine, sal.engine.Audience, rpcbin.Live, machine.Disk, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let mine: Option<WatchAsk> = .None
+    sal.engine.Engine.watched() { mut w => mine = try w.asks.pop() }
+    let .Some(a) = mine else { return }
+    serve_one(a) catch { e => sal.engine.tell(.Warning, "sal.path", "cannot watch ${a.path}: ${e.kind}", []) }
+    sal.engine.Engine.watched() { mut w => w.watches -= 1 }
+}
+
+/// Starts a task for each who asks. Until the server stops.
+pub fn watch_paths() needs { sal.engine.Engine, sal.engine.Audience, rpcbin.Live, machine.Disk, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while (try std.tasks.sleep(std.time.millis(50))) is .Ok(_) {
+            let waiting: u64 = 0
+            sal.engine.Engine.watched() { mut w => waiting = w.asks.len() }
+            // Each task takes one of them for itself.
+            if waiting > 0 { all.push_linear(fork { serve() }) }
+        }
+        for t in move all { std.tasks.Task.cancel(move t) }
+    }
+}

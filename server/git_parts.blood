@@ -1,0 +1,171 @@
+/// What hangs on a repository: linked work trees, submodules, notes and stashes.
+namespace sal.git
+
+/// Reads `git worktree list --porcelain -z`: lines, and an empty one behind each work tree.
+pub fn worktrees_of(text: str) -> Vec<GitWorktree> {
+    let out: Vec<GitWorktree> = []
+    let one = GitWorktree { path: "" }
+    for l in text.split("\0") {
+        if l == "" { if one.path != "" { out.push(one.clone()) }; one = GitWorktree { path: "" }; continue }
+        if l.starts_with("worktree ") { one.path = l[9..l.len()].clone() }
+        else if l.starts_with("HEAD ") { one.head = if l.ends_with(" $NO_ID") { "" } else { l[5..l.len()].clone() } }
+        else if l.starts_with("branch ") { one.branch = .Some(short_ref(l[7..l.len()].clone())) }
+        else if l == "bare" { one.bare = true }
+        else if l == "detached" { one.detached = true }
+        else if l == "locked" || l.starts_with("locked ") { one.locked = true }
+    }
+    out
+}
+
+/// The main one first, then by path. One whose folder is gone is only a path.
+pub fn Repo.worktrees(r: Repo) -> Vec<GitWorktree> needs { Tools } fails { machine.Trouble } {
+    let all = worktrees_of(r.ask(["worktree", "list", "--porcelain", "-z"])?)
+    let out: Vec<GitWorktree> = []
+    for i in 1..std.num.max(all.len(), 1) {
+        let w = all[i].clone()
+        if !exists("${w.path}/.git") { w = GitWorktree { path: w.path.clone(), locked: w.locked } }
+        out.push(w)
+    }
+    out.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    let first = all[0].clone()
+    if first.bare {
+        let head = r.main_head()?
+        first.head = head.0
+        first.branch = head.1.clone()
+        first.detached = head.1 is .None
+    }
+    let whole: Vec<GitWorktree> = [first]
+    whole.append_cloned(out)
+    whole
+}
+/// Of a repository without files git does not say where HEAD is.
+priv fn Repo.main_head(r: Repo) -> (str, Option<str>) needs { Tools } fails { machine.Trouble } {
+    let link = start(Run { args: ["symbolic-ref", "--quiet", "HEAD"], cwd: r.common.clone(), place: ["--git-dir=${r.common}"] })?
+    let id = start(Run { args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd: r.common.clone(), place: ["--git-dir=${r.common}"] })?
+    (id.text().trim(), if link.is_good() { .Some(short_ref(link.text().trim())) } else { .None })
+}
+
+pub fn Repo.stashes(r: Repo) -> Vec<GitStashEntry> needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let out: Vec<GitStashEntry> = []
+    for e in r.reflog("refs/stash") { out.push(GitStashEntry { index: out.len().to_u32(), stash_ref: "stash@{${out.len()}}", message: e.message.clone(), branch: stash_branch(e.message) }) }
+    out
+}
+pub fn stash_branch(message: str) -> Option<str> {
+    for p in ["WIP on ", "On "] { if message.starts_with(p) { return filled(message[p.len()..message.len()].clone().splitn(":", 2)[0]).map { move t => t.trim() } } }
+    .None
+}
+
+pub fn notes_ref(name: Option<str>) -> Option<str> {
+    let .Some(raw) = some(name) else { return .None }
+    let n = raw.trim()
+    .Some(if n.starts_with("refs/") { n } else if n.starts_with("notes/") { "refs/$n" } else { "refs/notes/$n" })
+}
+pub fn Repo.notes_at(r: Repo, name: Option<str>) -> str needs { Tools } fails { machine.Trouble } { notes_ref(name) ?? r.config("core.notesRef")? ?? "refs/notes/commits" }
+
+/// A note is a file named after its commit, with folders between the letters when there are many.
+pub fn Repo.notes(r: Repo, at: str) -> Vec<GitNote> needs { Tools } fails { machine.Trouble } {
+    if !r.has_ref(at)? { return [] }
+    let files = [e.clone() for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", at.clone()])?) if e.kind == "blob" && e.path.replace("/", "").len() == 40]
+    let out: Vec<GitNote> = []
+    let i: u64 = 0
+    for o in r.objects([f.id.clone() for f in files])? { out.push(GitNote { commit: files[i].path.replace("/", ""), note_id: files[i].id.clone(), text: std.text.from_utf8_lossy(o.2.view_of()) }); i += 1 }
+    out.sort_by { a, b => std.text.cmp(a.commit, b.commit) }
+    out
+}
+pub fn Repo.note(r: Repo, rev: str, name: Option<str>) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let id = r.need_commit(rev)?
+    for n in r.notes(r.notes_at(name)?)? { if n.commit == id { return .Some(n.text.clone()) } }
+    .None
+}
+pub fn note_set(q: GitNoteSetReq) -> str needs { Tools } fails { machine.Trouble } {
+    name_ok("rev", q.rev)?
+    let r = open(q.at)?
+    r.locked(q.lease) { => r.note_put(q)? }?
+}
+priv fn Repo.note_put(r: Repo, q: GitNoteSetReq) -> str needs { Tools } fails { machine.Trouble } {
+    let id = r.need_commit(q.rev)?
+    let at = r.notes_at(q.notes_ref)?
+    let committer = r.committer(q.author)?
+    let author = if q.author is .Some(a) { timed(a) } else { committer.clone() }
+    if !(q.force ?? false) && r.note(q.rev, q.notes_ref)? is .Some(_) { fail machine.invalid("${q.rev} already has a note (set force to replace it)") }
+    r.need_ref_name(at)?
+    let blob = r.write_object("blob", q.text)?
+    r.run_with(["notes", "--ref=$at", "add", "--force", "-C", blob.clone(), id], signed_by(author, committer))?.must()?
+    blob
+}
+/// The names of who does it, as git reads them.
+pub fn signed_by(author: GitPerson, committer: GitPerson) -> Map<str, str> {
+    let env: Map<str, str> = Map.new()
+    for (who, p) in [("AUTHOR", author.clone()), ("COMMITTER", committer.clone())] {
+        env.insert("GIT_${who}_NAME", p.name.clone())
+        env.insert("GIT_${who}_EMAIL", p.email.clone())
+        env.insert("GIT_${who}_DATE", "@${p.time.unwrap_or(rpcbin.Time { secs: 0 }).secs} ${zone_of(p.offset ?? 0)}")
+    }
+    env
+}
+pub fn Repo.note_remove(r: Repo, rev: str, name: Option<str>) -> bool needs { Tools } fails { machine.Trouble } {
+    if r.note(rev, name)? is .None { return false }
+    let who = r.committer(.None)?
+    r.run_with(["notes", "--ref=${r.notes_at(name)?}", "remove", r.need_commit(rev)?], signed_by(who, who))?.must()?
+    true
+}
+
+pub fn Repo.submodules(r: Repo) -> Vec<GitSubmodule> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<GitSubmodule> = []
+    if r.bare || !exists("${r.root}/.gitmodules") { return out }
+    for p in start(Run { args: ["config", "--null", "--file", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|url|branch)$$"], cwd: r.root.clone() })?.parts() {
+        let kv = p.splitn("\n", 2)
+        let dot = kv[0].rfind(".") catch { _ => continue }
+        if kv.len() < 2 || dot < 11 { continue }
+        let name = kv[0][10..dot].clone()
+        let at = out.find_index { m => m.name == name } ?? { out.push(GitSubmodule { name: name.clone(), path: name.clone(), url: "" }); out.len() - 1 }
+        match kv[0][dot + 1..kv[0].len()] { "path" => { out[at].path = kv[1].clone() }, "url" => { out[at].url = kv[1].clone() }, _ => { out[at].branch = .Some(kv[1].clone()) } }
+    }
+    let known = r.head_commit()? is .Some(_)
+    for i in 0..out.len() {
+        out[i].initialized = r.config("submodule.${out[i].name}.url")? is .Some(_)
+        if known && r.entry("HEAD^{tree}", out[i].path)? is .Some(e) && e.kind == "commit" { out[i].head_id = .Some(e.id.clone()) }
+        out[i].workdir_id = r.inner_head(out[i].path)?
+    }
+    out.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+/// Where HEAD is in a repository that lies in this one.
+pub fn Repo.inner_head(r: Repo, rel: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let dir = "${r.root}/$rel"
+    if !is_dir(dir) || !exists("$dir/.git") { return .None }
+    let s = start(Run { args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd: dir })?
+    if s.is_good() { .Some(s.text().trim()) } else { .None }
+}
+pub fn Repo.submodules_at(r: Repo, paths: Vec<str>) -> Vec<GitSubmodule> needs { Tools } fails { machine.Trouble } {
+    let specs = r.rels(paths)
+    let all = r.submodules()?
+    for s in specs { if !(all.any { m => within(m.path, s) }) { fail machine.invalid("no submodule at '$s'") } }
+    all.retain { m => specs.is_empty() || within_any(m.path, specs) }
+    all
+}
+pub fn Repo.submodule_states(r: Repo, paths: Vec<str>) -> Vec<GitSubmoduleStatus> needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let out: Vec<GitSubmoduleStatus> = []
+    for m in r.submodules_at(paths)? {
+        let state = if !m.initialized { GitSubmoduleState.Uninitialized } else if m.workdir_id is .None { GitSubmoduleState.NotCheckedOut } else if start(Run { args: ["status", "--porcelain", "--untracked-files=no"], cwd: "${r.root}/${m.path}" })?.good()?.out.len() > 0 { GitSubmoduleState.Dirty } else if m.workdir_id != m.head_id { GitSubmoduleState.Modified } else { GitSubmoduleState.UpToDate }
+        out.push(GitSubmoduleStatus { path: m.path.clone(), state })
+    }
+    out
+}
+/// Large files and submodules may need the net: the caller gives what git needs for that.
+pub fn Repo.submodule_update(r: Repo, paths: Vec<str>, begin: bool, access: Access) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    for m in r.submodules_at(paths)? {
+        if !begin && !m.initialized { continue }
+        let args: Vec<str> = ["submodule", "update", "--checkout"]
+        if begin { args.push("--init") }
+        for x in ["--", m.path.clone()] { args.push(x.clone()) }
+        access.go(r.to_run(args))?.must()?
+    }
+}
+pub fn Repo.submodule_sync(r: Repo, paths: Vec<str>) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    for m in r.submodules_at(paths)? { r.run(["submodule", "sync", "--quiet", "--", m.path.clone()])?.must()? }
+}

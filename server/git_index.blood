@@ -1,0 +1,144 @@
+/// The index, which holds what goes into the next commit, and trees made from the files.
+namespace sal.git
+
+/// Tells the index how these files lie there now: new, changed or gone.
+pub fn Repo.take_in(r: Repo, paths: Vec<str>, env: Map<str, str>) needs { Tools } fails { machine.Trouble } {
+    if paths.is_empty() { return }
+    r.feed(["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], zeros(paths), env)?.must()?
+}
+/// One path behind the other, each with a zero byte at its end.
+pub fn zeros(paths: Vec<str>) -> Vec<u8> { let out: Vec<u8> = []; for p in paths { out.push_bytes(std.bytes.of_str(p).view_of()); out.push(0) }; out }
+
+/// The files with a change that the index does not have, in whichever index `env` names.
+priv fn Repo.unstaged(r: Repo, specs: Vec<str>, tracked: bool, env: Map<str, str>) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<str> = []
+    let found = status_of(r.run_with(["status", "--porcelain=v2", "-z", "--no-renames", if tracked { "--untracked-files=no" } else { "--untracked-files=all" }], env)?.good()?.text())
+    found.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    for e in found {
+        let p = bare_path(e.path)
+        if (specs.is_empty() || within_any(p, specs)) && !e.code.ends_with(" ") { out.push(p) }
+    }
+    out
+}
+
+/// Stages what the caller names, and says which files that were.
+pub fn Repo.stage(r: Repo, paths: Vec<str>, every: bool, update: bool, s: Scope, env: Map<str, str>) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let specs = r.rels(paths)
+    let out: Vec<str> = []
+    if !s.is_all() {
+        r.need_files()?
+        let found = [e.path.clone() for e in r.entries(false, .No, .No)?]
+        if !update { for p in r.new_files(s)? { found.push(p.clone()) } }
+        for p in found { if (specs.is_empty() || within_any(p, specs)) && s.keeps(p) { out.push(p.clone()) } }
+    } else if every || update { out = r.unstaged(specs, update, env)? }
+    else {
+        for i in 0..specs.len() {
+            let spec = specs[i].clone()
+            if spec != "" && exists("${r.root}/$spec/.git") {
+                if r.inner_head(spec)? is .None { fail failed("reference 'refs/heads/${if open_at("${r.root}/$spec", .None)?.head_ref() is .Some(f) { short_ref(f) } else { "" }}' not found") }
+                out.push(spec)
+                continue
+            }
+            if !r.knows(spec, env)? { fail failed("pathspec '${paths[i]}' did not match any files") }
+            for p in r.unstaged([spec], false, env)? { out.push(p.clone()) }
+        }
+    }
+    r.take_in(out, env)?
+    out
+}
+/// Whether a path is anywhere: in the index, in the folder or in the last commit.
+priv fn Repo.knows(r: Repo, spec: str, env: Map<str, str>) -> bool needs { Tools } fails { machine.Trouble } {
+    if spec == "" || is_there("${r.root}/$spec") { return true }
+    if !r.run_with(["ls-files", "-z", "--", spec.clone()], env)?.out.is_empty() { return true }
+    r.head_commit()? is .Some(_) && r.entry("HEAD^{tree}", spec)? is .Some(_)
+}
+
+pub fn Repo.unstage(r: Repo, paths: Vec<str>) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let specs = r.rels(paths)
+    if specs.is_empty() || specs.contains("") { r.run(["read-tree", "--reset", r.base()?])?.must()?; return }
+    r.put_back(r.base()?, specs)?
+}
+/// Sets the entries of these paths to what a tree has.
+pub fn Repo.put_back(r: Repo, tree: str, specs: Vec<str>) needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["ls-tree", "-r", "-z", "--full-tree", tree.clone(), "--"]
+    let list: Vec<str> = ["ls-files", "-z", "--"]
+    for s in specs { args.push(s.clone()); list.push(s.clone()) }
+    let there = entries_of(r.ask(args)?)
+    let lines: Vec<str> = []
+    // First what is there now, for the tree may lack it.
+    for p in r.run(list)?.good()?.parts() { lines.push("0 $NO_ID\t$p") }
+    for e in there { lines.push("${octal_text(e.mode.to_u64(), 6)} ${e.id}\t${e.path}") }
+    r.index_info(lines, Map.new())?
+    let _ = r.run(["update-index", "-q", "--refresh"])?
+}
+/// Entries as git writes them itself: mode, id, stage and path.
+pub fn Repo.index_info(r: Repo, lines: Vec<str>, env: Map<str, str>) needs { Tools } fails { machine.Trouble } {
+    if !lines.is_empty() { r.feed(["update-index", "--add", "--replace", "-z", "--index-info"], zeros(lines), env)?.must()? }
+}
+
+/// A tree with the files as they lie there: those of `base` that the scope keeps, and new ones. No index that others see is touched.
+pub fn Repo.tree_of_files(r: Repo, s: Scope, base: Option<str>, news: bool) -> str needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let from = if base is .Some(b) { r.need_tree_of(b)? } else { r.base()? }
+    r.with_index(true) { env =>
+        // In this way the index keeps what it knows of files that have not changed.
+        r.run_with(["read-tree", "--reset", from.clone()], env)?.must()?
+        let names: Vec<str> = []
+        // A submodule stays as it is in the base.
+        for e in index_of(r.run_with(["ls-files", "--stage", "-t", "-z"], env)?.good()?.text()) { if e.mode != 0o160000 && s.keeps(e.path) { names.push(e.path.clone()) } }
+        if news { for p in r.run_with(["ls-files", "--others", "--exclude-standard", "-z"], env)?.good()?.parts() { if !p.ends_with("/") && s.keeps(p) { names.push(p.clone()) } } }
+        r.take_in(names, env)?
+        r.run_with(["write-tree"], env)?.good()?.text().trim()
+    }?
+}
+
+/// The files of these paths as a commit or the index has them. Answers which files that were, and which went.
+pub fn Repo.checkout_paths(r: Repo, q: GitCheckoutPathsReq) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let s = scope_of(q.r#scope)?
+    r.need_tree()?
+    let asked = list(q.paths)
+    let specs = r.rels(asked)
+    let source = some(q.source)
+    let files: Vec<str> = []
+    let lines: Vec<str> = []
+    if source is .Some(rev) {
+        for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", r.need_tree_of(rev)?])?) {
+            if (specs.is_empty() || within_any(e.path, specs)) && s.keeps(e.path) { files.push(e.path.clone()); lines.push(info_line(e.mode, e.id, 0, e.path)) }
+        }
+    } else { for e in r.index()? { if (specs.is_empty() || within_any(e.path, specs)) && s.keeps(e.path) && !files.contains(e.path) { files.push(e.path.clone()) } } }
+    let gone: Vec<str> = []
+    if q.delete_missing ?? false {
+        for e in r.entries(false, .All, .No)? {
+            let p = bare_path(e.path)
+            if (e.code == "??" || e.code.starts_with("A")) && (specs.is_empty() || within_any(p, specs)) && s.keeps(p) && !files.contains(p) { gone.push(e.path.clone()) }
+        }
+    }
+    if files.is_empty() && gone.is_empty() && !asked.is_empty() { fail machine.invalid("pathspec '${std.text.join(asked, " ")}' did not match any file(s) known to git") }
+    if source is .Some(_) {
+        // The commit is written over the folder, and the index learns of it only if the caller wants that.
+        if q.worktree_only ?? false { r.with_index(false) { env => r.index_info(lines, env)?; r.put_files(files, env)? }? }
+        else { r.index_info(lines, Map.new())?; r.put_files(files, Map.new())? }
+    } else { r.put_files(files, Map.new())? }
+    for p in gone {
+        let path = "${r.root}/${bare_path(p)}"
+        if is_real_dir(path) { std.sys.Fs.remove_tree(path) catch { e => fail of_files(io_words(e)) } } else if is_there(path) { std.sys.Fs.remove(path) catch { e => fail of_files(io_words(e)) } }
+    }
+    r.index_info(["0 $NO_ID\t${bare_path(p)}" for p in gone], Map.new())?
+    r.fill_large()?
+    for p in gone { files.push(p.clone()) }
+    files
+}
+/// One entry as git reads it.
+pub fn info_line(mode: u32, id: str, stage: u32, path: str) -> str { "${octal_text(mode.to_u64(), 6)} $id $stage\t$path" }
+
+/// Writes files out of an index over what is in the folder.
+pub fn Repo.put_files(r: Repo, files: Vec<str>, env: Map<str, str>) needs { Tools } fails { machine.Trouble } {
+    if files.is_empty() { return }
+    let open: Vec<str> = []
+    for e in index_of(r.run_with(["ls-files", "--unmerged", "-t", "-z"], env)?.good()?.text()) { if !open.contains(e.path) { open.push(e.path.clone()) } }
+    let whole = [f.clone() for f in files if !open.contains(f)]
+    r.feed(["checkout-index", "--force", "--index", "-z", "--stdin"], zeros(whole), env)?.must()?
+    let torn = [f.clone() for f in files if open.contains(f)]
+    if !torn.is_empty() { let args: Vec<str> = ["checkout", "--merge", "--"]; for f in torn { args.push(f.clone()) }; r.run_with(args, env)?.must()? }
+}

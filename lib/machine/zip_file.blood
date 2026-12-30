@@ -1,0 +1,249 @@
+/// Zip files as a stream. The package `zip` keeps a whole archive in memory; this writes and reads each file in parts,
+/// with zip64 for what is larger than 4 GB.
+namespace machine
+
+pub struct ZipEntry {
+    pub path: str,
+    /// As in `stat`, with the kind of the file. 0: whoever made it did not say.
+    pub mode: u32 = 0,
+    pub size: u64 = 0,
+    pub packed: u64 = 0,
+    pub crc: u32 = 0,
+    pub at: u64 = 0,
+    /// 0 is stored, 8 is deflate.
+    pub method: u16 = 0,
+    pub flags: u16 = 0,
+}
+
+pub fn ZipEntry.is_dir(e: ZipEntry) -> bool { e.path.ends_with("/") }
+pub fn ZipEntry.is_link(e: ZipEntry) -> bool { e.mode & 0o170000 == 0o120000 }
+
+priv const LOCAL: u32 = 0x04034b50
+priv const CENTRAL: u32 = 0x02014b50
+priv const END: u32 = 0x06054b50
+priv const END64: u32 = 0x06064b50
+priv const FIND64: u32 = 0x07064b50
+/// From here on a number does not fit the old fields.
+priv const FULL: u64 = 0xffffffff
+
+pub struct ZipWriter { priv entries: Vec<(ZipEntry, u32)> = [], priv at: u64 = 0, priv open: Option<ZipEntry> = .None, priv deflater: Deflater = Deflater {}, priv time: u32 = 0 }
+
+/// Date and time of DOS, in UTC.
+priv fn dos_time(s: i64) -> u32 {
+    let t = std.num.clamp(s, 315532800, 4354819199)
+    let (days, rest) = ((t / 86400).to_u64(), (t % 86400).to_u64())
+    let (y, m, d) = date_of(days)
+    (((y - 1980) << 25) | (m << 21) | (d << 16) | ((rest / 3600) << 11) | ((rest % 3600 / 60) << 5) | (rest % 60 / 2)).to_u32()
+}
+/// Year, month and day of a number of days since 1970.
+priv fn date_of(days: u64) -> (u64, u64, u64) {
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+priv fn low(n: u64) -> u32 { if n >= FULL { 0xffffffff } else { n.to_u32() } }
+
+/// Sizes come after the data: nobody knows them before. So nothing is ever written twice.
+pub fn ZipWriter.begin(mut z: ZipWriter, path: str, mode: u32, modified: i64, mut out: std.bytes.Bytes) {
+    let start = out.len()
+    let e = ZipEntry { path: path.clone(), mode, at: z.at, method: if path.ends_with("/") { 0 } else { 8 }, flags: if path.ends_with("/") { 0x800 } else { 0x808 } }
+    z.time = dos_time(modified)
+    out.push_u32_le(LOCAL)
+    out.push_u16_le(if e.method == 8 { 45 } else { 20 })
+    out.push_u16_le(e.flags)
+    out.push_u16_le(e.method)
+    out.push_u32_le(z.time)
+    out.push_u32_le(0)
+    // With zip64 for each file: its sizes after the data then have 8 bytes, and nobody has to know now how long it gets.
+    out.push_u32_le(if e.method == 8 { 0xffffffff } else { 0 })
+    out.push_u32_le(if e.method == 8 { 0xffffffff } else { 0 })
+    out.push_u16_le(path.len().to_u16())
+    out.push_u16_le(if e.method == 8 { 20 } else { 0 })
+    out.push_str(path)
+    if e.method == 8 { out.push_u16_le(1); out.push_u16_le(16); out.push_u64_le(0); out.push_u64_le(0) }
+    z.at += out.len() - start
+    z.open = .Some(e)
+}
+
+pub fn ZipWriter.add(mut z: ZipWriter, data: [u8], mut out: std.bytes.Bytes) {
+    let start = out.len()
+    z.deflater.add(data, mut out)
+    let n = out.len() - start
+    z.at += n
+    if z.open.take() is .Some(o) { let e = o.clone(); e.crc = std.hash.crc32_from(e.crc, data); e.size += data.len; e.packed += n; z.open = .Some(e) }
+}
+
+pub fn ZipWriter.done(mut z: ZipWriter, mut out: std.bytes.Bytes) {
+    let .Some(o) = z.open.take() else { return }
+    let e = o.clone()
+    let start = out.len()
+    if e.method == 8 {
+        z.deflater.finish(mut out)
+        e.packed += out.len() - start
+        out.push_u32_le(0x08074b50)
+        out.push_u32_le(e.crc)
+        out.push_u64_le(e.packed)
+        out.push_u64_le(e.size)
+    }
+    z.at += out.len() - start
+    z.entries.push((e, z.time))
+}
+
+pub fn ZipWriter.finish(mut z: ZipWriter, mut out: std.bytes.Bytes) {
+    let start = out.len()
+    for (e, time) in z.entries {
+        let extra = std.bytes.Bytes.new()
+        if e.size >= FULL { extra.push_u64_le(e.size) }
+        if e.packed >= FULL { extra.push_u64_le(e.packed) }
+        if e.at >= FULL { extra.push_u64_le(e.at) }
+        out.push_u32_le(CENTRAL)
+        // Made on Unix, so that the mode counts.
+        out.push_u16_le(0x032d)
+        out.push_u16_le(if e.method == 8 { 45 } else { 20 })
+        out.push_u16_le(e.flags)
+        out.push_u16_le(e.method)
+        out.push_u32_le(time)
+        out.push_u32_le(e.crc)
+        out.push_u32_le(low(e.packed))
+        out.push_u32_le(low(e.size))
+        out.push_u16_le(e.path.len().to_u16())
+        out.push_u16_le(if extra.len() > 0 { (extra.len() + 4).to_u16() } else { 0 })
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u32_le(e.mode << 16)
+        out.push_u32_le(low(e.at))
+        out.push_str(e.path)
+        if extra.len() > 0 { out.push_u16_le(1); out.push_u16_le(extra.len().to_u16()); out.push_bytes(extra) }
+    }
+    let size = out.len() - start
+    let n = z.entries.len()
+    if n >= 0xffff || z.at >= FULL || size >= FULL {
+        let at = z.at + size
+        out.push_u32_le(END64)
+        out.push_u64_le(44)
+        out.push_u16_le(0x032d)
+        out.push_u16_le(45)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        out.push_u64_le(n)
+        out.push_u64_le(n)
+        out.push_u64_le(size)
+        out.push_u64_le(z.at)
+        out.push_u32_le(FIND64)
+        out.push_u32_le(0)
+        out.push_u64_le(at)
+        out.push_u32_le(1)
+    }
+    out.push_u32_le(END)
+    out.push_u32_le(0)
+    let few = if n >= 0xffff { 0xffff } else { n.to_u16() }
+    out.push_u16_le(few)
+    out.push_u16_le(few)
+    out.push_u32_le(low(size))
+    out.push_u32_le(low(z.at))
+    out.push_u16_le(0)
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u16 { std.bytes.load_u16_le(b, at) }
+priv fn u32_at(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+priv fn u64_at(b: [u8], at: u64) -> u64 { std.bytes.load_u64_le(b, at) }
+
+priv fn exact(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { Corrupt } { std.sys.Fs.read_exact_at(fd, at, len) catch { _ => fail Corrupt { why: "it ends too early" } } }
+
+/// A list of files is never so long in an archive that somebody means well with.
+priv const LIST_MOST: u64 = 1073741824
+
+/// The list at the end of the file. `size` is how long the file is.
+pub fn zip_entries(fd: std.os.Fd, size: u64) -> Vec<ZipEntry> needs { std.sys.Fs } fails { Corrupt } {
+    if size < 22 { fail Corrupt { why: "it is too short" } }
+    let tail_len = std.num.min(size, 65557)
+    let tail = exact(fd, size - tail_len, tail_len)?
+    let i = tail_len - 22
+    while u32_at(tail, i) != END { if i == 0 { fail Corrupt { why: "it has no end record" } }; i -= 1 }
+    let (n, len, from) = (u16_at(tail, i + 10).to_u64(), u32_at(tail, i + 12).to_u64(), u32_at(tail, i + 16).to_u64())
+    let end = size - tail_len + i
+    if (n == 0xffff || len == FULL || from == FULL) && end >= 20 {
+        let l = exact(fd, end - 20, 20)?
+        if u32_at(l, 0) == FIND64 {
+            let e = exact(fd, u64_at(l, 8), 56)?
+            if u32_at(e, 0) != END64 { fail Corrupt { why: "its zip64 record is not there" } }
+            n = u64_at(e, 32)
+            len = u64_at(e, 40)
+            from = u64_at(e, 48)
+        }
+    }
+    if from > size || len > size - from || len > LIST_MOST { fail Corrupt { why: "its list of files is not where it should be" } }
+    let b = exact(fd, from, len)?
+    let out: Vec<ZipEntry> = []
+    let at: u64 = 0
+    for _ in 0..n {
+        if at + 46 > b.len() || u32_at(b, at) != CENTRAL { fail Corrupt { why: "its list of files is damaged" } }
+        let (name, extra, note) = (u16_at(b, at + 28).to_u64(), u16_at(b, at + 30).to_u64(), u16_at(b, at + 32).to_u64())
+        if at + 46 + name + extra + note > b.len() { fail Corrupt { why: "its list of files is cut" } }
+        let e = ZipEntry {
+            path: std.text.from_utf8_lossy(b.view_of()[at + 46..at + 46 + name]), mode: if u16_at(b, at + 4) >> 8 == 3 { u32_at(b, at + 38) >> 16 } else { 0 },
+            size: u32_at(b, at + 24).to_u64(), packed: u32_at(b, at + 20).to_u64(), crc: u32_at(b, at + 16), at: u32_at(b, at + 42).to_u64(), method: u16_at(b, at + 10), flags: u16_at(b, at + 8),
+        }
+        let x = at + 46 + name
+        let stop = x + extra
+        while x + 4 <= stop {
+            let part = u16_at(b, x + 2).to_u64()
+            let (p, last) = (x + 4, std.num.min(x + 4 + part, stop))
+            if u16_at(b, x) == 1 {
+                if e.size == FULL && p + 8 <= last { e.size = u64_at(b, p); p += 8 }
+                if e.packed == FULL && p + 8 <= last { e.packed = u64_at(b, p); p += 8 }
+                if e.at == FULL && p + 8 <= last { e.at = u64_at(b, p) }
+            }
+            x += 4 + part
+        }
+        out.push(e)
+        at += 46 + name + extra + note
+    }
+    out
+}
+
+/// What a file in the archive holds, in parts. Its sum is checked at the end.
+pub fn zip_read(fd: std.os.Fd, e: ZipEntry, f: ([u8]) -> () fails E) needs { std.sys.Fs } fails { Corrupt, E } {
+    if e.flags & 1 != 0 { fail Corrupt { why: "${e.path} is encrypted" } }
+    if e.method != 0 && e.method != 8 { fail Corrupt { why: "${e.path} is packed in a way that is not supported (${e.method})" } }
+    let h = exact(fd, e.at, 30)?
+    if u32_at(h, 0) != LOCAL { fail Corrupt { why: "${e.path} is not where the list says" } }
+    let at = e.at + 30 + u16_at(h, 26).to_u64() + u16_at(h, 28).to_u64()
+    let end = at + e.packed
+    // The reader of gzip also reads this, when it gets a head and a tail around it: and it checks the sum.
+    let u = Unpacker.of(if e.method == 8 { .Gzip } else { .Plain })
+    let out: Vec<u8> = []
+    if e.method == 8 { let _ = u.add(GZIP_HEAD, mut out)? }
+    let (sum, size): (u32, u64) = (0, 0)
+    let buf = std.bytes.Bytes.new()
+    while at < end {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(end - at, 65536), mut buf) catch { _ => 0 }
+        if n == 0 { fail Corrupt { why: "it ends too early" } }
+        at += n
+        let taken: u64 = 0
+        while taken < n || !out.is_empty() {
+            if !out.is_empty() { size += out.len(); if size > e.size { fail Corrupt { why: "${e.path} is longer than it says" } }; sum = std.hash.crc32_from(sum, out); f(out)?; out.clear() }
+            taken += u.add(buf.view_of()[taken..n], mut out)?
+        }
+    }
+    if e.method == 8 {
+        let tail = std.bytes.Bytes.new()
+        tail.push_u32_le(e.crc)
+        tail.push_u32_le((e.size % 4294967296).to_u32())
+        let _ = u.add(tail, mut out)?
+        let over = false
+        while !over || !out.is_empty() {
+            if !out.is_empty() { size += out.len(); if size > e.size { fail Corrupt { why: "${e.path} is longer than it says" } }; sum = std.hash.crc32_from(sum, out); f(out)?; out.clear() }
+            over = u.finish(mut out)?
+        }
+    }
+    if size != e.size || sum != e.crc { fail Corrupt { why: "the sum of ${e.path} is not right" } }
+}

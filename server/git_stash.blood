@@ -1,0 +1,161 @@
+/// Changes put aside, and copies of the folder that no branch knows of.
+namespace sal.git
+
+pub fn Repo.stash_push(r: Repo, q: GitStashPushReq) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = scope_of(q.r#scope)?
+    r.need_tree()?
+    let who = if q.author is .Some(a) { timed(a) } else { r.me()? }
+    let head = r.head_commit()? ?? { fail failed("cannot stash changes - you do not have the initial commit yet.") }
+    // git can keep to paths, but not to our rules, so the commits of the stash are made here.
+    let (tracked, news): (Vec<str>, Vec<str>) = ([], [])
+    for e in r.entries(false, if q.untracked ?? false { .All } else { .No }, .No)? {
+        if e.path.ends_with("/") || !s.keeps(e.path) { continue }
+        if e.code == "??" { news.push(e.path.clone()) } else { tracked.push(e.path.clone()) }
+    }
+    if tracked.is_empty() && news.is_empty() { return .None }
+    let staged = r.stash_tree(head, [info_line(e.mode, e.id, 0, e.path) for e in r.index()? if e.stage == 0 && tracked.contains(e.path)], tracked, false)?
+    let files = r.stash_tree(head, [], tracked, true)?
+    let branch = if r.head_ref() is .Some(f) { short_ref(f) } else { "(no branch)" }
+    let base = "$branch: ${r.line(["log", "-1", "--no-show-signature", "--format=%h %s", head.clone()])?}"
+    // The Rust service ends its words with a line, and those of its other commits with two.
+    let end = if s.is_all() { "\n" } else { "" }
+    let parents: Vec<str> = [head.clone(), r.write_object("commit", commit_text(staged, [head.clone()], who, who, "index on $base$end$end"))?]
+    if !news.is_empty() { parents.push(r.write_object("commit", commit_text(r.stash_tree("", [], news, true)?, [], who, who, "untracked files on $base$end$end"))?) }
+    let message = if some(q.message) is .Some(m) { "On $branch: $m" } else { "WIP on $base" }
+    let id = r.write_object("commit", commit_text(files, parents, who, who, if s.is_all() { "WIP on $base\n" } else { message }))?
+    r.run_with(["update-ref", "--create-reflog", "-m", message.clone(), "refs/stash", id], signed_by(who, who))?.must()?
+    if !tracked.is_empty() {
+        if !(q.keep_index ?? false) { r.put_back(head, tracked)? }
+        let left = [e.path.clone() for e in r.index()? if e.stage == 0 && tracked.contains(e.path)]
+        r.put_files(left, Map.new())?
+        // Of a part only, a file that was new in the index stays in the folder.
+        if s.is_all() { for p in tracked { if !left.contains(p) { let _ = try std.sys.Fs.remove("${r.root}/$p") } } }
+    }
+    for p in news { let _ = try std.sys.Fs.remove("${r.root}/$p"); if s.is_all() { r.drop_empty(parent(p)) } }
+    .Some(message)
+}
+/// Folders without anything in them go too, from this one upwards.
+priv fn Repo.drop_empty(r: Repo, folder: str) needs { Tools } {
+    let at = folder.clone()
+    while at != "" { machine.Disk.remove_dir("${r.root}/$at") catch { _ => return }; at = parent(at) }
+}
+/// A tree that is `base` but for these paths: they are as `lines` say, or as they lie in the folder.
+priv fn Repo.stash_tree(r: Repo, base: str, lines: Vec<str>, paths: Vec<str>, from_files: bool) -> str needs { Tools } fails { machine.Trouble } {
+    r.with_index(false) { env =>
+        if base != "" { r.run_with(["read-tree", base.clone()], env)?.must()? }
+        if from_files { r.take_in(paths, env)? } else { r.index_info(["0 $NO_ID\t$p" for p in paths], env)?; r.index_info(lines, env)? }
+        r.run_with(["write-tree"], env)?.good()?.text().trim()
+    }?
+}
+
+priv fn no_stash(i: u32) -> machine.Trouble { machine.invalid("stash@{$i} does not exist") }
+
+pub fn Repo.stash_apply(r: Repo, i: u32, pop: bool) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    if i.to_u64() >= r.stashes()?.len() { fail no_stash(i) }
+    let id = r.need_commit("stash@{$i}")?
+    let touched: Vec<str> = []
+    for side in [id.clone(), "$id^2"] { for p in r.run(["diff-tree", "-r", "-z", "--name-only", "--no-renames", "$id^1", side.clone()])?.good()?.parts() { touched.push(p.clone()) } }
+    let open = [e.path.clone() for e in r.entries(false, .No, .No)? if touched.contains(e.path)]
+    if !open.is_empty() { fail dirty("your local changes to the following files would be overwritten: ${std.text.join(open, ", ")}") }
+    let n = names_of(r.ask(["diff-index", "--cached", "-z", "--no-renames", "--name-status", r.base()?, "--"])?).len()
+    if n > 0 { fail dirty("$n uncommitted change${if n == 1 { "" } else { "s" }} exist${if n == 1 { "s" } else { "" }} in the index") }
+    // git stops at a file that is there already. Here it stays, and the rest is put back: git gets a stash without it.
+    let there = [p.clone() for p in r.ask(["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", "$id^1", id.clone()])?.split("\0") if p != "" && is_there("${r.root}/$p")]
+    let news = r.object_of("$id^3")?
+    let part = id.clone()
+    if !there.is_empty() || news is .Some(_) {
+        let nobody = GitPerson { name: "none" }
+        part = r.write_object("commit", commit_text(r.stash_tree(id, [], there, false)?, [r.need_commit("$id^1")?, r.need_commit("$id^2")?], nobody, nobody, "part"))?
+    }
+    let s = r.run(["stash", "apply", "--quiet", part])?
+    if s.is_good() || !r.torn()?.is_empty() {
+        let whole = entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", id.clone()])?)
+        r.index_info([info_line(e.mode, e.id, 0, e.path) for e in whole if there.contains(e.path)], Map.new())?
+        if news is .Some(u) {
+            let files = [e.clone() for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", u.clone()])?) if !is_there("${r.root}/${e.path}")]
+            let at: u64 = 0
+            for o in r.objects([f.id.clone() for f in files])? { write_as("${r.root}/${files[at].path}", o.2, files[at].mode)?; at += 1 }
+        }
+    }
+    let torn = r.torn()?
+    if !torn.is_empty() { fail conflicts_in(r, torn) }
+    if !s.is_good() {
+        let n = s.err.split("\n").count { l => l.contains("already exists, no checkout") || l.contains("would be overwritten") }
+        if n > 0 { fail failed("$n conflict${if n == 1 { "" } else { "s" }} prevent${if n == 1 { "s" } else { "" }} checkout; class=Checkout (20); code=Conflict (-13)") }
+        s.must()?
+    }
+    r.fill_large()?
+    if pop { r.stash_drop(.Some(i))? }
+}
+pub fn Repo.stash_drop(r: Repo, i: Option<u32>) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let .Some(n) = i else { r.run(["stash", "clear"])?.must()?; return }
+    if n.to_u64() >= r.stashes()?.len() { fail no_stash(n) }
+    r.run(["stash", "drop", "--quiet", "stash@{$n}"])?.must()?
+}
+
+/// Where a copy may be kept: under refs/, but not where branches, tags and the like are.
+pub fn anchor_of(raw: str) -> str fails { machine.Trouble } {
+    let ns = cut_end(raw, "/")
+    let bad = !ns.starts_with("refs/") || ns.contains("..") || ns.contains("//") || ns.contains("\0")
+    for c in ns.chars() { if std.text.is_whitespace(c) { bad = true } }
+    for f in ["heads", "tags", "remotes", "notes", "stash"] { if within(ns, "refs/$f") { bad = true } }
+    if bad { fail machine.invalid("invalid snapshot namespace '$ns': it must be under refs/ and outside heads, tags, remotes, notes and stash") }
+    ns
+}
+
+pub fn Repo.capture(r: Repo, q: GitSnapshotReq) -> GitSnapshot needs { Tools } fails { machine.Trouble } {
+    let s = scope_of(q.r#scope)?
+    let at: Option<str> = if some(q.anchor) is .Some(a) { .Some(anchor_of(a)?) } else { Option<str>.None }
+    let tree = r.tree_of_files(s, .None, true)?
+    let who = r.capturer(q.fallback)?
+    let words = std.text.trim_end(some(q.message) ?? "")
+    if words == "" { words = "checkpoint" }
+    let id = "${std.text.fmt_hex_u64(std.sys.Clock.wall().ns.to_u64(), 0)}-${std.text.fmt_hex_u64(std.os.current_pid().to_u64(), 0)}-${std.text.fmt_hex_u64(std.sys.Clock.now(), 0)}"
+    let parents: Vec<str> = if r.head_commit()? is .Some(h) { [h] } else { [] }
+    let commit = r.write_object("commit", commit_text(tree, parents, who, who, "$words\n\nCheckpoint-Id: $id\n"))?
+    if at is .Some(ns) { r.run_with(["update-ref", "-m", "snapshot", "$ns/$commit", commit.clone()], signed_by(who, who))?.must()? }
+    GitSnapshot { commit, tree }
+}
+/// Who is set in the settings of the person, else who the caller names.
+priv fn Repo.capturer(r: Repo, fallback: Option<GitPerson>) -> GitPerson needs { Tools } fails { machine.Trouble } {
+    let missing = "user.name"
+    if r.config("user.name")? is .Some(n) { missing = "user.email"; if r.config("user.email")? is .Some(m) { return now_person(n, m) } }
+    if fallback is .Some(f) { return timed(f) }
+    fail failed("config value '$missing' was not found; class=Config (7); code=NotFound (-3)")
+}
+
+/// Writes the files of a copy back that differ from it. First all is looked at, so that a refusal changes nothing.
+pub fn Repo.restore(r: Repo, rev: str, s: Scope) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let plan: Vec<GitTreeEntry> = []
+    let files = [e.clone() for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", r.need_tree_of(rev)?])?) if e.kind == "blob" && s.keeps(e.path)]
+    let now: Map<str, GitTreeEntry> = Map.new()
+    for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", r.tree_as_is([e.path.clone() for e in files])?])?) { now.insert(e.path.clone(), e.clone()) }
+    for f in files {
+        if now.lookup(f.path) is .Some(n) && n.id == f.id && n.mode == f.mode { continue }
+        if is_real_dir("${r.root}/${f.path}") { fail machine.invalid("${f.path}: a folder is where the snapshot has a file; nothing was restored") }
+        let up = f.path.clone()
+        while up.contains("/") {
+            up = up[0..up.rfind("/") ?? 0].clone()
+            if is_there("${r.root}/$up") && !is_real_dir("${r.root}/$up") { fail machine.invalid("${f.path}: a file is where the snapshot has a folder; nothing was restored") }
+        }
+        plan.push(f.clone())
+    }
+    let i: u64 = 0
+    for o in r.objects([f.id.clone() for f in plan])? { write_as("${r.root}/${plan[i].path}", o.2, plan[i].mode)?; i += 1 }
+    [f.path.clone() for f in plan]
+}
+/// A tree of these files as they lie there; what is no file is not in it.
+priv fn Repo.tree_as_is(r: Repo, paths: Vec<str>) -> str needs { Tools } fails { machine.Trouble } {
+    let there = [p.clone() for p in paths if raw_file("${r.root}/$p") is .Some(_)]
+    r.stash_tree("", [], there, true)?
+}
+priv fn write_as(path: str, data: Vec<u8>, mode: u32) needs { Tools } fails { machine.Trouble } {
+    make_folder(parent(path))?
+    if is_there(path) { std.sys.Fs.remove(path) catch { e => fail of_files(io_words(e)) } }
+    if mode == 0o120000 { std.sys.Fs.symlink(std.text.from_utf8_lossy(data.view_of()), path) catch { e => fail of_files(io_words(e)) }; return }
+    std.sys.Fs.write(path, data) catch { e => fail of_files(io_words(e)) }
+    machine.Disk.set_mode(path, if mode == 0o100755 { 0o755 } else { 0o644 }) catch { e => fail of_files(io_words(e)) }
+}

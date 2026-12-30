@@ -1,0 +1,38 @@
+namespace sal.net
+
+const IP: str = "[{\"ifname\":\"lo\",\"flags\":[\"LOOPBACK\",\"UP\"],\"mtu\":65536,\"operstate\":\"UNKNOWN\",\"address\":\"00:00:00:00:00:00\",\"addr_info\":[{\"family\":\"inet\",\"local\":\"127.0.0.1\",\"prefixlen\":8,\"scope\":\"host\"}],\"stats64\":{\"rx\":{\"bytes\":7,\"packets\":1},\"tx\":{\"bytes\":8}}},{},{\"ifname\":\"eth0\",\"flags\":[\"UP\"],\"mtu\":1500,\"operstate\":\"DOWN\",\"address\":\"8e:92:d3:eb:6e:bc\",\"addr_info\":[{\"family\":\"inet6\",\"local\":\"fe80::1\",\"prefixlen\":64}]}]"
+
+test "interfaces are read" {
+    let all = interfaces_in(IP)?
+    assert [i.name.clone() for i in all] == ["eth0", "lo"]
+    assert (all[0].up, all[0].mac.clone(), all[0].addrs[0].r#scope.clone()) == (false, .Some("8e:92:d3:eb:6e:bc"), .Some("link"))
+    assert (all[1].up, all[1].loopback, all[1].rx_bytes, all[1].tx_bytes) == (true, true, .Some(7u64), .Some(8u64))
+    assert all[1].mac is .None
+    assert (try interfaces_in("no")) is .Err(_)
+}
+
+test "routes are read" {
+    let .Some(a) = route_in("eno1 00000000 014065D5 0003 0 0 100 00000000 0 0 0") else { assert false; return }
+    assert (a.dest.clone(), a.gateway.clone(), a.metric) == ("0.0.0.0/0", .Some("213.101.64.1"), .Some(100u32))
+    let .Some(b) = route_in("docker0 000011AC 00000000 0001 0 0 0 0000FFFF 0 0 0") else { assert false; return }
+    assert (b.dest.clone(), b.gateway.clone()) == ("172.17.0.0/16", .None)
+    let .Some(c) = route6_in("fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eno1") else { assert false; return }
+    assert (c.dest.clone(), c.gateway.clone(), c.iface.clone(), c.metric) == ("fe80::/64", .None, "eno1", .Some(256u32))
+    assert route_in("Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT") is .None
+}
+
+test "what an answer is worth" {
+    assert is_expected(302, .None) && !is_expected(404, .Some([])) && is_expected(404, .Some([404]))
+    assert snippet_of(std.bytes.of_str("abc").view_of()) == "abc"
+    let long = ""
+    for _ in 0..600 { long.push("é") }
+    let s = snippet_of(std.bytes.of_str(long).view_of())
+    assert s.len() == 512 * 2 + 3 && s.ends_with("é…")
+    assert file_in("https://h/a/b.tar.gz?x=1#y") == "b.tar.gz"
+}
+
+test "what mycelium says" {
+    assert peers_in("[{\"endpoint\":{\"proto\":\"tcp\",\"socketAddr\":\"1.2.3.4:9651\"},\"type\":\"static\",\"connectionState\":\"alive\"}]")? == ["tcp://1.2.3.4:9651 alive"]
+    assert address_in("41c:f01b::/64") == "41c:f01b::1"
+    assert address_in("41c::5/64") == "41c::5"
+}

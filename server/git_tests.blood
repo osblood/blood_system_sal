@@ -1,0 +1,141 @@
+namespace sal.git
+
+const A: str = "1111111111111111111111111111111111111111"
+const B: str = "2222222222222222222222222222222222222222"
+
+test "git scope: what a folder and patterns keep" {
+    let s = scope_of(.Some(GitScope { below: .Some("docs"), exclude: .Some(["*.tmp", "build"]) }))?
+    assert s.keeps("docs/a.md") && !s.keeps("src/a.md") && !s.keeps("docs/x.tmp") && !s.keeps("docsother/a")
+    assert scope_of(.None)?.is_all()
+    assert within("a/b", "a") && within("a", "a") && !within("ab", "a") && within("x", "")
+}
+
+test "git status: each kind of entry is read" {
+    let all = status_of("1 .M N... 100644 100644 100644 $A $B a b.txt\0? new file\0! skip.o\02 R. N... 100644 100644 100644 $A $A R100 to\0from\0u UU N... 100644 100644 100644 100644 $A $B $A torn\0")
+    assert [e.code.clone() for e in all] == [" M", "??", "!!", "R ", "UU"]
+    assert [e.path.clone() for e in all] == ["a b.txt", "new file", "skip.o", "to", "torn"]
+    assert all[3].orig_path == .Some("from")
+}
+
+test "git diff: names, numbers and the line of counts" {
+    let n = names_of("M\0a\0R100\0old\0new\0T\0link\0")
+    assert [f.status.clone() for f in n] == ["M", "R", "D", "A"]
+    assert n[1].old_path == .Some("old") && n[1].path == "new"
+    let c = numstat_of("3\t1\ta b\0-\t-\tpic\01\t0\t\0old\0new\0")
+    assert (c[0].insertions, c[0].deletions, c[1].binary, c[2].path.clone()) == (3, 1, true, "new")
+    assert count_line(1, 1, 0) == " 1 file changed, 1 insertion(+)\n"
+    assert count_line(2, 0, 3) == " 2 files changed, 3 deletions(-)\n"
+    assert count_line(1, 0, 0) == " 1 file changed, 0 insertions(+), 0 deletions(-)\n"
+}
+
+test "git log: the text of a commit" {
+    let text = "tree $A\nparent $B\nauthor Ann <a@x> 1700000000 +0130\ncommitter Bob <b@x> 1700000001 -0200\ngpgsig -----BEGIN\n line\n -----END\n\nsubject\n\nbody\n"
+    let c = raw_of(text)
+    assert (c.tree.clone(), c.parents.len(), c.author.name.clone()) == (A, 1, "Ann") && c.author.offset == .Some(90i32) && c.committer.offset == .Some(-120i32)
+    assert c.signature == "-----BEGIN\nline\n-----END" && c.message == "subject\n\nbody\n"
+    assert zone_of(90) == "+0130" && zone_of(-120) == "-0200"
+    assert split_message("one\ntwo\n\nmore\n") == ("one two", .Some("more"))
+    assert !without_signature(text).contains("BEGIN") && without_signature(text).ends_with("\n\nsubject\n\nbody\n")
+    assert person_line(c.author) == "Ann <a@x> 1700000000 +0130"
+}
+
+test "git blame, reflog and work trees are read" {
+    let b = blame_of("$A 1 1 1\nauthor Ann\nauthor-time 5\nfilename f\n\tone\n$NO_ID 2 2 1\nauthor x\n\ttwo\r\n", 9)
+    assert (b[0].author.clone(), b[0].content.clone(), b[1].commit.clone(), b[1].content.clone()) == ("Ann", "one", .None, "two")
+    let r = reflog_line("$A $B Ann <a@x> 5 +0000\tcommit: x")
+    assert (r.old.clone(), r.new.clone(), r.message.clone()) == (A, B, "commit: x")
+    let w = worktrees_of("worktree /r\0HEAD $A\0branch refs/heads/main\0\0worktree /w\0HEAD $B\0detached\0locked why\0\0")
+    assert (w[0].branch.clone(), w[1].detached, w[1].locked) == (.Some("main"), true, true)
+    assert stash_branch("On main: words") == .Some("main") && stash_branch("other") is .None
+}
+
+test "git index and tree entries are read" {
+    let i = index_of("H 100644 $A 0\ta b\0S 100755 $B 2\tc\0")
+    assert (i[0].path.clone(), i[0].mode, i[1].stage, i[1].skip_worktree) == ("a b", 0o100644u32, 2u32, true)
+    assert info_line(0o100755, A, 0, "x") == "100755 $A 0\tx"
+    let j = joined_of("$A\0100644 $B 1\tf\0100644 $A 2\tf\0\0")
+    assert j.tree == A && j.sides.len() == 2 && j.sides[1].stage == 2
+    assert entries_of("100644 blob $A\ta\0040000 tree $B\td\0")[1].kind == "tree"
+}
+
+test "git messages are tidied, and marks of a conflict are known" {
+    assert tidy_message("\n\n a  \n\n\n\nb\n\n") == " a\n\nb\n"
+    assert is_mark("<<<<<<< HEAD") && is_mark(">>>>>>>") && !is_mark("<<<<<<< SEARCH") && !is_mark("=======") && !is_mark("<<<<<<<x")
+}
+
+test "git tags: newest version first" {
+    let v = ["v1.9", "v1.10", "v1.2"].to_vec()
+    v.sort_by { a, b => version_order(b, a) }
+    assert v == ["v1.10", "v1.9", "v1.2"]
+}
+
+test "git patch: the files it touches" {
+    let p = "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+--- a/no\ndiff --git a/o b/n\nrename from o\nrename to n\ndiff --git a/m b/m\nold mode 100644\nnew mode 100755\n"
+    assert touched(p) == [("", "x"), ("o", "n"), ("m", "m")]
+    assert touched("--- a/x\n+++ b/x\n") == []
+    assert unquoted("\"a\\303\\251\\tb\"") == "aé\tb"
+}
+
+test "git patch: wrong counts are put right" {
+    std.testing.assert_eq("recounted", recounted("--- a/f\n+++ b/f\n@@ -1,9 +1,9 @@ fn\n one\n-two\n+2\n+3\n\nend\n\n"), "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,4 @@ fn\n one\n-two\n+2\n+3\n \nend\n")
+    assert recounted("--- /dev/null\n+++ b/f\n@@ -0,0 +1,5 @@\n+x\n").starts_with("diff --git a/b/f b/f\nnew file mode 100644\n")
+}
+
+test "git remotes: what fetch and push say" {
+    assert moved_of("* $NO_ID $A refs/remotes/origin/new\n  $A $B refs/remotes/origin/main\n- $A $NO_ID refs/remotes/origin/old\n= $A $A refs/tags/t\n") == ["[new] 1111111 refs/remotes/origin/new", "1111111..2222222 refs/remotes/origin/main", "[deleted] 1111111 refs/remotes/origin/old"]
+    let p = pushed_of("To /x\n \trefs/heads/a:refs/heads/a\t1..2\n!\trefs/heads/b:refs/heads/b\t[rejected] (fetch first)\nDone\n")
+    assert (p[0].rejected.clone(), p[1].refname.clone(), p[1].rejected.clone()) == (.None, "refs/heads/b", .Some("fetch first"))
+    let l = remote_refs_of("ref: refs/heads/main\tHEAD\n$A\tHEAD\n$A\trefs/heads/main\n")
+    assert l.len() == 2 && l[0].symref_target == .Some("refs/heads/main")
+    assert fetched_of("$A\tnot-for-merge\tx\n$B\t\ty\n") == B && fetched_of("$A\tnot-for-merge\tx\n") == A
+    assert ref_fits("refs/heads/main", "main") && !ref_fits("refs/heads/xmain", "main")
+    assert back_through("+refs/heads/*:refs/remotes/o/*", "refs/remotes/o/x") == .Some("refs/heads/x")
+    assert progress_of("Receiving objects:  45% (9/20), 1 KiB") == .Some(("receiving", 9, 20)) && progress_of("remote: hi") is .None
+}
+
+test "git remotes: a password in an address is never shown" {
+    assert shown_url("https://bob:tok@h.x/o/r.git") == "https://h.x/o/r.git" && shown_url("git@h.x:o/r") == "git@h.x:o/r"
+    assert without_users("fatal: 'https://bob:tok@h.x/o' and http://k@y/z") == "fatal: 'https://h.x/o' and http://y/z"
+    assert user_in("https://bob:t%40k@h.x/o") == "bob:t%40k" && spelled_out("t%40k%") == "t@k%" && user_in("https://h.x/a@b") == ""
+    assert host_of("git@h.x:o/r") == .Some("h.x") && host_of("ssh://git@h.x:22/o") == .Some("h.x") && host_of("/a/b:c") is .None
+    assert is_local("/srv/x") && is_local("file:///srv/x") && !is_local("git@h.x:o/r")
+    assert ssh_fronts(["ssh://git@h.x/o/r", "git@h.x:o/r", "https://h.x/o"]) == ["ssh://git@h.x/", "git@h.x:"]
+}
+
+test "git snapshots keep away from branches" {
+    assert anchor_of("refs/checkpoints/a/")? == "refs/checkpoints/a"
+    for bad in ["refs", "refs/heads", "refs/tags/x", "x/y", "refs/a b", "refs/a/../heads"] { assert (try anchor_of(bad)) is .Err(_) }
+}
+
+test "git large files: a pointer is known by its form" {
+    let id = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393"
+    assert pointer_of("version https://git-lfs.github.com/spec/v1\noid sha256:$id\nsize 12\n") == .Some((id, 12))
+    assert pointer_of("version https://git-lfs.github.com/spec/v1\nsize 12\n") is .None && pointer_of("text") is .None
+}
+
+test "git lock: the words of a note" {
+    assert how_long(5) == "5s" && how_long(125) == "2m05s" && how_long(3700) == "1h01m"
+}
+
+test "git archive: the head of a file has the right sum" {
+    let h = tar_head("a/b.txt", 0o644, 5, 0, [], false)?
+    assert h.len() == 512
+    let sum: u64 = 0
+    for i in 0..512 { sum += if i >= 148 && i < 156 { 32 } else { h[i].to_u64() } }
+    assert octal(std.text.from_utf8_lossy(h.view_of()[148..154])).to_u64() == sum
+}
+
+test "git diff: a patch without tabs behind names, and a file in conflict in its place" {
+    let text = "diff --git a/a b b/a b\nindex 1..2 100644\n--- a/a b\t\n+++ b/a b\t\n@@ -1 +1 @@\n--- old\t\n+new\t\ndiff --git a/z b/z\nnew file mode 100644\n"
+    assert plain_patch(text, Map.new()) == "diff --git a/a b b/a b\nindex 1..2 100644\n--- a/a b\n+++ b/a b\n@@ -1 +1 @@\n--- old\t\n+new\t\ndiff --git a/z b/z\nnew file mode 100644\n"
+    let torn: Map<str, str> = Map.new()
+    torn.insert("m", "M")
+    torn.insert("zz", "Z")
+    assert plain_patch("diff --git a/a b/a\nx\ndiff --git a/n b/n\ny\n", torn) == "diff --git a/a b/a\nx\nM\ndiff --git a/n b/n\ny\nZ\n"
+    assert plain_patch("", torn) == "M\nZ\n" && plain_patch("", Map.new()) == ""
+    assert quoted("a/é.txt") == "\"a/\\303\\251.txt\"" && quoted("a/b c") == "a/b c" && quoted("a\"b\tc") == "\"a\\\"b\\tc\""
+}
+
+test "git remotes: what is gone comes last" {
+    assert moved_of("- $A $NO_ID refs/remotes/o/x\n* $NO_ID $B refs/heads/n\n* $NO_ID $B FETCH_HEAD\n") == ["[new] ${B[0..7]} refs/heads/n", "[deleted] ${A[0..7]} refs/remotes/o/x"]
+}

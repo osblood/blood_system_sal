@@ -1,31 +1,136 @@
-/// What the domain `path` does. This file is yours: `oschema` made it once, and never writes it again.
+/// Files and folders. Every path of a caller goes through the policy first; what takes long is an operation.
 namespace sal.path
 
-pub layer PathApi.Live: PathApi {
-    fn path_exists(path: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("path_exists")? }
-    fn path_stat(req: StatInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_stat")? }
-    fn path_list(req: ListInput) -> ListPage fails { rpcbin.Fault } { rpcbin.not_made("path_list")? }
-    fn path_resolve(req: ResolveInput) -> str fails { rpcbin.Fault } { rpcbin.not_made("path_resolve")? }
-    fn path_read(req: ReadInput) -> FileContent fails { rpcbin.Fault } { rpcbin.not_made("path_read")? }
-    fn path_write(req: WriteInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_write")? }
-    fn path_touch(req: TouchInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_touch")? }
-    fn path_mkdir(req: MkdirInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_mkdir")? }
-    fn path_copy(req: CopyInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_copy")? }
-    fn path_copy_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { rpcbin.not_made("path_copy_result")? }
-    fn path_move(req: MoveInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_move")? }
-    fn path_move_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { rpcbin.not_made("path_move_result")? }
-    fn path_remove(req: RemoveInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_remove")? }
-    fn path_remove_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { rpcbin.not_made("path_remove_result")? }
-    fn path_symlink(req: SymlinkInput) -> PathStat fails { rpcbin.Fault } { rpcbin.not_made("path_symlink")? }
-    fn path_chmod(req: ChmodInput) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("path_chmod")? }
-    fn path_chown(req: ChownInput) -> u64 fails { rpcbin.Fault } { rpcbin.not_made("path_chown")? }
-    fn path_find(req: FindInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_find")? }
-    fn path_find_result(op_id: str) -> FindResult fails { rpcbin.Fault } { rpcbin.not_made("path_find_result")? }
-    fn path_grep(req: GrepInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_grep")? }
-    fn path_grep_result(op_id: str) -> GrepResult fails { rpcbin.Fault } { rpcbin.not_made("path_grep_result")? }
-    fn path_hash(req: HashInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_hash")? }
-    fn path_hash_result(op_id: str) -> HashResult fails { rpcbin.Fault } { rpcbin.not_made("path_hash_result")? }
-    fn path_du(req: DuInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("path_du")? }
-    fn path_du_result(op_id: str) -> DuResult fails { rpcbin.Fault } { rpcbin.not_made("path_du_result")? }
-    fn path_watch(path: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("path_watch")? }
+priv fn alone(path: str) -> sal.engine.Lock { sal.engine.Lock { key: "path:$path", alone: true } }
+priv fn wrong(t: machine.Trouble) -> rpcbin.Fault { sal.engine.fault(t) }
+/// The answer of the machine, or its trouble as the fault of a call.
+priv fn there(path: str) needs { machine.Disk } fails { rpcbin.Fault } { if !machine.is_there(path) { fail wrong(machine.missing("$path does not exist")) } }
+
+pub layer PathApi.Live: PathApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn path_exists(path: str) -> bool fails { rpcbin.Fault } { let p = sal.engine.link_path(path, .Read)?; machine.is_there(p) }
+    fn path_stat(req: StatInput) -> PathStat fails { rpcbin.Fault } {
+        let p = if req.follow_symlinks { sal.engine.path(req.path, .Read)? } else { sal.engine.link_path(req.path, .Read)? }
+        stat_out(machine.stat(p, req.follow_symlinks) catch { t => fail wrong(t) })
+    }
+    fn path_list(req: ListInput) -> ListPage fails { rpcbin.Fault } {
+        let p = sal.engine.path(req.path, .Read)?
+        let order: machine.Order = match req.sort ?? .Name { .Name => .Name, .Size => .Size, .Modified => .Modified, .Kind => .Kind }
+        let from = (req.offset ?? 0).to_u64()
+        let (all, total) = machine.list(p, req.include_hidden, order, req.descending, from, std.num.clamp((req.limit ?? 1000).to_u64(), 1, 10000)) catch { t => fail wrong(t) }
+        ListPage { entries: [stat_out(s) for s in all], total: total.to_u32(), truncated: from + all.len() < total }
+    }
+    fn path_resolve(req: ResolveInput) -> str fails { rpcbin.Fault } {
+        // First whether it may be known, and only then whether it is there.
+        let p = machine.leads_to(sal.engine.path(req.path, .Read)?)
+        if req.must_exist { there(p)? }
+        p
+    }
+    fn path_read(req: ReadInput) -> FileContent fails { rpcbin.Fault } {
+        let p = sal.engine.path(req.path, .Read)?
+        let encoding: Encoding = req.encoding ?? .Utf8
+        let offset = req.offset ?? 0
+        let (bytes, size) = machine.read_part(p, offset, req.length, sal.engine.setting("rpc.max_body_bytes") * 3 / 4) catch { t => fail wrong(t) }
+        let eof = offset + bytes.len() >= size
+        let data = match encoding {
+            .Base64 => std.enc.base64_str(bytes, .Standard),
+            .Utf8 => std.text.from_utf8(bytes) catch { _ => fail wrong(machine.invalid("$p is not valid UTF-8; read it with encoding base64")) },
+        }
+        FileContent { data, encoding, size, offset, eof }
+    }
+    fn path_write(req: WriteInput) -> PathStat fails { rpcbin.Fault } {
+        let p = sal.engine.path(req.path, .Write)?
+        let bytes = std.bytes.of_str(req.data)
+        if (req.encoding ?? .Utf8) == .Base64 { bytes = std.enc.base64_decode_vec(std.bytes.of_str(req.data.trim()), .Standard) catch { _ => fail wrong(machine.invalid("invalid base64")) } }
+        let how: machine.Writing = match req.mode { .CreateNew => .New, .Overwrite => .Over, .Append => .Append }
+        stat_out(machine.write(p, bytes, how, req.parents, req.atomic, req.perm) catch { t => fail wrong(t) })
+    }
+    fn path_touch(req: TouchInput) -> PathStat fails { rpcbin.Fault } {
+        let p = sal.engine.path(req.path, .Write)?
+        stat_out(machine.touch(p, req.parents) catch { t => fail wrong(t) })
+    }
+    fn path_mkdir(req: MkdirInput) -> PathStat fails { rpcbin.Fault } {
+        let p = sal.engine.path(req.path, .Write)?
+        stat_out(machine.make_dir(p, req.parents, req.perm) catch { t => fail wrong(t) })
+    }
+    fn path_copy(req: CopyInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        let dest = sal.engine.path(req.dest, .Write)?
+        there(src)?
+        sal.engine.submit(sal.engine.Order {
+            kind: "path.path_copy", title: "copy $src -> $dest", options: req.op.clone(), locks: [alone(dest)],
+            work: .Path(PathWork.Copy { policy: sal.engine.policy(), src, dest, recursive: req.recursive, over: req.overwrite, keep: req.preserve, exclude: req.exclude.clone() ?? [] }),
+        })
+    }
+    fn path_copy_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { sal.engine.result<TransferResult>(op_id, "path.path_copy")? }
+    fn path_move(req: MoveInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        // To move a link is to move the link, wherever it points.
+        let src = sal.engine.link_path(req.src, .Write)?
+        let dest = sal.engine.path(req.dest, .Write)?
+        there(src)?
+        sal.engine.submit(sal.engine.Order {
+            kind: "path.path_move", title: "move $src -> $dest", options: req.op.clone(), locks: if src == dest { [alone(src)] } else { [alone(src), alone(dest)] },
+            work: .Path(PathWork.Move { policy: sal.engine.policy(), src, dest, over: req.overwrite }),
+        })
+    }
+    fn path_move_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { sal.engine.result<TransferResult>(op_id, "path.path_move")? }
+    fn path_remove(req: RemoveInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let path = sal.engine.link_path(req.path, .Write)?
+        let policy = sal.engine.policy()
+        for a in policy.allow { if a == path { fail wrong(machine.trouble(.Forbidden, "refusing to remove the allowed root $path")) } }
+        sal.engine.submit(sal.engine.Order {
+            kind: "path.path_remove", title: "remove $path", options: req.op.clone(), locks: [alone(path)],
+            work: .Path(PathWork.Remove { policy, path, recursive: req.recursive, missing_ok: req.missing_ok }),
+        })
+    }
+    fn path_remove_result(op_id: str) -> TransferResult fails { rpcbin.Fault } { sal.engine.result<TransferResult>(op_id, "path.path_remove")? }
+    fn path_symlink(req: SymlinkInput) -> PathStat fails { rpcbin.Fault } {
+        let at = sal.engine.link_path(req.link, .Write)?
+        // A relative target stays as it is given; the place that it points to must be one that may be read.
+        let target = machine.expand(req.target) catch { t => fail wrong(t) }
+        let real = machine.leads_to(machine.normalize_text(target, machine.folder_of(at)))
+        sal.engine.policy().judge(real, .Read) catch { t => fail wrong(t) }
+        stat_out(machine.link(target, at, req.replace) catch { t => fail wrong(t) })
+    }
+    fn path_chmod(req: ChmodInput) -> u64 fails { rpcbin.Fault } {
+        let p = sal.engine.link_path(req.path, .Write)?
+        machine.set_mode(sal.engine.policy(), p, std.num.min(req.mode, 0o7777), req.recursive) catch { t => fail wrong(t) }
+    }
+    fn path_chown(req: ChownInput) -> u64 fails { rpcbin.Fault } {
+        let p = sal.engine.link_path(req.path, .Write)?
+        machine.set_owner(sal.engine.policy(), p, req.owner, req.group, req.recursive) catch { t => fail wrong(t) }
+    }
+    fn path_find(req: FindInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let root = sal.engine.path(req.root, .Read)?
+        let into = if req.output_path is .Some(o) { sal.engine.path(o, .Write)? } else { "" }
+        let ask = machine.FindAsk {
+            names: req.name_glob.clone() ?? [], name_regex: req.name_regex.clone() ?? "", path_regex: req.path_regex.clone() ?? "", kind: if req.kind is .Some(k) { .Some(kind_in(k)) } else { .None },
+            least_depth: (req.min_depth ?? 0).to_u64(), least: req.min_size, most: req.max_size, after: if req.modified_after is .Some(t) { .Some(t.secs) } else { .None }, before: if req.modified_before is .Some(t) { .Some(t.secs) } else { .None },
+            limit: std.num.clamp((req.limit ?? 10000).to_u64(), 1, 1000000),
+            hunt: machine.Hunt { hidden: req.include_hidden, gitignore: req.respect_gitignore, follow: req.follow_symlinks, depth: if req.max_depth is .Some(d) { .Some(d.to_u64()) } else { .None }, exclude: req.exclude.clone() ?? [] },
+        }
+        sal.engine.submit(sal.engine.Order { kind: "path.path_find", title: "find in $root", options: req.op.clone(), work: .Path(PathWork.Find { policy: sal.engine.policy(), root, ask, into }) })
+    }
+    fn path_find_result(op_id: str) -> FindResult fails { rpcbin.Fault } { sal.engine.result<FindResult>(op_id, "path.path_find")? }
+    fn path_grep(req: GrepInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let root = sal.engine.path(req.root, .Read)?
+        let ask = machine.GrepAsk {
+            pattern: req.pattern.clone(), literal: req.fixed_string, any_case: req.case_insensitive, names: req.name_glob.clone() ?? [], context: std.num.min(req.context ?? 0, 10).to_u64(),
+            limit: std.num.clamp((req.max_matches ?? 1000).to_u64(), 1, 100000), binary: req.binary, hunt: machine.Hunt { hidden: req.include_hidden, gitignore: req.respect_gitignore },
+        }
+        // A wrong pattern fails the call, and not only the operation.
+        let _ = ask.regex() catch { t => fail wrong(t) }
+        sal.engine.submit(sal.engine.Order { kind: "path.path_grep", title: "grep ${std.json.encode(req.pattern)} in $root", options: req.op.clone(), work: .Path(PathWork.Grep { policy: sal.engine.policy(), root, ask }) })
+    }
+    fn path_grep_result(op_id: str) -> GrepResult fails { rpcbin.Fault } { sal.engine.result<GrepResult>(op_id, "path.path_grep")? }
+    fn path_hash(req: HashInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let path = sal.engine.path(req.path, .Read)?
+        sal.engine.submit(sal.engine.Order { kind: "path.path_hash", title: "hash $path", options: req.op.clone(), work: .Path(PathWork.Hash { path, algo: req.algo }) })
+    }
+    fn path_hash_result(op_id: str) -> HashResult fails { rpcbin.Fault } { sal.engine.result<HashResult>(op_id, "path.path_hash")? }
+    fn path_du(req: DuInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let path = sal.engine.path(req.path, .Read)?
+        sal.engine.submit(sal.engine.Order { kind: "path.path_du", title: "du $path", options: req.op.clone(), work: .Path(PathWork.Du { policy: sal.engine.policy(), path, depth: (req.max_depth ?? 1).to_u64() }) })
+    }
+    fn path_du_result(op_id: str) -> DuResult fails { rpcbin.Fault } { sal.engine.result<DuResult>(op_id, "path.path_du")? }
+    fn path_watch(path: str) -> rpcbin.Follow fails { rpcbin.Fault } { follow_path(sal.engine.path(path, .Read)?)? }
 }

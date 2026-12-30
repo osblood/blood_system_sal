@@ -1,0 +1,79 @@
+/// The sockets of the machine and whose they are, from /proc/net and the open files of each process. Whose it is, is only
+/// known of processes that we may look into.
+namespace sal.process
+
+priv const TCP_STATES: Vec<str> = ["UNKNOWN", "ESTABLISHED", "SYN_SENT", "SYN_RECV", "FIN_WAIT1", "FIN_WAIT2", "TIME_WAIT", "CLOSE", "CLOSE_WAIT", "LAST_ACK", "LISTEN", "CLOSING"]
+
+priv fn hex(s: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64_radix(s, 16); n }
+
+/// An address as /proc/net/tcp has it: words of 32 bits, each in the order of this processor. `0100007F:1F90`.
+pub fn address_in(s: str) -> Option<(str, u64)> {
+    let w = s.split(":")
+    if w.len() != 2 { return .None }
+    let .Some(port) = hex(w[1]) else { return .None }
+    let a = w[0].clone()
+    if a.len() == 8 {
+        let .Some(n) = hex(a) else { return .None }
+        return .Some(("${std.sys.Ipv4Addr.from_bits(std.u32.swap_bytes(n.to_u32())).text()}:$port", port))
+    }
+    if a.len() != 32 { return .None }
+    let part: Vec<u64> = []
+    for i in 0..4 { let .Some(n) = hex(a[i * 8..i * 8 + 8]) else { return .None }; part.push(std.u32.swap_bytes(n.to_u32()).to_u64()) }
+    .Some(("[${std.sys.Ipv6Addr { hi: part[0] << 32 | part[1], lo: part[2] << 32 | part[3] }.text()}]:$port", port))
+}
+
+/// Which process has a socket, by the number of the socket.
+priv fn owners(only: Option<u32>) -> Map<str, (u32, str)> needs { std.sys.Fs } {
+    let out: Map<str, (u32, str)> = Map.new()
+    for p in if only is .Some(o) { [o].to_vec() } else { pids() } {
+        let name = text_at("/proc/$p/comm").trim().clone()
+        for fd in std.sys.Fs.list("/proc/$p/fd") catch { _ => continue } {
+            let to = std.sys.Fs.read_link("/proc/$p/fd/${fd.name}") catch { _ => continue }
+            if to.starts_with("socket:[") && to.ends_with("]") { let n = to[8..to.len() - 1].clone(); if !out.contains(n) { out.insert(n, (p, name.clone())) } }
+        }
+    }
+    out
+}
+
+/// One line of /proc/net/tcp and the like: the socket, and its number.
+pub fn socket_in(line: str, proto: SockProto) -> Option<(SocketInfo, str)> {
+    let f = std.text.split_whitespace(line)
+    if f.len() < 10 { return .None }
+    let .Some((local, _)) = address_in(f[1]) else { return .None }
+    let .Some((remote, port)) = address_in(f[2]) else { return .None }
+    let state: Option<str> = if proto is .Tcp { .Some(TCP_STATES.get_cloned(hex(f[3]) ?? 0) ?? "UNKNOWN") } else { .None }
+    let listens = state == .Some("LISTEN")
+    .Some((SocketInfo { proto, local, remote: if listens || port == 0 { .None } else { .Some(remote) }, state }, f[9].clone()))
+}
+
+/// One line of /proc/net/unix. A path can hold blanks.
+pub fn unix_in(line: str) -> Option<(SocketInfo, str)> {
+    let f = std.text.split_whitespace(line)
+    if f.len() < 7 || f[0] == "Num" { return .None }
+    let state = if (hex(f[3]) ?? 0) & 0x10000 != 0 { "LISTEN" } else { match f[5] { "02" => "CONNECTING", "03" => "CONNECTED", "04" => "DISCONNECTING", _ => "UNCONNECTED" } }
+    let path = ""
+    if f.len() > 7 { let mark = " ${f[6]} "; let at = line.find(mark) ?? 0; path = line[at + mark.len()..line.len()].clone() }
+    .Some((SocketInfo { proto: .Unix, local: path, state: .Some(state) }, f[6].clone()))
+}
+
+pub fn sockets(only: Option<u32>) -> Vec<SocketInfo> needs { std.sys.Fs } {
+    let whose = owners(only)
+    let found: Vec<(SocketInfo, str)> = []
+    for file in ["tcp", "tcp6", "udp", "udp6", "unix"] {
+        for l in text_at("/proc/net/$file").lines() {
+            // The line with the names of the columns is no socket.
+            let one = if file == "unix" { unix_in(l) } else { socket_in(l, if file.starts_with("tcp") { .Tcp } else { .Udp }) }
+            if one is .Some(x) { found.push(x.clone()) }
+        }
+    }
+    let out: Vec<SocketInfo> = []
+    for (s, n) in found {
+        if whose.lookup(n) is .Some((p, name)) { out.push(SocketInfo { pid: .Some(p), process: .Some(name.clone()), ..s.clone() }) } else if only is .None { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Those that wait for somebody: TCP that listens, and all of UDP.
+pub fn listeners() -> Vec<SocketInfo> needs { std.sys.Fs } { [s.clone() for s in sockets(.None) if s.proto is .Udp || (s.proto is .Tcp && s.state == .Some("LISTEN"))] }
+
+pub fn port_of(address: str) -> Option<u32> { let w = address.split(":"); let n: Option<u32> = try std.num.parse_u32(w[w.len() - 1]); n }

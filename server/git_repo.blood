@@ -1,0 +1,136 @@
+/// A repository as a whole: what it is, make one, find them below a folder, clean it, and its settings.
+namespace sal.git
+
+pub fn head_out(r: Repo, h: Head) -> GitHead needs { Tools } fails { machine.Trouble } {
+    let short: Option<str> = if h.commit is .Some(c) { .Some(r.short(c)?) } else { .None }
+    GitHead { commit: h.commit.clone(), short, branch: h.branch.clone(), detached: h.detached, upstream: h.upstream.clone() }
+}
+
+pub fn Repo.probe(r: Repo) -> GitProbe needs { Tools } fails { machine.Trouble } {
+    GitProbe {
+        root: r.root.clone(), git_dir: r.git_dir.clone(), common_dir: r.common.clone(), prefix: r.prefix() ?? "", bare: r.bare, shallow: r.shallow,
+        head: head_out(r, r.head()?)?, state: r.state(), index_locked: exists("${r.git_dir}/index.lock"), origin_url: r.config("remote.origin.url")?,
+    }
+}
+
+priv const KEYS: Vec<str> = ["user", "branch", "remote", "pull", "push", "fetch", "merge", "init"]
+priv const PROGRAMS: Vec<str> = ["command", "helper", "uploadpack", "receivepack", "proxy"]
+
+/// Only keys that name no program: git would run it for the next caller.
+pub fn key_ok(key: str) fails { machine.Trouble } {
+    let parts = std.text.ascii_lower_str(key).split(".")
+    let good = parts.len() > 1 && KEYS.contains(parts[0]) && !key.contains("\n") && !key.contains("\0") && !key.contains("=")
+    for w in PROGRAMS { if parts[parts.len() - 1].contains(w) { good = false } }
+    if !good { fail machine.invalid("config key '$key' is not reachable over RPC; sections: ${std.text.join(KEYS, ", ")}") }
+}
+
+pub fn write_file(path: str, text: str) needs { std.sys.Fs } fails { machine.Trouble } {
+    make_folder(parent(path))?
+    std.sys.write_text(path, text) catch { e => fail of_files(io_words(e)) }
+}
+pub fn make_folder(path: str) needs { std.sys.Fs } fails { machine.Trouble } { std.sys.Fs.make_dir_all(path) catch { e => fail of_files(io_words(e)) } }
+
+pub fn init(q: GitInitReq) -> GitProbe needs { Tools } fails { machine.Trouble } {
+    let path = checked_path(q.path)?
+    let dir: Option<str> = if some(q.git_dir) is .Some(d) { .Some(checked_path(d)?) } else { .None }
+    let branch = some(q.initial_branch) ?? "development"
+    name_ok("initial_branch", branch)?
+    for e in q.config ?? [] { key_ok(e.key)? }
+    make_folder(path)?
+    let at = path.clone()
+    let args: Vec<str> = ["init", "--quiet", "--template="]
+    // git refuses a name with a space. The Rust service takes it, and so do we.
+    let odd = !start(Run { args: ["check-ref-format", "refs/heads/$branch"], cwd: path.clone() })?.is_good()
+    if !odd { args.push("--initial-branch=$branch") }
+    if dir is .Some(d) { make_folder(d)?; at = d.clone(); args.push("--bare") } else if q.bare ?? false { args.push("--bare") }
+    args.push("--")
+    args.push(at.clone())
+    start(Run { args, cwd: path.clone() })?.must()?
+    if dir is .Some(d) {
+        start(Run { args: ["config", "--file", "$d/config", "core.bare", "false"], cwd: d.clone() })?.must()?
+        start(Run { args: ["config", "--file", "$d/config", "core.worktree", real(path)], cwd: d.clone() })?.must()?
+    }
+    let r = open_at(path, dir)?
+    if odd && r.head_commit()? is .None { write_file("${r.git_dir}/HEAD", "ref: refs/heads/$branch\n")? }
+    for e in q.config ?? [] { r.run(["config", "--local", e.key.clone(), e.value.clone()])?.must()? }
+    // A lasting folder for each: other programs look for them.
+    for f in ["info", "hooks"] { make_folder("${r.git_dir}/$f")? }
+    if some(q.alternates) is .Some(a) { write_file("${r.git_dir}/objects/info/alternates", "$a\n")? }
+    if q.exclude is .Some(x) { write_file("${r.git_dir}/info/exclude", x)? }
+    if q.description is .Some(d) { write_file("${r.git_dir}/description", d)? }
+    open_at(path, dir)?.probe()?
+}
+
+/// The repositories below a folder. What lies inside a repository is not looked at.
+pub fn discover(q: GitDiscoverReq) -> Vec<str> needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let root = checked_path(q.root)?
+    if !is_dir(root) { fail machine.invalid("$root is not a directory") }
+    let depth = std.num.min(std.num.max(q.max_depth ?? 4, 1), 8)
+    let pattern = some(q.pattern) ?? "*"
+    if exists("$root/.git") { return if simple_fit(pattern, std.path.file_name(root) ?? "") { [root] } else { [] } }
+    let out: Vec<str> = []
+    look_below(root, depth, pattern, mut out)
+    out.sort()
+    out
+}
+priv fn look_below(dir: str, depth: u32, pattern: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth == 0 { return }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path = if dir == "/" { "/${e.name}" } else { "$dir/${e.name}" }
+        if e.name.starts_with(".") || e.name == "node_modules" || e.name == "target" || !is_real_dir(path) { continue }
+        if exists("$path/.git") { if simple_fit(pattern, e.name) { out.push(path) } } else { look_below(path, depth - 1, pattern, mut out) }
+    }
+}
+pub fn is_real_dir(path: str) -> bool needs { std.sys.Fs } { let s = std.sys.Fs.lstat(path) catch { _ => return false }; s.kind is .Dir }
+
+/// Removes what git does not know. Unless told otherwise it only says what would go.
+pub fn Repo.clean(r: Repo, folders: bool, ignored: bool, only_say: bool) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    r.need_files()?
+    let found = [e.path.clone() for e in r.entries(false, .Normal, if ignored { .Normal } else { .No })? if e.code == "??" || e.code == "!!"]
+    let out: Vec<str> = []
+    for rel in found {
+        let path = "${r.root}/$rel"
+        let folder = rel.ends_with("/")
+        if folder && (!folders || exists("${path}.git")) { continue }
+        if !only_say { if folder { std.sys.Fs.remove_tree(path[0..path.len() - 1]) catch { e => fail of_io(e) } } else { std.sys.Fs.remove(path) catch { e => fail of_io(e) } } }
+        out.push(rel.clone())
+    }
+    out
+}
+pub fn of_io(e: std.sys.IoError) -> machine.Trouble { machine.internal("I/O error: ${io_words(e)}") }
+
+/// The last value counts, as for git itself. Blank is as good as none.
+pub fn Repo.config_get(r: Repo, key: str, local: bool) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["config", "--null", "--includes", "--get", key.clone()]
+    if local { args = ["config", "--null", "--local", "--get", key.clone()] }
+    let s = r.run(args)?
+    if s.code != 0 && s.code != 1 { fail failed(reason(s.err)) }
+    let v = if s.parts().is_empty() { "" } else { s.parts()[0].trim() }
+    if v == "" { .None } else { .Some(v) }
+}
+
+/// Whether something has changed.
+pub fn Repo.config_set(r: Repo, key: str, value: Option<str>, add: bool) -> bool needs { Tools } fails { machine.Trouble } {
+    let .Some(v) = value else {
+        let s = r.run(["config", "--local", "--unset", key.clone()])?
+        // 5: there was none.
+        if s.code == 5 { return false }
+        s.must()?
+        return true
+    }
+    if add {
+        if r.run(["config", "--null", "--local", "--get-all", key.clone()])?.parts().contains(v) { return false }
+        r.run(["config", "--local", "--add", key.clone(), v.clone()])?.must()?
+        return true
+    }
+    if r.config_get(key, true)? == .Some(v.clone()) { return false }
+    if r.run(["config", "--null", "--local", "--get-all", key.clone()])?.parts().len() > 1 { fail failed("entry is not unique due to being a multivar") }
+    r.run(["config", "--local", key.clone(), v.clone()])?.must()?
+    true
+}
+
+/// Which commit a name stands for; nothing when there is none.
+pub fn Repo.rev(r: Repo, name: str) -> GitRev needs { Tools } fails { machine.Trouble } {
+    let .Some(sha) = r.object_of(name)? else { return GitRev {} }
+    GitRev { short: .Some(r.short(sha)?), sha: .Some(sha) }
+}

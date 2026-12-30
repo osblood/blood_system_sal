@@ -1,0 +1,27 @@
+# Create a feature branch and an annotated tag, then verify both appear in listings.
+flow sal_test_git_branch_and_tag "Create and list a branch and tag"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+paths = blood_system_sal.system.system_paths()
+repo = paths.?var.orValue('') + '/' + dir_name
+
+br_ok = blood_system_sal.git.branch_create(input={at={path=repo}, name='feature/sal-test'})
+    expect br_ok
+
+branches = blood_system_sal.git.branch_list(input={at={path=repo}})
+    after br_ok
+    expect size(branches) >= 2
+
+tag_ok = blood_system_sal.git.tag_create(input={at={path=repo}, message='test tag v0.1.0', name='v0.1.0-test'})
+    after branches
+    expect tag_ok
+
+tags = blood_system_sal.git.tag_list(input={path=repo})
+    after tag_ok
+    expect size(tags) >= 1
+
+output branch_count = size(branches)
+output tag_count = size(tags)

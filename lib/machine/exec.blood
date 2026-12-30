@@ -23,6 +23,8 @@ pub struct Spec {
     pub grace_ms: u64 = 5000,
     /// Its lines do not go to the log: for a program that is only asked something.
     pub silent: bool = false,
+    /// A file that it writes: how large that is now is told as progress.
+    pub grows: str = "",
 }
 
 pub struct Outcome {
@@ -142,6 +144,9 @@ pub fn run(s: Spec) -> Outcome needs { Places, Report, std.sys.Fs, std.sys.Proce
     Report.group(pid.to_i32(), false)
     std.sys.IoChild.abort(move child)
     let took = now_ms() - begun
+    // Who stops a service often stops its programs at the same moment. Then that is no result of the program, and the
+    // service has to know first that it is stopping.
+    if end.exit is .Some(.Signal(_)) && !end.cancelled && !end.timed_out { std.sys.Clock.sleep(std.time.millis(STOP_MS)) }
     let (code, signal): (Option<i32>, Option<i32>) = match end.exit { .Some(.Code(c)) => (.Some(c.to_i32()), .None), .Some(.Signal(n)) => (.None, .Some(n.to_i32())), _ => (.None, .None) }
     if !s.silent { Report.say(.Info, s.src, "exit ${if code is .Some(c) { "$c" } else { "signal ${signal ?? 0}" }} in $took ms") }
     Outcome { argv, pid, code, signal, out: end.out.data.view_of().to_vec(), err: end.err.data.view_of().to_vec(), out_cut: end.out.cut, err_cut: end.err.cut, ms: took, timed_out: end.timed_out, cancelled: end.cancelled }
@@ -160,12 +165,21 @@ priv fn of_start(file: str, e: std.sys.IoError) -> Trouble {
 
 priv struct End { priv exit: Option<std.sys.Exit> = .None, priv out: Kept = Kept {}, priv err: Kept = Kept {}, priv timed_out: bool = false, priv cancelled: bool = false }
 
+/// So long may the word that we stop come after the end of a program.
+priv const STOP_MS: i64 = 300
 /// How long one look at a stream may wait: so long can a cancel or a line of input take to be seen.
 priv const LOOK_NS: u64 = 20_000_000
 /// A daemon that left the group can hold the pipes for ever: after the end we read this long.
 priv const DRAIN_MS: u64 = 1000
 
-priv fn follow(mut child: std.sys.IoChild, s: Spec, pid: i32, begun: u64) -> End needs { Report, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+/// Headers that came say how large it will be.
+priv fn tell_growth(file: str, said: [u8]) needs { Report, std.sys.Fs } {
+    let now = std.sys.Fs.stat(file) catch { _ => return }
+    let total = if answer_in(said) is .Some(a) { a.length ?? 0 } else { 0 }
+    Report.progress("download", now.len / 1024, total / 1024)
+}
+
+priv fn follow(mut child: std.sys.IoChild, s: Spec, pid: i32, begun: u64) -> End needs { Report, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
     let end = End {}
     let (out, err) = (Kept {}, Kept {})
     let feed: Vec<u8> = s.stdin ?? []
@@ -177,8 +191,10 @@ priv fn follow(mut child: std.sys.IoChild, s: Spec, pid: i32, begun: u64) -> End
     // 0: it runs as it should. Else when SIGKILL is due.
     let kill_at: u64 = 0
     let gone_at: u64 = 0
+    let told = begun
     while true {
         let now = now_ms()
+        if s.grows != "" && now - told >= 500 { told = now; tell_growth(s.grows, end.out.data.view_of()) }
         if kill_at == 0 && end.exit is .None {
             if Report.is_cancelled() { end.cancelled = true } else if s.timeout_ms > 0 && now - begun >= s.timeout_ms { end.timed_out = true }
             if end.cancelled || end.timed_out {

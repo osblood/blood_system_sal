@@ -1,0 +1,139 @@
+/// Temperatures, the graphics card and the battery, where this machine tells of them: all in /sys.
+namespace sal.system
+
+/// The same label a second time (two disks of one kind) is one sensor.
+pub struct Sensor { pub label: str, pub celsius: Option<f32>, pub highest: Option<f32>, pub critical: Option<f32> }
+
+/// What the chip, the sensor and the device are called; without a name of its own it has its number.
+priv fn sensor_label(chip: str, label: str, model: str, number: u64) -> str {
+    if label != "" && model != "" { "$chip $label $model" } else if label != "" { "$chip $label" } else if model != "" { "$chip $model" } else { "$chip temp$number" }
+}
+
+/// The kernel counts in thousandths of a degree.
+priv fn celsius_at(path: str) -> Option<f32> needs { std.sys.Fs } {
+    let n: Option<i64> = try std.num.parse_i64(text_of(path).trim())
+    if n is .Some(x) { .Some(x.to_f32() / 1000.0) } else { .None }
+}
+
+/// The number in `temp3_input`.
+priv fn sensor_number(file: str) -> Option<u64> {
+    if !file.starts_with("temp") || !file.ends_with("_input") { return .None }
+    let n: Option<u64> = try std.num.parse_u64(file[4..file.len() - 6])
+    n
+}
+
+priv fn take_sensor(mut all: Vec<Sensor>, s: Sensor) {
+    for i in 0..all.len() {
+        if all[i].label != s.label { continue }
+        if s.celsius is .Some(_) { all[i].celsius = s.celsius }
+        return
+    }
+    all.push(s.clone())
+}
+
+priv fn sensors() -> Vec<Sensor> needs { std.sys.Fs } {
+    let out: Vec<Sensor> = []
+    for e in std.sys.Fs.list("/sys/class/hwmon") ?? [] {
+        let dir = "/sys/class/hwmon/${e.name}"
+        for f in std.sys.Fs.list(dir) ?? [] {
+            let .Some(n) = sensor_number(f.name) else { continue }
+            let label = sensor_label(text_of("$dir/name").trim(), text_of("$dir/temp${n}_label").trim(), text_of("$dir/device/model").trim(), n)
+            take_sensor(mut out, Sensor { label, celsius: celsius_at("$dir/${f.name}"), highest: celsius_at("$dir/temp${n}_highest"), critical: celsius_at("$dir/temp${n}_crit") })
+        }
+    }
+    if !out.is_empty() { return out }
+    // A small board has no chips for it, only zones.
+    for e in std.sys.Fs.list("/sys/class/thermal") ?? [] {
+        if !e.name.starts_with("thermal_") { continue }
+        let t = celsius_at("/sys/class/thermal/${e.name}/temp")
+        if t is .Some(_) { out.push(Sensor { label: "${text_of("/sys/class/thermal/${e.name}/type").trim()} temp0", celsius: t, highest: .None, critical: .None }) }
+    }
+    out
+}
+
+/// The hottest first. `highest` holds the most that was ever seen of each.
+pub fn temperatures(found: Vec<Sensor>, mut highest: Map<str, f32>) -> Vec<Temperature> {
+    let out: Vec<Temperature> = []
+    for s in found {
+        let .Some(t) = s.celsius else { continue }
+        if t <= 0.0 { continue }
+        let most = std.f32.max(highest.lookup(s.label) ?? t, t)
+        highest.insert(s.label.clone(), most)
+        let critical: Option<f32> = if s.critical is .Some(c) && c > 0.0 { .Some(c) } else { .None }
+        out.push(Temperature { label: s.label.clone(), celsius: t, max: .Some(most), critical })
+    }
+    out.sort_by { a, b => b.celsius.cmp(a.celsius) }
+    out.truncate(12)
+    out
+}
+
+/// The names of a maker and of its device in the list of all PCI devices. Of a maker each device is on a line that begins
+/// with a tab, below the line of the maker itself.
+pub fn pci_name(ids: str, maker: str, device: str) -> (str, str) {
+    let (vendor, model, mine) = ("", "", false)
+    for l in std.text.lines_views(ids) {
+        if l.starts_with("#") || l == "" { continue }
+        if l.starts_with("C ") || (mine && !l.starts_with("\t")) { break }
+        if !mine { if l.starts_with("$maker ") { vendor = l[maker.len() + 1..l.len()].trim().clone(); mine = true } }
+        else if l.starts_with("\t$device ") { model = l[device.len() + 2..l.len()].trim().clone() }
+    }
+    (vendor, model)
+}
+
+/// These two are known without the list.
+priv const AMD: str = "1002"
+
+/// The name of a card, or None when it is no graphics card or not one that tells how busy it is.
+priv fn card_name(dev: str) -> Option<str> needs { std.sys.Fs } {
+    if !text_of("$dev/class").trim().starts_with("0x03") || text_of("$dev/vendor").trim() != "0x$AMD" { return .None }
+    let device = text_of("$dev/device").trim().replace("0x", "")
+    let (vendor, model) = pci_name(text_of("/usr/share/hwdata/pci.ids"), AMD, device)
+    .Some(if model != "" { model } else if vendor != "" { vendor } else { "Advanced Micro Devices, Inc. [AMD/ATI]" })
+}
+
+/// The first card that tells how busy it is. `names` keeps what each is called: the list of names is long.
+priv fn card(mut names: Map<str, str>) -> Option<Gpu> needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("/sys/class/drm") ?? [] {
+        if !e.name.starts_with("card") || e.name.contains("-") { continue }
+        let dev = "/sys/class/drm/${e.name}/device"
+        let busy: Option<f32> = try std.num.parse_f32(text_of("$dev/gpu_busy_percent").trim())
+        let .Some(percent) = busy else { continue }
+        if !names.contains(e.name) { names.insert(e.name.clone(), card_name(dev) ?? e.name.clone()) }
+        return .Some(Gpu { name: names.lookup(e.name) ?? "GPU", percent, memory_used: number_at("$dev/mem_info_vram_used"), memory_total: number_at("$dev/mem_info_vram_total") })
+    }
+    .None
+}
+
+/// One line of nvidia-smi: name, percent, MiB used, MiB in all.
+pub fn nvidia_in(text: str) -> Option<Gpu> {
+    let f = [x.trim().clone() for x in text.split("\n")[0].split(",")]
+    if f.len() < 2 { return .None }
+    let busy: Option<f32> = try std.num.parse_f32(f[1])
+    let .Some(percent) = busy else { return .None }
+    let mib: Vec<Option<u64>> = []
+    for i in 2..4 { let n: Option<u64> = if i < f.len() { try std.num.parse_u64(f[i]) } else { .None }; mib.push(if n is .Some(x) { .Some(x * 1048576) } else { .None }) }
+    .Some(Gpu { name: f[0].clone(), percent, memory_used: mib[0], memory_total: mib[1] })
+}
+
+priv fn nvidia() -> Option<Gpu> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let text = provide { machine.Report.Quiet } { machine.ask("nvidia-smi", ["--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"], 3000) catch { _ => return .None } }
+    nvidia_in(text)
+}
+
+/// `status` is what the kernel says of it.
+pub fn battery_of(percent: str, status: str, on_ac: bool) -> Option<Battery> {
+    let n: Option<f32> = try std.num.parse_f32(percent.trim())
+    let .Some(p) = n else { return .None }
+    let s = status.trim().lower()
+    .Some(Battery { percent: p, state: match s { "charging" | "discharging" | "not charging" => s, "full" => "charged", _ => "unknown" }, on_ac })
+}
+
+priv fn battery() -> Option<Battery> needs { std.sys.Fs } {
+    let (on_ac, found) = (false, "")
+    for e in std.sys.Fs.list("/sys/class/power_supply") ?? [] {
+        let dir = "/sys/class/power_supply/${e.name}"
+        let kind = text_of("$dir/type").trim().clone()
+        if kind == "Battery" && found == "" { found = dir } else if kind == "Mains" || kind == "USB" { on_ac = on_ac || text_of("$dir/online").trim() == "1" }
+    }
+    if found == "" { .None } else { battery_of(text_of("$found/capacity"), text_of("$found/status"), on_ac) }
+}

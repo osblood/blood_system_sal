@@ -1,0 +1,79 @@
+/// The lines beside a log that show how commits hang together, and the names that point to each.
+namespace sal.git
+
+/// By commit: where HEAD is, then branches, those of remotes, and tags.
+pub fn Repo.names_on_commits(r: Repo) -> Map<str, Vec<str>> needs { Tools } fails { machine.Trouble } {
+    let head = r.head_commit()?
+    names_by_commit(r.ask(["for-each-ref", "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)", "refs/heads", "refs/remotes", "refs/tags"])?, head, if r.head_ref() is .Some(f) { short_ref(f) } else { "" })
+}
+
+pub fn names_by_commit(text: str, head: Option<str>, branch: str) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    if head is .Some(id) { out.push_entry(id.clone(), if branch == "" { "HEAD" } else { "HEAD -> $branch" }) }
+    let found: Vec<(str, str, str)> = []
+    for l in text.split("\n") {
+        let f = l.split("\0")
+        if f.len() < 5 { continue }
+        let id = if f[1] == "commit" { f[2].clone() } else if f[3] == "commit" { f[4].clone() } else { continue }
+        if f[0].starts_with("refs/heads/") { if head is .None || short_ref(f[0]) != branch { found.push(("0", short_ref(f[0]), id)) } }
+        else if f[0].starts_with("refs/remotes/") { found.push(("1", f[0][13..f[0].len()].clone(), id)) }
+        else { found.push(("2", "tag: ${f[0][10..f[0].len()]}", id)) }
+    }
+    found.sort_by { a, b => std.text.cmp("${a.0}${a.1}", "${b.0}${b.1}") }
+    for (_, name, id) in found { out.push_entry(id.clone(), name.clone()) }
+    out
+}
+
+/// One line: a bar for each lane that goes on, and the marks over it.
+priv fn art(lanes: Vec<str>, marks: Vec<(u64, str)>) -> str {
+    let cells: Vec<str> = []
+    for l in lanes { cells.push(if l == "" { " " } else { "|" }); cells.push(" ") }
+    let wide = std.num.max(cells.len(), 2)
+    for (at, _) in marks { wide = std.num.max(wide, at + 1) }
+    for _ in cells.len()..wide { cells.push(" ") }
+    for (at, m) in marks { cells[at] = m.clone() }
+    "${std.text.join(cells, "").trim_end()} "
+}
+
+/// The first lane from `at` that nobody uses. At the end one is added.
+priv fn free_lane(mut lanes: Vec<str>, at: u64) -> u64 {
+    for i in at..lanes.len() { if lanes[i] == "" { return i } }
+    lanes.push("")
+    lanes.len() - 1
+}
+
+/// A lane holds the commit that it waits for, "" is a free one.
+pub fn draw(mut all: Vec<GitCommit>, names: Map<str, Vec<str>>) {
+    let lanes: Vec<str> = []
+    for i in 0..all.len() {
+        let id = all[i].id.clone()
+        let col = lanes.index_of(id) ?? free_lane(mut lanes, 0)
+        lanes[col] = id.clone()
+        let art_lines: Vec<str> = [art(lanes, [(2 * col, "*")])]
+        all[i].refs = names.lookup(id) ?? []
+        let joining = [k for k in 0..lanes.len() if k != col && lanes[k] == id]
+        lanes[col] = if all[i].parents.is_empty() { "" } else { all[i].parents[0].clone() }
+        for k in joining { lanes[k] = "" }
+        if !joining.is_empty() {
+            let marks: Vec<(u64, str)> = []
+            for k in joining { if k > col { marks.push((2 * k - 1, "/")) } }
+            art_lines.push(art(lanes, marks))
+        }
+        let opened: Vec<u64> = []
+        for n in 1..std.num.max(all[i].parents.len(), 1) {
+            let p = all[i].parents[n].clone()
+            if lanes.contains(p) { continue }
+            let slot = free_lane(mut lanes, col + 1)
+            lanes[slot] = p
+            opened.push(slot)
+        }
+        if !opened.is_empty() {
+            let shown = lanes.clone()
+            let marks: Vec<(u64, str)> = []
+            for s in opened { shown[s] = ""; marks.push((2 * s - 1, "\\")) }
+            art_lines.push(art(shown, marks))
+        }
+        all[i].graph = art_lines
+        while !lanes.is_empty() && lanes[lanes.len() - 1] == "" { let _: Option<str> = try lanes.pop() }
+    }
+}

@@ -1,0 +1,120 @@
+/// What a new container is to be: checked, and in the words of the engine.
+namespace sal.container
+
+/// What the overlay network of a Hero needs. Everybody may ask for this device, and with it for `NET_ADMIN`.
+priv const TUN: str = "/dev/net/tun"
+priv const OVERLAY: str = "NET_ADMIN"
+
+priv fn check_device(p: str, what: str) fails { machine.Trouble } {
+    let bad = !p.starts_with("/dev/") || p.len() == 5 || p.contains("\0")
+    for part in p.split("/") { if part == ".." || part == "." { bad = true } }
+    if bad { fail machine.invalid("device $what path ${std.json.encode(p)}: an absolute path under /dev/") }
+}
+
+priv fn some(t: Option<str>) -> Option<str> { if t is .Some(x) && x != "" { .Some(x.clone()) } else { .None } }
+
+/// The same spec with its devices and capabilities checked and written one way: `cap_net_admin` is `NET_ADMIN`, once.
+pub fn ContainerSpec.checked(sp: ContainerSpec) -> ContainerSpec fails { machine.Trouble } {
+    let out = sp.clone()
+    if sp.devices is .Some(devices) {
+        let all: Vec<DeviceMap> = []
+        for d in devices {
+            check_device(d.host, "host")?
+            let (inside, letters) = (some(d.container), some(d.permissions))
+            if inside is .Some(c) { check_device(c, "container")? }
+            if letters is .Some(p) { for b in std.bytes.of_str(p) { if b != 'r' && b != 'w' && b != 'm' { fail machine.invalid("device ${d.host}: permissions ${std.json.encode(p)} are letters of \"rwm\"") } } }
+            all.push(DeviceMap { host: d.host.clone(), container: inside, permissions: letters })
+        }
+        out.devices = .Some(all)
+    }
+    if sp.cap_add is .Some(caps) {
+        let all: Vec<str> = []
+        for c in caps {
+            let up = c.trim().upper()
+            let name = if up.starts_with("CAP_") { up[4..up.len()].clone() } else { up }
+            let bad = name == ""
+            for b in std.bytes.of_str(name) { if !std.text.is_ascii_upper(b) && b != '_' { bad = true } }
+            if bad { fail machine.invalid("capability ${std.json.encode(c)}: a name like NET_ADMIN") }
+            if !all.contains(name) { all.push(name) }
+        }
+        out.cap_add = .Some(all)
+    }
+    out
+}
+
+/// What in a checked spec reaches the host itself, so that only an admin or this Hero may ask for it.
+pub fn ContainerSpec.beyond(sp: ContainerSpec) -> Option<str> {
+    for d in sp.devices.clone() ?? [] {
+        let inside = d.container.clone() ?? d.host.clone()
+        if d.host != TUN || inside != TUN { return .Some("device ${d.host} at $inside") }
+    }
+    let on_host = (sp.network.clone() ?? "") == "host"
+    for c in sp.cap_add.clone() ?? [] {
+        if c != OVERLAY { return .Some("capability $c") }
+        if on_host { return .Some("capability $c on the host network") }
+    }
+    .None
+}
+
+priv fn list_of(all: Vec<str>) -> str { "[${std.text.join(all, ",")}]" }
+pub fn strings(all: Vec<str>) -> str { list_of([std.json.encode(x) for x in all]) }
+pub fn string_map(all: Map<str, str>) -> str { let o = Obj {}; let names = all.keys(); names.sort(); for k in names { o.text(k, all.lookup(k) ?? "") }; o.done() }
+/// `KEY=VALUE`, in the order of the names.
+pub fn env_list(env: Option<Map<str, str>>) -> Vec<str> { let out: Vec<str> = []; if env is .Some(m) { for (k, v) in m.entries() { out.push("$k=$v") } }; out.sort(); out }
+
+priv fn port_key(p: PortMap) -> str { "${p.container_port}/${match p.proto ?? .Tcp { .Udp => "udp", .Sctp => "sctp", .Tcp => "tcp" }}" }
+
+/// The body of `POST /containers/create`. The paths of its mounts were checked before.
+pub fn ContainerSpec.body(sp: ContainerSpec) -> str {
+    let (exposed, bindings, keys): (Obj, Obj, Vec<str>) = (Obj {}, Obj {}, [])
+    let ports = sp.ports.clone() ?? []
+    for p in ports { let k = port_key(p); if !keys.contains(k) { keys.push(k) } }
+    for k in keys {
+        exposed.put(k, "{}")
+        let here: Vec<str> = []
+        for p in ports { if port_key(p) == k { here.push("{\"HostIp\":${std.json.encode(p.host_ip.clone() ?? "")},\"HostPort\":\"${if p.host_port is .Some(n) { "$n" } else { "" }}\"}") } }
+        bindings.put(k, list_of(here))
+    }
+    let mounts = ["{\"Type\":\"${if m.volume { "volume" } else { "bind" }}\",\"Source\":${std.json.encode(m.source)},\"Target\":${std.json.encode(m.target)},\"ReadOnly\":${m.read_only}}" for m in sp.mounts.clone() ?? []]
+    let host = Obj {}
+    host.put("PortBindings", bindings.done())
+    host.put("Mounts", list_of(mounts))
+    host.flag("AutoRemove", sp.auto_remove)
+    host.flag("Privileged", sp.privileged)
+    host.maybe("NetworkMode", sp.network)
+    if some(sp.restart) is .Some(r) { host.put("RestartPolicy", "{\"Name\":${std.json.encode(r)}}") }
+    if sp.memory_bytes is .Some(n) { host.put("Memory", "$n") }
+    if sp.cpus is .Some(c) { host.put("NanoCpus", "${(c.to_f64() * 1000000000.0).to_i64()}") }
+    if sp.init is .Some(i) { host.flag("Init", i) }
+    let devices = ["{\"PathOnHost\":${std.json.encode(d.host)},\"PathInContainer\":${std.json.encode(d.container.clone() ?? d.host.clone())},\"CgroupPermissions\":${std.json.encode(d.permissions.clone() ?? "rwm")}}" for d in sp.devices.clone() ?? []]
+    if !devices.is_empty() { host.put("Devices", list_of(devices)) }
+    let caps = sp.cap_add.clone() ?? []
+    if !caps.is_empty() { host.put("CapAdd", strings(caps)) }
+    let o = Obj {}
+    o.text("Image", sp.image)
+    o.put("Env", strings(env_list(sp.env)))
+    o.put("Labels", string_map(sp.labels.clone() ?? Map.new()))
+    o.flag("Tty", sp.tty)
+    o.flag("AttachStdout", true)
+    o.flag("AttachStderr", true)
+    o.put("ExposedPorts", exposed.done())
+    o.put("HostConfig", host.done())
+    if sp.cmd is .Some(c) { o.put("Cmd", strings(c)) }
+    if sp.entrypoint is .Some(e) { o.put("Entrypoint", strings(e)) }
+    o.maybe("WorkingDir", sp.workdir)
+    o.maybe("User", sp.user)
+    o.maybe("Hostname", sp.hostname)
+    o.done()
+}
+
+/// The login at a registry, as an engine wants it in a header.
+pub fn login(a: Option<RegistryAuth>) -> (str, str) {
+    let o = Obj {}
+    if a is .Some(x) {
+        o.text("username", x.username.clone() ?? "")
+        o.text("password", x.password.clone() ?? "")
+        o.text("serveraddress", x.server.clone() ?? "")
+        o.text("identitytoken", x.identity_token.clone() ?? "")
+    }
+    ("X-Registry-Auth", std.enc.base64_str(std.bytes.of_str(o.done()).view_of(), .Url))
+}

@@ -8,8 +8,8 @@ priv fn upto(n: Option<u32>, usual: u64, most: u64) -> u64 { std.num.clamp((n ??
 priv fn one_of(states: Option<Vec<sal.shared.OpState>>, s: sal.shared.OpState) -> bool { let .Some(all) = states else { return true }; all.is_empty() || all.contains(s) }
 
 priv fn info_of(a: OpArchive) -> OpInfo {
-    OpInfo { op_id: a.op_id.clone(), kind: a.kind.clone(), title: a.title.clone(), state: a.state, progress: a.progress.clone(), tags: a.tags.clone(), caller: a.caller.clone(), created_at: a.created_at.clone(), started_at: a.started_at.clone(),
-        finished_at: .Some(a.finished_at.clone()), duration_ms: .Some(a.duration_ms), error: a.error.clone(), archived: true, archive_sid: .Some(a.sid.clone()), log_lines: a.log_lines, log_dropped: a.log_dropped, result_json: a.result_json.clone() }
+    OpInfo { op_id: a.op_id.clone(), kind: a.kind.clone(), title: a.title.clone(), state: a.state, progress: a.progress.clone(), tags: a.tags.clone(), caller: a.caller.clone(), created_at: a.created_at, started_at: a.started_at,
+        finished_at: .Some(a.finished_at), duration_ms: .Some(a.duration_ms), error: a.error.clone(), archived: true, archive_sid: .Some(a.sid.clone()), log_lines: a.log_lines, log_dropped: a.log_dropped, result_json: a.result_json.clone() }
 }
 
 priv fn in_memory(id: str, with_result: bool) -> Option<OpInfo> needs { sal.engine.Engine, std.sys.Clock } {
@@ -89,14 +89,13 @@ pub layer OpApi.Live: OpApi needs { sal.engine.Engine, sql.Db, std.sys.Clock, st
         let page = OpLogPage { next_seq: from, dropped: gap }
         let least = sal.engine.level_of(req.min_level ?? .Trace).rank()
         let streams = req.streams ?? []
-        let more = false
-        for l in lines {
-            if page.lines.len() >= most { more = true; break }
+        let more = for l in lines {
+            if page.lines.len() >= most { break true }
             page.next_seq = l.seq
             if sal.engine.level_of(l.level).rank() < least || (!streams.is_empty() && !streams.contains(l.stream)) { continue }
             if find is .Some(m) && !regex.is_match(m, l.msg) { continue }
             page.lines.push(l.clone())
-        }
+        } else { false }
         if !more { page.next_seq = std.num.max(page.next_seq, last) }
         page.complete = !more && over
         page

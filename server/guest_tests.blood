@@ -1,0 +1,59 @@
+namespace sal.guest
+
+priv const ME: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+priv const OTHER: str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+priv fn ask() -> GuestCreateReq { GuestCreateReq { name: "hero_w_1a2b3c4d", image: "hero_os_minimal:development", hostname: "guest-1", token: "tok_ABC-123", bus_peer: "tcp://[2001:db8::1]:9997" } }
+
+test "guest: names" {
+    for good in ["hero_w_1a2b3c4d", "p_1a2b3c4d", "w_abcdef", "hero_p_0123456789abcdef"] { check_name(good)? }
+    for bad in ["", "w_abcde", "w_0123456789abcdef0", "x_abcdef", "hero_x_abcdef", "w_ABCDEF", "w_abcdeg", "hero_hero_w_abcdef", "w-abcdef", "w_abcdef ", "/w_abcdef", "hero_os_core"] { assert (try check_name(bad)) is .Err(_) }
+}
+
+test "guest: images" {
+    for good in ["hero_os_minimal:development", "hero_os_minimal:0.2.7", "hero_os_minimal:dev_1-x"] { check_image(good)? }
+    for bad in ["", "hero_os_minimal", "hero_os_minimal:", "hero_os_core:development", "docker.io/hero_os_minimal:x", "hero_os_minimal:a/b", "hero_os_minimal@sha256:abc", "hero_os_minimal:a b"] { assert (try check_image(bad)) is .Err(_) }
+}
+
+test "guest: host, token and peer" {
+    for good in ["", "a", "guest-1"] { check_host(good)? }
+    for bad in ["A", "a_b", "a.b"] { assert (try check_host(bad)) is .Err(_) }
+    check_token("tok_ABC-123")?
+    for bad in ["", "short", "tok ABC-123", "tok$$ABC123"] { assert (try check_token(bad)) is .Err(_) }
+    for good in ["", "tcp://1.2.3.4:9997", "tcp://[2001:db8::1]:9997", "tcp://bus.example:1"] { check_peer(good)? }
+    for bad in ["1.2.3.4:9997", "quic://1.2.3.4:9997", "tcp://1.2.3.4", "tcp://:9997", "tcp://a:0", "tcp://a:65536", "tcp://a:123456", "tcp://a b:1", "tcp://a,b:1"] { assert (try check_peer(bad)) is .Err(_) }
+}
+
+test "guest: the container of a guest" {
+    ask().check()?
+    let sp = spec_of(ask(), ME, "/b")
+    assert sp.checked()?.beyond() is .None && !sp.privileged && sp.ports is .None && sp.target is .None && sp.pull is .Some(false)
+    let env = sp.env ?? Map.new()
+    assert (env.lookup("ADMINS") ?? "") == ME && (env.lookup("HERO_LABEL") ?? "") == "deployer:tok_ABC-123" && (env.lookup("HERO_AUTOUPDATE") ?? "") == "off"
+    let mounts = sp.mounts ?? []
+    assert mounts.len() == 2 && mounts[0].volume && mounts[0].source == "hero_w_1a2b3c4d_hero" && mounts[1].read_only && mounts[1].target == "/hero/var/install/builds"
+    assert (spec_of(ask(), ME, "").mounts ?? []).len() == 1
+    let labels = sp.labels ?? Map.new()
+    assert is_guest_of(labels, ME) && !is_guest_of(labels, OTHER) && !is_guest_of(labels, "")
+    assert (labels.lookup("org.hero.deployer.token") ?? "") == "tok_ABC-123"
+}
+
+test "guest: limits" {
+    assert memory_limit(0) == 536870912 && memory_limit(1024) == 1024 && memory_limit(99999999999) == 1073741824
+    assert cpu_limit(0) == 1 && cpu_limit(2) == 2 && cpu_limit(9) == 2
+    assert most_of("3") == 3 && most_of("") == 24 && most_of("many") == 24
+    check_cap(1, 2)?
+    assert (try check_cap(2, 2)) is .Err(_)
+    check_room(0, 100)?
+    check_room(100, 100)?
+    assert (try check_room(99, 100)) is .Err(_)
+    assert free_in("MemTotal: 9 kB\nMemAvailable:    2 kB\n") == 2048 && free_in("") == 0
+}
+
+test "guest: the key that a log announces" {
+    let l = sal.container.ContainerLogs { stdout: "2026-10-13T08:15:02.5Z hero: ready $ME\n2026-10-13T08:15:01Z x", stderr: "2026-10-13T08:15:03Z hero: router key ${OTHER.upper()}\n" }
+    assert ready_key(l) == OTHER
+    assert ready_key(sal.container.ContainerLogs { stdout: "hero: ready $OTHER\nhero: ready $ME\n" }) == ME
+    assert ready_key(sal.container.ContainerLogs { stdout: "hero: ready ${ME}0\nhero: ready 12\nhero: ready" }) == ""
+    assert ready_key(sal.container.ContainerLogs { stdout: "2026-10-13T08:15:02.5Z hero: ready $ME", stderr: "2026-10-13T08:15:02.25Z hero: ready $OTHER" }) == ME
+}

@@ -10,7 +10,7 @@ pub shareable service Audience { fn hears(topic: str) -> bool }
 pub layer Audience.Of(state: std.sync.Mutex<rpcbin.BusState>): Audience { fn hears(topic: str) -> bool { rpcbin.is_followed(state, topic) } }
 
 /// The time in which who asked has to become a follower.
-priv const COMES_MS: u64 = 5000
+pub const COMES_MS: u64 = 5000
 /// Lines in one look.
 priv const AT_ONCE: u64 = 500
 
@@ -22,13 +22,14 @@ pub fn follow(op_id: str) -> rpcbin.Follow needs { Engine, std.sys.Clock, std.sy
 }
 
 /// Until the server stops.
-pub fn look_after() needs { Engine, Audience, rpcbin.Live, sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+pub fn look_after() needs { Engine, Audience, rpcbin.Live, sql.Db, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let (swept, saved, trimmed): (u64, u64, u64) = (0, 0, 0)
     while (try std.tasks.sleep(std.time.millis(40))) is .Ok(_) {
         let ms = now_ms()
         limits(ms)
         feed(ms)
-        if ms >= saved + 250 { saved = ms; write_down() }
+        sal.system.feed_followers(ms)
+        if ms >= saved + 250 { saved = ms; write_down(); sal.git.free_late(ms) }
         if ms >= swept + 5000 { swept = ms; sweep() }
         if ms >= trimmed + 600000 { trimmed = ms; tidy() }
     }

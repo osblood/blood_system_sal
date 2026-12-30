@@ -1,0 +1,55 @@
+/// The programs that a finished build left on this machine.
+namespace sal.build
+
+/// Whether the file is still the one that the build made: every later build of the repo writes over it.
+priv fn is_same(path: str, md5: str) -> bool needs { machine.Report, machine.Disk, std.sys.Fs } {
+    let (now, _) = machine.hash(path, .Md5) catch { _ => return false }
+    md5 != "" && now == md5
+}
+
+pub fn artifacts(r: BuildResult) -> Vec<BuildArtifact> needs { machine.Report, machine.Disk, std.sys.Fs } {
+    let out: Vec<BuildArtifact> = []
+    for rep in r.reports { for t in rep.targets {
+        if t.path is .Some(p) && is_same(p, t.md5) {
+            out.push(BuildArtifact { name: machine.name_of(p), platform: rep.platform.clone(), triple: if t.triple == "" { .None } else { .Some(t.triple.clone()) }, size_bytes: t.size_bytes, md5: t.md5.clone(), path: .Some(p.clone()) })
+        }
+    } }
+    out
+}
+
+/// Copies them to `dest`, which is made when it is not there. All of them, or it fails before the first.
+pub fn fetch(r: BuildResult, dest: str) -> Vec<FetchedArtifact> needs { machine.Report, machine.Disk, std.sys.Fs, std.sys.Random } fails { machine.Trouble } {
+    let found = artifacts(r)
+    let reported: u64 = 0
+    for rep in r.reports { for t in rep.targets { if t.path is .Some(_) { reported += 1 } } }
+    if found.len() < reported { fail machine.missing("${reported - found.len()} of the $reported binaries of this build were replaced by a later build or removed").hinted("build again to fetch them") }
+    machine.make_dirs(dest)?
+    let out: Vec<FetchedArtifact> = []
+    for a in found {
+        let to = machine.below(dest, a.name)
+        place(a.path.clone() ?? "", to)?
+        out.push(FetchedArtifact { name: a.name.clone(), platform: a.platform.clone(), triple: a.triple.clone(), path: to })
+    }
+    out
+}
+
+/// A copy that can be run. Whoever starts it meanwhile gets the old program or the new one, never a part.
+priv fn place(src: str, to: str) needs { machine.Disk, std.sys.Fs, std.sys.Random } fails { machine.Trouble } {
+    let mark: Vec<u8> = std.sys.Random.bytes(6) catch { _ => fail machine.internal("no random numbers") }
+    let next = machine.below(machine.folder_of(to), ".${machine.name_of(to)}.tmp.${std.enc.hex_str(mark)}")
+    try {
+        let _ = std.sys.Fs.copy_file_with(src, next, std.sys.CopyOptions {})?
+        machine.Disk.set_mode(next, 0o755)?
+        std.sys.Fs.rename(next, to)?
+    } catch { e => { let _ = try std.sys.Fs.remove(next); fail machine.internal("copy $src to $to: $e") } }
+}
+
+/// The checkout that a path is in: the first folder upwards with a `.git`.
+pub fn repo_root(path: str) -> str needs { machine.Disk } fails { machine.Trouble } {
+    let at = path.clone()
+    loop {
+        if machine.is_there(machine.below(at, ".git")) { return at }
+        if at == "/" || at == "" { fail machine.invalid("$path: no checkout (no .git directory found above $path)") }
+        at = machine.folder_of(at)
+    }
+}

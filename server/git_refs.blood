@@ -1,0 +1,304 @@
+/// Names for commits: branches, tags, and references of any kind.
+namespace sal.git
+
+pub fn Repo.branches(r: Repo, q: GitBranchListReq) -> Vec<GitBranch> needs { Tools } fails { machine.Trouble } {
+    let kind = q.kind ?? GitBranchKind.Local
+    let h = r.head()?
+    let current = if h.detached { "" } else { h.full ?? "" }
+    let out: Vec<GitBranch> = []
+    if kind != .Remote { for b in r.branches_in("refs/heads/", current)? { out.push(b.clone()) } }
+    if kind != .Local { for b in r.branches_in("refs/remotes/", "")? { if !b.name.ends_with("/HEAD") { out.push(b.clone()) } } }
+    let left_out = list(q.exclude)
+    out.retain { b => !is_left_out(b.name, left_out) }
+    if some(q.contains) is .Some(rev) {
+        let holders = r.ask(["for-each-ref", "--format=%(refname)", "--contains=${r.need_commit(rev)?}"])?.split("\n")
+        out.retain { b => holders.contains("${if b.remote { "refs/remotes/" } else { "refs/heads/" }}${b.name}") }
+    }
+    out
+}
+priv fn is_left_out(name: str, all: Vec<str>) -> bool {
+    for x in all { if x.ends_with("*") { if name.starts_with(x[0..x.len() - 1]) { return true } } else if name == x { return true } }
+    false
+}
+priv fn Repo.branches_in(r: Repo, folder: str, current: str) -> Vec<GitBranch> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<GitBranch> = []
+    for l in r.ask(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track)", folder.clone()])?.split("\n") {
+        let f = l.split("\0")
+        if f.len() < 4 { continue }
+        // An upstream that is set but is not here counts as none.
+        let up: Option<str> = if f[2] == "" || f[3] == "[gone]" { .None } else { .Some(f[2].replace("refs/remotes/", "").replace("refs/heads/", "")) }
+        out.push(GitBranch { name: f[0][folder.len()..f[0].len()].clone(), current: f[0] == current, remote: folder == "refs/remotes/", head: f[1].clone(), upstream: up })
+    }
+    out
+}
+
+pub fn Repo.has_ref(r: Repo, full: str) -> bool needs { Tools } fails { machine.Trouble } { r.run(["show-ref", "--verify", "--quiet", full.clone()])?.is_good() }
+pub fn Repo.has_branch(r: Repo, name: str) -> bool needs { Tools } fails { machine.Trouble } { r.has_ref("refs/heads/$name")? }
+
+/// Whether git takes this as the full name of a reference.
+pub fn Repo.is_ref_name(r: Repo, full: str) -> bool needs { Tools } fails { machine.Trouble } { r.run(["check-ref-format", full.clone()])?.is_good() }
+pub fn Repo.need_ref_name(r: Repo, full: str) needs { Tools } fails { machine.Trouble } {
+    if full != "HEAD" && !r.is_ref_name(full)? { fail machine.invalid("the given reference name '$full' is not valid") }
+}
+
+/// The folder where a branch is checked out, other than here.
+pub fn Repo.elsewhere(r: Repo, branch: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let me = real(r.root)
+    for w in worktrees_of(r.ask(["worktree", "list", "--porcelain", "-z"])?) {
+        if !w.bare && w.branch == .Some(branch.clone()) && real(w.path) != me { return .Some(real(w.path)) }
+    }
+    .None
+}
+pub fn Repo.not_elsewhere(r: Repo, branch: str) needs { Tools } fails { machine.Trouble } {
+    if r.elsewhere(branch)? is .Some(at) { fail machine.invalid("refusing to move branch '$branch': it is checked out at $at") }
+}
+
+/// A reference that goes to another object. `old`: where it must be now, "" for wherever it is, zeros for nowhere.
+pub struct Move { pub name: str, pub new: str, pub old: str = "" }
+/// Sets a reference if it is still where the caller thinks.
+pub fn Repo.update_ref(r: Repo, m: Move, message: str) -> Said needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["update-ref"]
+    if message != "" { args.push("-m"); args.push(message.clone()) }
+    args.push(m.name.clone())
+    args.push(m.new.clone())
+    if m.old != "" { args.push(m.old.clone()) }
+    r.run(args)?
+}
+pub const NO_ID: str = "0000000000000000000000000000000000000000"
+
+pub fn Repo.branch_create(r: Repo, name: str, start: str, force: bool, upstream: Option<str>) needs { Tools } fails { machine.Trouble } {
+    let .Some(id) = r.commit_of(start)? else { fail machine.invalid("cannot create branch '$name': $start is no commit") }
+    let there = r.has_branch(name)?
+    if there && !force { fail machine.invalid("a branch named '$name' already exists") }
+    let full = "refs/heads/$name"
+    r.need_ref_name(full)?
+    if there {
+        if r.head_ref() == .Some(full.clone()) { fail failed("cannot force update branch '$name' as it is the current HEAD of the repository.") }
+        if r.elsewhere(name)? is .Some(_) { fail failed("cannot force update branch '$name' as it is the current HEAD of a linked repository.") }
+    }
+    r.update_ref(Move { name: full.clone(), new: id.clone() }, "branch: Created from $id")?.must()?
+    if upstream is .Some(u) { r.set_upstream(name, .Some(u.clone()))? }
+}
+
+pub fn Repo.need_branch(r: Repo, name: str) needs { Tools } fails { machine.Trouble } { if !r.has_branch(name)? { fail machine.invalid("branch '$name' not found") } }
+
+pub fn Repo.branch_delete(r: Repo, name: str, force: bool) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    r.need_branch(name)?
+    let full = "refs/heads/$name"
+    if r.head_ref() == .Some(full.clone()) { fail machine.invalid("cannot delete branch '$name': it is checked out at '${r.path}'") }
+    if !force {
+        let tip = r.need_commit(full)?
+        let kept = false
+        for base in [r.head_commit()?, r.commit_of("$full@{upstream}")?] { if base is .Some(b) && r.is_ancestor(tip, b)? { kept = true } }
+        if !kept { fail failed("the branch '$name' is not fully merged; delete it with force to discard it") }
+    }
+    if r.elsewhere(name)? is .Some(_) { fail failed("Cannot delete branch '$full' as it is the current HEAD of a linked repository.") }
+    r.run(["update-ref", "-d", full])?.must()?
+    r.drop_section("branch.$name")?
+}
+/// Takes a section out of the settings, if it is there.
+pub fn Repo.drop_section(r: Repo, section: str) needs { Tools } fails { machine.Trouble } { let _ = r.run(["config", "--local", "--remove-section", section.clone()])? }
+
+pub fn Repo.branch_rename(r: Repo, old: str, new: str) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    r.need_branch(old)?
+    r.not_elsewhere(old)?
+    r.need_ref_name("refs/heads/$new")?
+    if r.has_branch(new)? { fail failed("failed to write reference 'refs/heads/$new': a reference with that name already exists.") }
+    r.run(["branch", "--move", old.clone(), new.clone()])?.must()?
+}
+
+/// The branch of a remote, or a local one, that this branch follows. None: it follows nothing.
+pub fn Repo.set_upstream(r: Repo, name: str, upstream: Option<str>) needs { Tools } fails { machine.Trouble } {
+    r.need_branch(name)?
+    let .Some(up) = upstream else {
+        for k in ["remote", "merge"] { let _ = r.run(["config", "--local", "--unset-all", "branch.$name.$k"])? }
+        return
+    }
+    let (remote, merge) = (".", "refs/heads/$up")
+    if !r.has_branch(up)? {
+        if !r.has_ref("refs/remotes/$up")? { fail failed("cannot set upstream for branch '$name'") }
+        let from = r.remote_of("refs/remotes/$up")?
+        remote = from.0
+        merge = from.1
+    }
+    r.run(["config", "--local", "branch.$name.remote", remote])?.must()?
+    r.run(["config", "--local", "branch.$name.merge", merge])?.must()?
+}
+/// The remote that fetches into this reference, and what it is called there.
+priv fn Repo.remote_of(r: Repo, tracking: str) -> (str, str) needs { Tools } fails { machine.Trouble } {
+    for m in r.remotes()? {
+        for spec in r.run(["config", "--null", "--get-all", "remote.${m.name}.fetch"])?.parts() { if back_through(spec, tracking) is .Some(there) { return (m.name.clone(), there) } }
+    }
+    fail failed("could not determine remote for '$tracking'")
+}
+/// What lies at the far side of a refspec like `+refs/heads/*:refs/remotes/origin/*`.
+pub fn back_through(spec: str, local: str) -> Option<str> {
+    let two = (if spec.starts_with("+") { spec[1..spec.len()].clone() } else { spec.clone() }).splitn(":", 2)
+    if two.len() < 2 { return .None }
+    let at = two[1].find("*") catch { _ => return if two[1] == local { .Some(two[0].clone()) } else { .None } }
+    let (before, after) = (two[1][0..at].clone(), two[1][at + 1..two[1].len()].clone())
+    if local.len() < before.len() + after.len() || !local.starts_with(before) || !local.ends_with(after) { return .None }
+    .Some(two[0].replace("*", local[before.len()..local.len() - after.len()]))
+}
+
+pub fn Repo.refs(r: Repo, prefix: str) -> Vec<GitRefEntry> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<GitRefEntry> = []
+    for l in r.ask(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"])?.split("\n") {
+        let f = l.split("\0")
+        if f.len() == 3 && f[0].starts_with(prefix) { out.push(GitRefEntry { name: f[0].clone(), target: f[1].clone(), symbolic: filled(f[2]) }) }
+    }
+    out
+}
+
+/// Where a reference is, by its full name.
+priv fn Repo.now_at(r: Repo, name: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["rev-parse", "--verify", "--quiet", name.clone()])?
+    if s.is_good() { .Some(s.text().trim()) } else { .None }
+}
+
+/// What the caller expects a reference to be at.
+pub enum Expect { Any, Absent, Is(str) }
+pub fn expect_of(old: Option<str>, absent: bool) -> Expect fails { machine.Trouble } {
+    if some(old) is .Some(id) { if absent { fail machine.invalid("give `old` or `absent`, not both") }; Expect.Is(id) } else if absent { Expect.Absent } else { Expect.Any }
+}
+
+pub fn Repo.ref_set(r: Repo, name: str, target: str, expect: Expect, message: str) needs { Tools } fails { machine.Trouble } {
+    let new = r.object_of(target)? ?? { fail failed("revspec '$target' not found") }
+    r.need_ref_name(name)?
+    let current = r.now_at(name)?
+    let old = match expect { .Any => "", .Absent => NO_ID, .Is(id) => { full_id(id)?; id.clone() } }
+    let want = match expect { .Is(id) => id.clone(), _ => "nothing" }
+    if (expect is .Absent && current is .Some(_)) || (expect is .Is(_) && current != .Some(want.clone())) { fail machine.invalid("$name is at ${current ?? "nothing"}, not $want") }
+    r.update_ref(Move { name: name.clone(), new, old }, message)?.must()?
+}
+pub fn full_id(id: str) fails { machine.Trouble } {
+    for b in std.bytes.of_str(id) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { fail failed("unable to parse OID - contains invalid characters") } }
+    if id.len() != 40 { fail failed("unable to parse OID - ${if id.len() < 40 { "too short" } else { "too long" }}") }
+}
+
+/// Whether it was there, at the place that the caller expects.
+pub fn Repo.ref_delete(r: Repo, name: str, expect: Expect) -> bool needs { Tools } fails { machine.Trouble } {
+    let link = r.symbolic(name)?
+    if !r.is_ref_name(name)? && name != "HEAD" { return false }
+    let at = r.now_at(name)?
+    if at is .None && link is .None { return false }
+    if expect is .Is(id) && at != .Some(id.clone()) { return false }
+    r.run(["update-ref", "--no-deref", "-d", name.clone()])?.must()?
+    true
+}
+
+pub fn Repo.symbolic(r: Repo, name: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["symbolic-ref", "--quiet", "--no-recurse", name.clone()])?
+    if s.is_good() { filled(s.text().trim()) } else { .None }
+}
+pub fn Repo.symbolic_set(r: Repo, name: str, target: str) needs { Tools } fails { machine.Trouble } {
+    r.need_ref_name(name)?
+    r.need_ref_name(target)?
+    r.run(["symbolic-ref", "-m", "symbolic-ref", name.clone(), target.clone()])?.must()?
+}
+
+/// Newest version first.
+pub fn Repo.tags(r: Repo) -> Vec<GitTag> needs { Tools } fails { machine.Trouble } {
+    let form = "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(creatordate:unix)%00%(taggerdate:unix)%00%(contents)%01"
+    let out: Vec<GitTag> = []
+    for l in r.ask(["for-each-ref", form, "refs/tags/"])?.split("\u{1}\n") {
+        let f = l.splitn("\0", 7)
+        if f.len() < 7 { continue }
+        let noted = f[1] == "tag"
+        let first = f[6].splitn("\n", 2)[0].trim()
+        let when: Option<i64> = try std.text.parse_i64(if noted { f[5] } else { f[4] })
+        out.push(GitTag { name: f[0][10..f[0].len()].clone(), target: if noted { f[3].clone() } else { f[2].clone() }, annotated: noted, message: if noted { filled(first) } else { .None }, created: rpcbin.Time { secs: when ?? 0 } })
+    }
+    out.sort_by { a, b => version_order(b.name, a.name) }
+    out
+}
+
+/// `v1.10` comes after `v1.9`: figures count as numbers.
+pub fn version_order(a: str, b: str) -> std.Ordering {
+    let (x, y) = (std.bytes.of_str(a), std.bytes.of_str(b))
+    let (i, j): (u64, u64) = (0, 0)
+    while i < x.len() && j < y.len() {
+        if is_figure(x[i]) && is_figure(y[j]) {
+            let (p, q) = (run_of_figures(x, i), run_of_figures(y, j))
+            let (n, m) = (cut_front(a[i..p], "0"), cut_front(b[j..q], "0"))
+            if n.len() != m.len() { return if n.len() < m.len() { .Less } else { .Greater } }
+            let o = std.text.cmp(n, m)
+            if o != .Equal { return o }
+            i = p
+            j = q
+        } else {
+            if x[i] != y[j] { return if x[i] < y[j] { .Less } else { .Greater } }
+            i += 1
+            j += 1
+        }
+    }
+    let (left, right) = (x.len() - i, y.len() - j)
+    if left == right { .Equal } else if left < right { .Less } else { .Greater }
+}
+priv fn is_figure(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn run_of_figures(b: Vec<u8>, from: u64) -> u64 { let i = from; while i < b.len() && is_figure(b[i]) { i += 1 }; i }
+
+pub fn Repo.tag_create(r: Repo, name: str, target: str, message: Option<str>, force: bool) needs { Tools } fails { machine.Trouble } {
+    let id = r.object_of(target)? ?? { fail failed("revspec '$target' not found") }
+    let full = "refs/tags/$name"
+    if !force && r.has_ref(full)? { fail machine.invalid("tag '$name' already exists") }
+    if message is .Some(m) {
+        let who = r.me()?
+        if !r.is_ref_name(full)? { fail machine.invalid("the given reference name '$full' is not valid") }
+        let body = "object $id\ntype ${r.line(["cat-file", "-t", id.clone()])?}\ntag $name\ntagger ${person_line(who)}\n\n${tidy_message(m)}"
+        id = r.write_object("tag", body)?
+    }
+    r.need_ref_name(full)?
+    r.update_ref(Move { name: full, new: id }, "")?.must()?
+}
+pub fn Repo.tag_delete(r: Repo, name: str) needs { Tools } fails { machine.Trouble } {
+    if !r.has_ref("refs/tags/$name")? { fail machine.invalid("tag '$name' not found") }
+    r.run(["update-ref", "-d", "refs/tags/$name"])?.must()?
+}
+
+/// Writes an object from its text and gives its id.
+pub fn Repo.write_object(r: Repo, kind: str, body: str) -> str needs { Tools } fails { machine.Trouble } {
+    r.feed(["hash-object", "-t", kind.clone(), "-w", "--stdin"], std.bytes.of_str(body), Map.new())?.good()?.text().trim()
+}
+
+pub fn person_line(p: GitPerson) -> str { "${p.name} <${p.email}> ${p.time.unwrap_or(rpcbin.Time { secs: 0 }).secs} ${zone_of(p.offset ?? 0)}" }
+
+/// Who git says I am, now.
+pub fn Repo.me(r: Repo) -> GitPerson needs { Tools } fails { machine.Trouble } {
+    let (name, email) = (r.config("user.name")?, r.config("user.email")?)
+    if name is .None { fail no_identity("no git identity configured (user.name / user.email): config value 'user.name' was not found") }
+    if email is .None { fail no_identity("no git identity configured (user.name / user.email): config value 'user.email' was not found") }
+    now_person(name ?? "", email ?? "")
+}
+pub fn now_person(name: str, email: str) -> GitPerson needs { std.sys.Clock } {
+    let s = sal.engine.now_s()
+    GitPerson { name: name.clone(), email: email.clone(), time: .Some(rpcbin.Time { secs: s }), offset: .Some(((std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0) / 60).to_i32()) }
+}
+
+pub fn Repo.remotes(r: Repo) -> Vec<GitRemote> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<GitRemote> = []
+    for p in r.run(["config", "--null", "--get-regexp", "^remote\\..*\\.(url|pushurl)$$"])?.parts() {
+        let kv = p.splitn("\n", 2)
+        if kv.len() < 2 { continue }
+        let push = kv[0].ends_with(".pushurl")
+        let name = kv[0][7..kv[0].len() - if push { 8 } else { 4 }].clone()
+        let at = out.find_index { m => m.name == name } ?? { out.push(GitRemote { name: name.clone(), url: "" }); out.len() - 1 }
+        if push { out[at].push_url = .Some(kv[1].clone()) } else { out[at].url = kv[1].clone() }
+    }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+pub fn Repo.remote_set(r: Repo, name: str, url: str) needs { Tools } fails { machine.Trouble } {
+    let known = r.remotes()?.any { m => m.name == name }
+    if !known && !r.is_ref_name("refs/remotes/$name/test")? { fail machine.invalid("'$name' is not a valid remote name.") }
+    r.put_url(name, url)?
+    if !known { r.run(["config", "--local", "remote.$name.fetch", "+refs/heads/*:refs/remotes/$name/*"])?.must()? }
+}
+/// Whether it was there. What it brought goes with it.
+pub fn Repo.remote_remove(r: Repo, name: str) -> bool needs { Tools } fails { machine.Trouble } {
+    if !(r.remotes()?.any { m => m.name == name }) { return false }
+    r.run(["remote", "remove", name.clone()])?.must()?
+    true
+}

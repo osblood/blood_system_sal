@@ -1,0 +1,89 @@
+/// Downloads over HTTPS, by `curl`: it knows the certificates of this machine and the proxies people set. Nothing is taken
+/// that is not what it says it is: each file is checked against a hash.
+namespace sal.install
+
+/// One request, its body in a file. The headers of an answer in small letters.
+pub struct Got { pub status: u64, pub headers: Map<str, str> }
+
+/// The headers of the last answer: before it there are those of the redirects.
+pub fn headers_in(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for l in std.text.lines(text) {
+        if l.starts_with("HTTP/") { out = Map.new(); continue }
+        let at = l.find(":") catch { _ => continue }
+        out.insert(l[0..at].trim().lower(), l[at + 1..l.len()].trim().clone())
+    }
+    out
+}
+
+/// The body goes to `to`, which is made or written over.
+pub fn get(url: str, to: str, limit_s: u64) -> Got needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = machine.run(machine.Spec { program: "curl", args: ["-sSL", "--proto", "=http,https", "--connect-timeout", "20", "--max-time", "$limit_s", "-D", "-", "-o", to.clone(), "-w", "\nx-status: %{http_code}\n", "--", url.clone()], timeout_ms: (limit_s + 30) * 1000, silent: true })?
+    if o.cancelled { fail machine.cancelled() }
+    let headers = headers_in(o.stdout())
+    if o.timed_out || o.code == .Some(28i32) { fail machine.trouble(.Timeout, "download did not finish within ${limit_s / 60} min") }
+    if o.code != .Some(0i32) { fail unreachable("GET $url: ${o.stderr().trim()}") }
+    Got { status: std.num.parse_u64(headers.lookup("x-status") ?? "0") ?? 0, headers }
+}
+
+priv fn drop_quietly(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+priv const TOOL_S: u64 = 600
+
+/// A file of a project that puts `<url>.sha256` beside it. A checksum that does not fit leaves nothing.
+pub fn get_checked(url: str, to: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let side = "$to.sha256"
+    defer drop_quietly(side)
+    let first = get("$url.sha256", side, TOOL_S) catch { t => fail t.at_step("fetch the checksum $url.sha256") }
+    if first.status != 200 { fail unreachable("$url.sha256: HTTP ${first.status}").at_step("fetch the checksum $url.sha256") }
+    let want = checksum_in(std.sys.Fs.read_text(side) ?? "")
+    if want == "" { fail machine.internal("$url.sha256: not a sha256 checksum") }
+    machine.info("install", "fetch $url (sha256 $want)")
+    errdefer drop_quietly(to)
+    let second = get(url, to, TOOL_S) catch { t => fail t.at_step("download $url") }
+    if second.status != 200 { fail unreachable("$url: HTTP ${second.status}").at_step("download $url") }
+    let bytes = std.sys.Fs.read(to) catch { e => fail machine.of_io(to, e) }
+    let is = sha256_of(bytes.view_of())
+    if is != want { fail machine.internal("$url: sha256 is $is, not $want").at_step("download $url") }
+}
+
+/// The first word of a checksum file, when it is one.
+pub fn checksum_in(text: str) -> str {
+    let w = std.text.split_whitespace(text)
+    if w.is_empty() || w[0].len() != 64 { return "" }
+    for b in std.bytes.of_str(w[0]) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return "" } }
+    w[0].lower()
+}
+
+/// A packed program from the farm.
+pub struct Packed { pub drop: str, pub commit: str, pub bytes: Vec<u8> }
+
+priv const BUILD_S: u64 = 600
+priv const ASK_EVERY_S: u64 = 10
+priv const SAY_EVERY_S: u64 = 60
+
+/// Asks until the farm has built it: 202 means that it is at work.
+pub fn from_farm(url: str, what: str, dir: str) -> Packed needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let begun = std.sys.Clock.now() / 1000000000
+    let next_word: u64 = 0
+    let part = "$dir/.download.${std.sys.Clock.now()}"
+    defer drop_quietly(part)
+    let answer = get(url, part, 900)?
+    while answer.status == 202 {
+        let flow = answer.headers.lookup("x-hero-flow") ?? "unknown"
+        let waited = std.sys.Clock.now() / 1000000000 - begun
+        if waited >= BUILD_S { fail unreachable("the build farm did not finish building $what (flow $flow) within ${waited}s") }
+        if waited >= next_word { machine.info("release", "the build farm is building $what (flow $flow), waiting... (${waited}s)"); next_word = waited + SAY_EVERY_S }
+        let until = std.num.min(waited + ASK_EVERY_S, BUILD_S)
+        while std.sys.Clock.now() / 1000000000 - begun < until { machine.go_on()?; std.sys.Clock.sleep(std.time.millis(250)) }
+        answer = get(url, part, 900)?
+    }
+    let body = std.sys.Fs.read(part) catch { e => fail machine.of_io(part, e) }
+    if answer.status != 200 { fail machine.trouble(if answer.status == 404 || answer.status == 422 || answer.status == 400 { .NotFound } else { .DependencyUnavailable }, "HTTP ${answer.status}: ${machine.cut(std.text.from_utf8_lossy(body.view_of()).trim(), 200)}") }
+    let drop = (answer.headers.lookup("x-hero-drop") ?? "").lower()
+    if drop.len() != 48 { fail unreachable("the answer names no drop id (x-hero-drop)") }
+    let packing = answer.headers.lookup("x-hero-packing") ?? ""
+    if packing != "zstd" { fail unreachable("the farm's file is not packed as zstd (x-hero-packing: ${std.json.encode(packing)})") }
+    if drop_id(body) != drop { fail unreachable("the bytes hash to ${drop_id(body)}, the farm names drop $drop") }
+    Packed { drop, commit: answer.headers.lookup("x-hero-commit") ?? "", bytes: body }
+}

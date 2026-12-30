@@ -1,0 +1,104 @@
+/// The network of the machine: interfaces, routes, names and ports.
+namespace sal.net
+
+@derive(std.Json) priv struct IpAddress { family: str = "", local: str = "", prefixlen: u32 = 0 }
+@derive(Copy, std.Json) priv struct IpBytes { bytes: u64 = 0 }
+@derive(Copy, std.Json) priv struct IpStats { rx: IpBytes = IpBytes {}, tx: IpBytes = IpBytes {} }
+@derive(std.Json) priv struct IpLink { ifname: str = "", flags: Vec<str> = [], mtu: u32 = 0, operstate: str = "", address: str = "", addr_info: Vec<IpAddress> = [], stats64: Option<IpStats> = .None }
+
+/// What `ip -j -s addr` says, by name.
+pub fn interfaces_in(json: str) -> Vec<NetInterface> fails { machine.Trouble } {
+    let links = std.json.decode<Vec<IpLink>>(json) catch { e => fail machine.internal("ip: $e") }
+    let out: Vec<NetInterface> = []
+    for l in links {
+        if l.ifname == "" { continue }
+        let loopback = l.flags.contains("LOOPBACK")
+        let addrs = [IpAddrInfo {
+            addr: a.local.clone(), prefix: a.prefixlen, family: if a.family == "inet" { .Ipv4 } else { .Ipv6 },
+            r#scope: .Some(if a.local.starts_with("fe80:") { "link" } else if loopback { "host" } else { "global" }),
+        } for a in l.addr_info if a.local != ""]
+        let s = l.stats64 ?? IpStats {}
+        out.push(NetInterface {
+            name: l.ifname.clone(), mac: if l.address.len() == 17 && l.address != "00:00:00:00:00:00" { .Some(l.address.clone()) } else { .None }, mtu: .Some(l.mtu),
+            // UNKNOWN is what a tunnel says that works.
+            up: l.flags.contains("UP") && (l.operstate == "UP" || l.operstate == "UNKNOWN"), loopback, addrs, rx_bytes: .Some(s.rx.bytes), tx_bytes: .Some(s.tx.bytes),
+        })
+    }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+
+priv fn hex(s: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64_radix(s, 16); n }
+priv fn small(s: str) -> Option<str> { let .Some(n) = hex(s) else { return .None }; .Some(std.sys.Ipv4Addr.from_bits(std.u32.swap_bytes(n.to_u32())).text()) }
+priv fn large(s: str) -> Option<str> {
+    if s.len() != 32 { return .None }
+    let .Some(hi) = hex(s[0..16]) else { return .None }
+    let .Some(lo) = hex(s[16..32]) else { return .None }
+    .Some(std.sys.Ipv6Addr { hi, lo }.text())
+}
+
+/// A line of /proc/net/route.
+pub fn route_in(line: str) -> Option<NetRoute> {
+    let f = std.text.split_whitespace(line)
+    if f.len() < 8 { return .None }
+    let .Some(dest) = small(f[1]) else { return .None }
+    let .Some(gateway) = small(f[2]) else { return .None }
+    let .Some(mask) = hex(f[7]) else { return .None }
+    let ones: u32 = 0
+    let left = mask
+    while left > 0 { ones += (left & 1).to_u32(); left >>= 1 }
+    .Some(NetRoute { dest: "$dest/$ones", gateway: if gateway == "0.0.0.0" { .None } else { .Some(gateway) }, iface: f[0].clone(), metric: try std.num.parse_u32(f[6]) })
+}
+/// A line of /proc/net/ipv6_route.
+pub fn route6_in(line: str) -> Option<NetRoute> {
+    let f = std.text.split_whitespace(line)
+    if f.len() < 10 { return .None }
+    let .Some(dest) = large(f[0]) else { return .None }
+    let .Some(prefix) = hex(f[1]) else { return .None }
+    let .Some(gateway) = large(f[4]) else { return .None }
+    .Some(NetRoute { dest: "$dest/$prefix", gateway: if gateway == "::" { .None } else { .Some(gateway) }, iface: f[9].clone(), metric: if hex(f[5]) is .Some(m) { .Some(m.to_u32()) } else { .None } })
+}
+
+pub fn routes() -> Vec<NetRoute> needs { std.sys.Fs } fails { machine.Trouble } {
+    let lines = (std.sys.Fs.read_text("/proc/net/route") catch { std.sys.IoError { kind, path } => fail machine.of_io("/proc/net/route", std.sys.IoError { kind, path }), _ => fail machine.internal("/proc/net/route is no text") }).lines()
+    let out: Vec<NetRoute> = []
+    for i in 1..std.num.max(lines.len(), 1) { if route_in(lines[i]) is .Some(r) { out.push(r.clone()) } }
+    for l in (std.sys.Fs.read_text("/proc/net/ipv6_route") ?? "").lines() { if route6_in(l) is .Some(r) { out.push(r.clone()) } }
+    out
+}
+
+priv fn can_listen(ip: std.sys.Ipv4Addr, port: u16) -> bool needs { std.sys.Net } { try { std.sys.Net.close_quiet(std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?); true } catch { _ => false } }
+
+/// Nobody listens there, and we could.
+pub fn is_port_free(port: u16) -> bool needs { std.sys.Net, std.sys.Fs } {
+    for s in sal.process.listeners() { if s.proto is .Tcp && sal.process.port_of(s.local) == .Some(port.to_u32()) { return false } }
+    can_listen(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port) && can_listen(std.sys.Ipv4Addr.from_bits(0), port)
+}
+
+pub fn addresses_of(name: str) -> Vec<str> needs { std.sys.Dns } fails { machine.Trouble } {
+    let found = std.sys.Dns.resolve(name) catch { e => fail machine.missing("cannot resolve $name: ${dns_words(e)}") }
+    if found.is_empty() { fail machine.missing("cannot resolve $name: no address") }
+    found.sort()
+    let out: Vec<str> = []
+    for a in found { if !out.contains(a) { out.push(a.clone()) } }
+    out
+}
+priv fn dns_words(e: std.sys.DnsError) -> str { match e { .InvalidHost { .. } => "this is no name of a host", .NotFound { .. } => "the name is not known", .TemporaryFailure { .. } => "no answer now, try again", .ServerFailure { .. } => "the name server failed", _ => "$e" } }
+
+priv fn io_words(k: std.sys.IoKind, ms: u64) -> str {
+    match k { .TimedOut => "timeout after $ms ms", .Other { code } => "${std.os.Errno { code }.message()} (os error $code)", _ => "$k" }
+}
+
+pub fn tcp_check(host: str, port: u16, ms: u64) -> TcpCheck needs { std.sys.Dns, std.sys.Net, std.sys.Clock } {
+    let begun = std.sys.Clock.now()
+    let found = std.sys.Dns.resolve(host) catch { e => return TcpCheck { error: .Some("resolve: ${dns_words(e)}") } }
+    let why = "no address"
+    for a in found {
+        let ip = std.sys.IpAddr.parse(a) catch { _ => continue }
+        let limit = std.os.Timespec { sec: (ms / 1000).to_i64(), nsec: (ms % 1000 * 1000000).to_i64() }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, port), .Some(limit)) catch { std.sys.IoError { kind, .. } => { why = io_words(kind, ms); continue } }
+        std.sys.Net.close_quiet(fd)
+        return TcpCheck { open: true, latency_ms: .Some((std.sys.Clock.now() - begun) / 1000000) }
+    }
+    TcpCheck { error: .Some(why) }
+}

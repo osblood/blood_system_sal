@@ -16,6 +16,11 @@ KNOWN = {
     "op: get unknown": "Rust cannot read its archive while hero_db does not run, ours has its own",
     "op: delete unknown": "the same: hero_db",
     "op: archive unknown": "the same: hero_db",
+    "get: half": "the words for a download that breaks off",
+    "chown": "Rust names the error twice: EPERM and its words",
+    "find: through links": "Rust says twice which file it is",
+    "grep: no such place": "Rust finds nothing where nothing is; ours says that the place does not exist",
+    "grep: wrong pattern": "the words of another regex library; the code is the same",
     "op: logs, wrong pattern": "the words of another regex library; the code is the same",
 }
 
@@ -54,6 +59,8 @@ def plain(x):
     text = json.dumps(without_archive(x), sort_keys=True, ensure_ascii=False)
     text = OP.sub("<op>", re.sub(VARIES, r'"\1": "<n>"', text))
     text = re.sub(r"\b\d+ ?ms\b", "<n>ms", re.sub(r"process group \d+", "process group <n>", text))
+    # Rust adds the number of the system to its words.
+    text = re.sub(r" \(os error \d+\)", "", text)
     return json.loads(text.replace("blood_system_sal", "hero_system_sal"))
 
 

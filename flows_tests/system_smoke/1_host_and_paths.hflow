@@ -1,0 +1,16 @@
+# Verify system_info, system_paths and system_disks return coherent host data.
+flow sal_test_system_host_and_paths "Inspect host metadata, Hero paths and disks"
+on_failure fail_fast
+
+info = blood_system_sal.system.system_info()
+    expect info.?platform.orValue('') != '' && info.?cpu_threads.orValue(0u) > 0u
+
+paths = blood_system_sal.system.system_paths()
+    expect paths.?root.orValue('') != '' && paths.?var.orValue('') != '' && paths.?sockets.orValue('') != ''
+
+disks = blood_system_sal.system.system_disks()
+    expect size(disks) > 0
+
+output platform = info.?platform.orValue('')
+output hero_root = paths.?root.orValue('')
+output disk_count = size(disks)

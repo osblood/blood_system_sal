@@ -1,0 +1,37 @@
+namespace machine
+
+/// Status 0: no answer.
+priv fn heard_as(text: str) -> Answer { answer_in(std.bytes.of_str(text).view_of()) ?? Answer { status: 0 } }
+
+test "the last answer counts" {
+    let a = heard_as("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHTTP/")
+    assert (a.status, a.reason.clone(), a.length) == (200u32, "OK", .Some(5))
+    assert std.text.from_utf8_lossy(a.body) == "HTTP/"
+    let b = heard_as("HTTP/1.1 301 Moved Permanently\r\nLocation: /x\r\n\r\nHTTP/2 404 \r\n\r\nno")
+    assert (b.status, b.reason.clone()) == (404u32, "")
+    assert heard_as("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n").status == 204
+    // It says where to go, and curl did not go there.
+    assert heard_as("HTTP/1.1 302 Found\r\nLocation: ftp://x\r\n\r\n").status == 302
+    assert heard_as("").status == 0
+    assert heard_as("HTTP/1.1 200 OK\r\n").status == 0
+}
+
+priv fn headers_of(all: Vec<(str, str)>) -> Map<str, str> { let m: Map<str, str> = Map.new(); for (k, v) in all { m.insert(k.clone(), v.clone()) }; m }
+
+test "nothing from a caller becomes a setting of curl" {
+    let c = curl_config(Ask { url: "https://h/a\"b\\c", headers: headers_of([("X-A", "1"), ("X-None", "")]), method: "post" })?
+    assert c == "url = \"https://h/a\\\"b\\\\c\"\nuser-agent = \"hero_system_sal\"\nrequest = \"POST\"\nheader = \"X-A: 1\"\nheader = \"X-None;\"\n"
+    assert curl_config(Ask { url: "http://h", method: "HEAD" })?.contains("\nhead\n")
+    for u in ["file:///etc/passwd", "h", "http://h/\noutput = \"/x\""] { assert (try curl_config(Ask { url: u.clone() })) is .Err(_) }
+    for h in ["@/etc/passwd", "a b", "", "A:"] { assert (try curl_config(Ask { url: "http://h", headers: headers_of([(h.clone(), "x")]) })) is .Err(_) }
+    assert (try curl_config(Ask { url: "http://h", headers: headers_of([("A", "x\ny")]) })) is .Err(_)
+    assert (try curl_config(Ask { url: "http://h", method: "GE T" })) is .Err(_)
+}
+
+test "a password in an address is not shown" {
+    assert shown_url("https://me:pw@h/x@y?a=b@c") == "https://h/x@y?a=b@c"
+    assert shown_url("https://h/x@y") == "https://h/x@y"
+    assert shown_url("https://h?a=b@c") == "https://h?a=b@c"
+    assert curl_error("curl: (7) Failed to connect to h\n") == "Failed to connect to h"
+    assert part_of("/a/b") == "/a/.b.sal-part"
+}

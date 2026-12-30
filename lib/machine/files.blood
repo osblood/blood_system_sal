@@ -1,0 +1,299 @@
+/// Files and folders: look, read, write, copy, move and remove. Paths that come in here are checked already; what a tree
+/// holds is checked again on the way, because a folder that is allowed can have a denied one in it.
+namespace machine
+
+pub struct FileStat {
+    pub path: str, pub name: str, pub kind: std.sys.FileKind, pub size: u64, pub modified: i64, pub made: Option<i64>, pub accessed: Option<i64>,
+    pub mode: u32, pub uid: u32, pub gid: u32, pub owner: Option<str>, pub group: Option<str>, pub leads: Option<str>,
+}
+
+/// What was copied, moved or removed.
+@derive(Copy, std.Json)
+pub struct Moved { pub files: u64 = 0, pub dirs: u64 = 0, pub bytes: u64 = 0, pub skipped: u64 = 0 }
+
+pub fn described(path: str, s: Seen, names: Names) -> FileStat needs { std.sys.Fs } {
+    FileStat {
+        path: path.clone(), name: name_of(path), kind: s.kind, size: if s.kind is .Dir { 0 } else { s.len }, modified: s.modified, made: s.made, accessed: s.accessed,
+        mode: s.mode, uid: s.uid, gid: s.gid, owner: names.users.lookup(s.uid), group: names.groups.lookup(s.gid),
+        leads: if s.kind is .Symlink { try std.sys.Fs.read_link(path) } else { .None },
+    }
+}
+
+pub fn look(path: str, follow: bool) -> Seen needs { Disk } fails { Trouble } { Disk.look(path, follow) catch { e => fail of_io(path, e) } }
+pub fn is_there(path: str) -> bool needs { Disk } { (try Disk.look(path, false)) is .Ok(_) }
+/// A folder, or a link to one.
+pub fn is_dir(path: str) -> bool needs { Disk } { let s = Disk.look(path, true) catch { _ => return false }; s.kind is .Dir }
+
+pub fn stat(path: str, follow: bool) -> FileStat needs { Disk, std.sys.Fs } fails { Trouble } { let s = look(path, follow)?; described(path, s, read_names()) }
+
+@derive(Copy)
+pub enum Order { Name, Size, Modified, Kind }
+
+priv fn rank(k: std.sys.FileKind) -> u64 { match k { .Dir => 0, .Symlink => 1, .File => 2, .Other => 3 } }
+
+/// A page of a folder, and how many there are in all.
+pub fn list(path: str, hidden: bool, order: Order, turned: bool, offset: u64, limit: u64) -> (Vec<FileStat>, u64) needs { Disk, std.sys.Fs } fails { Trouble } {
+    let found = std.sys.Fs.list(path) catch { e => fail of_io(path, e) }
+    let all: Vec<(str, Seen)> = []
+    for e in found {
+        if !hidden && e.name.starts_with(".") { continue }
+        if (try Disk.look(below(path, e.name), false)) is .Ok(s) { all.push((e.name.clone(), s)) }
+    }
+    all.sort_by { a, b =>
+        let first: std.Ordering = match order { .Name => .Equal, .Size => a.1.len_shown().cmp(b.1.len_shown()), .Modified => a.1.modified.cmp(b.1.modified), .Kind => rank(a.1.kind).cmp(rank(b.1.kind)) }
+        if first is .Equal { std.text.cmp(a.0, b.0) } else { first }
+    }
+    if turned { all.reverse() }
+    let names = read_names()
+    let from = std.num.min(offset, all.len())
+    let out: Vec<FileStat> = []
+    for (name, s) in all.slice(from, std.num.min(from + limit, all.len())) { out.push(described(below(path, name), s, names)) }
+    (out, all.len())
+}
+fn Seen.len_shown(s: Seen) -> u64 { if s.kind is .Dir { 0 } else { s.len } }
+
+/// So much is read at once.
+pub const PIECE: u64 = 1048576
+
+/// A part of a file, and how long the file is.
+pub fn read_part(path: str, offset: u64, length: Option<u64>, most: u64) -> (Vec<u8>, u64) needs { Disk, std.sys.Fs } fails { Trouble } {
+    let s = look(path, true)?
+    if s.kind is .Dir { fail invalid("$path is a directory") }
+    let want = length ?? (if s.len > offset { s.len - offset } else { 0 })
+    if want > most { fail invalid("requested $want bytes, more than rpc.max_body_bytes ($most); read in ranges with offset/length") }
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail of_io(path, e) }
+    defer std.sys.Fs.close_quiet(fd)
+    let out = std.bytes.Bytes.new()
+    // A file of /proc says that it is empty, and has text: without a length there is nothing to read of it, as in Rust.
+    while out.len() < want {
+        let n = std.sys.Fs.read_at(fd, offset + out.len(), std.num.min(want - out.len(), PIECE), mut out) catch { e => fail of_io(path, e) }
+        if n == 0 { break }
+    }
+    (out.into_vec(), s.len)
+}
+
+/// A folder and all above it that are not there.
+pub fn make_dirs(path: str) needs { Disk, std.sys.Fs } fails { Trouble } {
+    if is_dir(path) { return }
+    let up = folder_of(path)
+    if up != "" && up != path { make_dirs(up)? }
+    std.sys.Fs.create_dir_mode(path, 0o777) catch { e => { if !is_dir(path) { fail of_io(path, e) } } }
+}
+
+@derive(Copy)
+pub enum Writing { New, Over, Append }
+
+priv fn put(path: str, how: std.sys.OpenHow, bytes: [u8], sync: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o666)?
+    let done = try { std.sys.Fs.write_all(fd, bytes)?; if sync { std.sys.Fs.sync(fd, .Stable)? } }
+    std.sys.Fs.close_quiet(fd)
+    done?
+}
+
+/// Writes a file, with the rights that this account gives to new ones.
+pub fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Trouble } { put(path, .Truncate, bytes, false) catch { e => fail of_io(path, e) } }
+
+pub fn write(path: str, bytes: [u8], how: Writing, parents: bool, atomic: bool, mode: Option<u32>) -> FileStat needs { Disk, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let up = folder_of(path)
+    if parents { make_dirs(up)? } else if !is_dir(up) { fail missing("parent directory $up does not exist") }
+    if is_dir(path) { fail invalid("$path is a directory") }
+    match how {
+        .New => put(path, .CreateNew, bytes, false) catch { e => fail of_io(path, e) },
+        .Append => put(path, .Append, bytes, false) catch { e => fail of_io(path, e) },
+        .Over => if atomic { replace(path, bytes)? } else { put(path, .Truncate, bytes, false) catch { e => fail of_io(path, e) } },
+    }
+    if mode is .Some(m) { Disk.set_mode(path, m) catch { e => fail of_io(path, e) } }
+    stat(path, false)?
+}
+
+/// Who reads it meanwhile sees the old file or the new one, never a part.
+priv fn replace(path: str, bytes: [u8]) needs { Disk, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let mark: Vec<u8> = std.sys.Random.bytes(6) catch { _ => fail internal("no random numbers") }
+    let next = below(folder_of(path), ".${name_of(path)}.sal-${std.enc.hex_str(mark)}")
+    try {
+        put(next, .CreateNew, bytes, true)?
+        if (try Disk.look(path, true)) is .Ok(old) { Disk.set_mode(next, old.mode)? }
+        std.sys.Fs.rename(next, path)?
+    } catch { e => { let _ = try std.sys.Fs.remove(next); fail of_io(path, e) } }
+}
+
+pub fn touch(path: str, parents: bool) -> FileStat needs { Disk, std.sys.Fs } fails { Trouble } {
+    if parents { make_dirs(folder_of(path))? }
+    put(path, .Append, [], false) catch { e => fail of_io(path, e) }
+    std.sys.Fs.set_times(path, .Omit, .Now) catch { e => fail of_io(path, e) }
+    stat(path, false)?
+}
+
+pub fn make_dir(path: str, parents: bool, mode: Option<u32>) -> FileStat needs { Disk, std.sys.Fs } fails { Trouble } {
+    if parents { make_dirs(path)? } else { std.sys.Fs.create_dir_mode(path, 0o777) catch { e => fail of_io(path, e) } }
+    if mode is .Some(m) { Disk.set_mode(path, m) catch { e => fail of_io(path, e) } }
+    stat(path, false)?
+}
+
+pub fn link(target: str, at: str, replace: bool) -> FileStat needs { Disk, std.sys.Fs } fails { Trouble } {
+    if (try Disk.look(at, false)) is .Ok(s) {
+        if !replace { fail trouble(.AlreadyExists, "$at already exists") }
+        if s.kind is .Dir { fail conflict("$at is a directory; refusing to replace it with a link") }
+        std.sys.Fs.remove(at) catch { e => fail of_io(at, e) }
+    }
+    std.sys.Fs.symlink(target, at) catch { e => fail of_io(at, e) }
+    stat(at, false)?
+}
+
+/// Of more entries nobody changes the rights in one call.
+priv const MOST_CHANGED: u64 = 100000
+
+/// All that is in it, for work on each.
+priv fn all_of(p: Policy, path: str, what: str, f: (Step) -> () fails E) needs { Disk, std.sys.Fs } fails { Trouble, E } {
+    p.check_tree(path, .Write)?
+    let t = Tree.of(path, .Dir)
+    let n: u64 = 0
+    while t.next() is .Some(s) {
+        f(s)?
+        n += 1
+        if n >= MOST_CHANGED { fail invalid("more than $MOST_CHANGED entries; $what stopped") }
+        if s.kind is .Dir { t.enter(s) catch { e => fail of_io(s.path, e) } }
+    }
+}
+
+/// How many were changed: links are left alone, for their rights are those of what they point to.
+pub fn set_mode(p: Policy, path: str, mode: u32, recursive: bool) -> u64 needs { Disk, std.sys.Fs } fails { Trouble } {
+    let s = look(path, false)?
+    if s.kind is .Symlink { return 0 }
+    if !recursive || !(s.kind is .Dir) { Disk.set_mode(path, mode) catch { e => fail of_io(path, e) }; return 1 }
+    let n: u64 = 0
+    all_of(p, path, "chmod") { x => if !(x.kind is .Symlink) { Disk.set_mode(x.path, mode) catch { e => fail of_io(x.path, e) }; n += 1 } }?
+    n
+}
+
+pub fn set_owner(p: Policy, path: str, owner: Option<str>, group: Option<str>, recursive: bool) -> u64 needs { Disk, std.sys.Fs } fails { Trouble } {
+    let names = read_names()
+    let uid = if owner is .Some(o) { names.uid(o)? } else { SAME }
+    let gid = if group is .Some(g) { names.gid(g)? } else { SAME }
+    if uid == SAME && gid == SAME { fail invalid("chown needs an owner or a group") }
+    let is_tree = if (try Disk.look(path, false)) is .Ok(s) { s.kind is .Dir } else { false }
+    if !recursive || !is_tree { Disk.set_owner(path, uid, gid) catch { e => fail trouble(.Forbidden, "chown $path: ${e.kind}") }; return 1 }
+    let n: u64 = 0
+    all_of(p, path, "chown") { x => Disk.set_owner(x.path, uid, gid) catch { e => fail trouble(.Forbidden, "chown ${x.path}: ${e.kind}") }; n += 1 }?
+    n
+}
+
+pub fn note_skipped(path: str) needs { Report } { Report.say(.Notice, "sal.policy", "skipped $path: denied by the path policy") }
+
+/// The place itself and where it leads to, when a folder above it is a link.
+priv fn may_write(p: Policy, path: str) needs { std.sys.Fs } fails { Trouble } { p.judge(path, .Write)?; p.judge(leads_to(path), .Write)? }
+
+priv fn copy_file(src: str, dest: str, over: bool, keep: bool, mut r: Moved) needs { Disk, std.sys.Fs } fails { Trouble } {
+    if (try Disk.look(dest, false)) is .Ok(d) {
+        if !over { r.skipped += 1; fail trouble(.AlreadyExists, "$dest already exists (set overwrite)") }
+        if is_dir(dest) { fail conflict("$dest is a directory") }
+        if d.kind is .Symlink { std.sys.Fs.remove(dest) catch { e => fail of_io(dest, e) } }
+    }
+    let s = look(src, false)?
+    if s.kind is .Symlink {
+        let target = std.sys.Fs.read_link(src) catch { e => fail of_io(src, e) }
+        let _ = try std.sys.Fs.remove(dest)
+        std.sys.Fs.symlink(target, dest) catch { e => fail of_io(dest, e) }
+        r.files += 1
+        return
+    }
+    if !(s.kind is .File) { fail invalid("$src: the source path is neither a regular file nor a symlink to a regular file") }
+    r.bytes += std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions {}) catch { e => fail of_io(src, e) }
+    r.files += 1
+    let _ = try Disk.set_mode(dest, s.mode)
+    if keep { let _ = try std.sys.Fs.set_times(dest, .Omit, .At { value: std.time.Timestamp { ns: s.modified * 1000000000 } }) }
+}
+
+pub fn copy(p: Policy, src: str, to: str, recursive: bool, over: bool, keep: bool, exclude: Vec<str>) -> Moved needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let r = Moved {}
+    let s = look(src, false)?
+    if !(s.kind is .Dir) {
+        let dest = if is_dir(to) { below(to, name_of(src)) } else { to.clone() }
+        may_write(p, dest)?
+        copy_file(src, dest, over, keep, mut r)?
+        return r
+    }
+    if !recursive { fail invalid("$src is a directory: set recursive to copy it") }
+    if is_under(to, src) { fail invalid("cannot copy a directory into itself") }
+    let not = Globs.of(exclude)?
+    let t = Tree.of(src, .Dir)
+    while t.next() is .Some(x) {
+        let denied = !p.admits(x.path, .Read)
+        if denied { note_skipped(x.path) }
+        if denied || (x.rel != "" && not.has_part(x.rel)) { r.skipped += 1; continue }
+        let target = below(to, x.rel)
+        may_write(p, target)?
+        if x.kind is .Dir {
+            make_dirs(target)?
+            if keep { if (try Disk.look(x.path, false)) is .Ok(d) { let _ = try Disk.set_mode(target, d.mode) } }
+            r.dirs += 1
+            t.enter(x) catch { e => fail of_io(x.path, e) }
+        } else { copy_file(x.path, target, over, keep, mut r)? }
+        go_on()?
+        if (r.files + r.dirs) % 500 == 0 { Report.progress("copy ${x.rel}", r.files + r.dirs, 0) }
+    }
+    if t.unreadable > 0 { fail internal("$src: ${t.unreadable} names are not UTF-8 and are not copied; all else is") }
+    r
+}
+
+/// Another disk: there a file cannot simply get another name.
+priv const EXDEV: i32 = 18
+
+pub fn move_to(p: Policy, src: str, to: str, over: bool) -> Moved needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let s = look(src, false)?
+    let folder = s.kind is .Dir
+    if folder { p.check_tree(src, .Write)?; p.refuse_root(src)? }
+    let dest = if is_dir(to) && !folder { below(to, name_of(src)) } else { to.clone() }
+    may_write(p, dest)?
+    if folder && dest != src && is_under(dest, src) { fail invalid("cannot move $src into itself") }
+    if dest != src { if (try Disk.look(dest, false)) is .Ok(d) {
+        if !over { fail trouble(.AlreadyExists, "$dest already exists (set overwrite)") }
+        if d.kind is .Dir {
+            if !folder { fail conflict("$dest is a directory") }
+            if is_under(src, dest) { fail invalid("cannot replace $dest by something that is in it") }
+            p.check_tree(dest, .Write)?
+            p.refuse_root(dest)?
+            std.sys.Fs.remove_tree(dest) catch { e => fail of_io(e.path, e) }
+        } else { std.sys.Fs.remove(dest) catch { e => fail of_io(dest, e) } }
+    } } else if !over { fail trouble(.AlreadyExists, "$dest already exists (set overwrite)") }
+    let gone = try std.sys.Fs.rename(src, dest)
+    if gone is .Err(e) {
+        if e.kind != (std.sys.IoKind.Other { code: EXDEV }) { fail of_io(src, e) }
+        let r = copy(p, src, dest, true, over, true, [])?
+        let _ = remove(p, src, true, false)?
+        return r
+    }
+    if folder { Moved { dirs: 1 } } else { Moved { files: 1, bytes: s.len } }
+}
+
+pub fn remove(p: Policy, path: str, recursive: bool, missing_ok: bool) -> Moved needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let s = Disk.look(path, false) catch { e => { if e.kind is .NotFound && missing_ok { return Moved {} }; fail of_io(path, e) } }
+    if !(s.kind is .Dir) {
+        std.sys.Fs.remove(path) catch { e => fail of_io(path, e) }
+        return Moved { files: 1, bytes: s.len }
+    }
+    if !recursive {
+        Disk.remove_dir(path) catch { e => { if e.kind is .NotEmpty { fail conflict("$path is a non-empty directory: set recursive to remove it") }; fail of_io(path, e) } }
+        return Moved { dirs: 1 }
+    }
+    p.check_tree(path, .Write)?
+    let r = Moved {}
+    let dirs: Vec<str> = []
+    let t = Tree.of(path, .Dir)
+    while t.next() is .Some(x) {
+        if x.kind is .Dir { dirs.push(x.path.clone()); t.enter(x) catch { e => fail of_io(x.path, e) }; continue }
+        let len = if (try Disk.look(x.path, false)) is .Ok(f) { f.len } else { 0 }
+        std.sys.Fs.remove(x.path) catch { e => fail of_io(x.path, e) }
+        r.files += 1
+        r.bytes += len
+        go_on()?
+        if r.files % 1000 == 0 { Report.progress("remove ${x.path}", r.files, 0) }
+    }
+    dirs.reverse()
+    for d in dirs {
+        // What has a name that is not UTF-8 is still in there.
+        Disk.remove_dir(d) catch { e => { if !(e.kind is .NotEmpty) || t.unreadable == 0 { fail of_io(d, e) }; std.sys.Fs.remove_tree(d) catch { x => fail of_io(d, x) } } }
+        r.dirs += 1
+    }
+    r
+}

@@ -1,74 +1,284 @@
-/// What the domain `container` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The methods of the domain `container`: containers, images, volumes and networks on an engine with the API of Docker
+/// (Docker, OrbStack, Podman), spoken to by ourselves. A read or a small change is one call; the rest is an operation.
 namespace sal.container
 
-pub layer ContainerApi.Live: ContainerApi {
-    fn engine_info(target: ContainerTarget) -> EngineInfo fails { rpcbin.Fault } { rpcbin.not_made("engine_info")? }
-    fn engine_deploy(req: EngineDeployReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("engine_deploy")? }
-    fn engine_deploy_result(op_id: str) -> EngineDeployResult fails { rpcbin.Fault } { rpcbin.not_made("engine_deploy_result")? }
-    fn engine_forward_list() -> std.Vec<EngineForward> fails { rpcbin.Fault } { rpcbin.not_made("engine_forward_list")? }
-    fn engine_forward_close(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("engine_forward_close")? }
-    fn container_list(req: ContainerListReq) -> std.Vec<ContainerSummary> fails { rpcbin.Fault } { rpcbin.not_made("container_list")? }
-    fn container_inspect(req: ContainerRef) -> ContainerDetail fails { rpcbin.Fault } { rpcbin.not_made("container_inspect")? }
-    fn container_inspect_raw(req: ContainerRef) -> str fails { rpcbin.Fault } { rpcbin.not_made("container_inspect_raw")? }
-    fn container_stats(req: ContainerRef) -> ContainerStats fails { rpcbin.Fault } { rpcbin.not_made("container_stats")? }
-    fn container_create(req: ContainerSpec) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_create")? }
-    fn container_create_result(op_id: str) -> ContainerCreated fails { rpcbin.Fault } { rpcbin.not_made("container_create_result")? }
-    fn container_run(req: ContainerRunReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_run")? }
-    fn container_run_result(op_id: str) -> ContainerRunResult fails { rpcbin.Fault } { rpcbin.not_made("container_run_result")? }
-    fn container_start(req: ContainerRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_start")? }
-    fn container_stop(req: ContainerStopReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_stop")? }
-    fn container_restart(req: ContainerStopReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_restart")? }
-    fn container_kill(req: ContainerKillReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_kill")? }
-    fn container_pause(req: ContainerRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_pause")? }
-    fn container_unpause(req: ContainerRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_unpause")? }
-    fn container_remove(req: ContainerRemoveReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("container_remove")? }
-    fn container_logs(req: ContainerLogsReq) -> ContainerLogs fails { rpcbin.Fault } { rpcbin.not_made("container_logs")? }
-    fn container_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { rpcbin.not_made("container_prune")? }
-    fn container_exec(req: ContainerExecReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_exec")? }
-    fn container_exec_result(op_id: str) -> ContainerExecResult fails { rpcbin.Fault } { rpcbin.not_made("container_exec_result")? }
-    fn container_export(req: ContainerExportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_export")? }
-    fn container_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("container_export_result")? }
-    fn container_archive_get(req: ContainerArchiveGetReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_archive_get")? }
-    fn container_archive_get_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("container_archive_get_result")? }
-    fn container_archive_put(req: ContainerArchivePutReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_archive_put")? }
-    fn container_archive_put_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("container_archive_put_result")? }
-    fn container_commit(req: ContainerCommitReq) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("container_commit")? }
-    fn container_clone(req: ContainerCloneReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("container_clone")? }
-    fn container_clone_result(op_id: str) -> ContainerCloneResult fails { rpcbin.Fault } { rpcbin.not_made("container_clone_result")? }
-    fn image_list(req: ImageListReq) -> std.Vec<ImageSummary> fails { rpcbin.Fault } { rpcbin.not_made("image_list")? }
-    fn image_inspect(req: ImageRef) -> ImageDetail fails { rpcbin.Fault } { rpcbin.not_made("image_inspect")? }
-    fn image_inspect_raw(req: ImageRef) -> str fails { rpcbin.Fault } { rpcbin.not_made("image_inspect_raw")? }
-    fn image_pull(req: ImagePullReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_pull")? }
-    fn image_pull_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_pull_result")? }
-    fn image_push(req: ImagePushReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_push")? }
-    fn image_push_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_push_result")? }
-    fn image_tag(req: ImageTagReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("image_tag")? }
-    fn image_remove(req: ImageRemoveReq) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("image_remove")? }
-    fn image_save(req: ImageSaveReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_save")? }
-    fn image_save_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("image_save_result")? }
-    fn image_load(req: ImageLoadReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_load")? }
-    fn image_load_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("image_load_result")? }
-    fn image_import(req: ImageImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_import")? }
-    fn image_import_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_import_result")? }
-    fn image_build(req: ImageBuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("image_build")? }
-    fn image_build_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { rpcbin.not_made("image_build_result")? }
-    fn image_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { rpcbin.not_made("image_prune")? }
-    fn volume_list(target: ContainerTarget) -> std.Vec<VolumeInfo> fails { rpcbin.Fault } { rpcbin.not_made("volume_list")? }
-    fn volume_create(req: VolumeCreateReq) -> VolumeInfo fails { rpcbin.Fault } { rpcbin.not_made("volume_create")? }
-    fn volume_remove(req: VolumeRemoveReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("volume_remove")? }
-    fn network_list(target: ContainerTarget) -> std.Vec<NetworkInfo> fails { rpcbin.Fault } { rpcbin.not_made("network_list")? }
-    fn network_create(req: NetworkCreateReq) -> NetworkInfo fails { rpcbin.Fault } { rpcbin.not_made("network_create")? }
-    fn network_remove(req: NetworkRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("network_remove")? }
+/// The longest that one call waits for the engine. A stop waits for the container itself.
+priv const QUICK_MS: u64 = 900000
+/// An engine is installed in this time, or not at all.
+priv const DEPLOY_MS: u64 = 1800000
+
+/// The socket of the engine that a caller means. One that the caller names goes through the rules for paths, so it is not
+/// just any socket of this machine.
+pub fn socket_of(target: Option<ContainerTarget>) -> str needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    let t = target.clone() ?? ContainerTarget {}
+    if some(t.ssh) is .Some(host) && host.trim() != "" { return socket_for(host) catch { e => fail sal.engine.fault(e) } }
+    let asked = t.socket ?? ""
+    let s = choose_socket(asked, sal.engine.setting_text("container.socket")) catch { e => fail sal.engine.fault(e) }
+    if asked.trim() != "" { let _ = sal.engine.path(s, .Read)? }
+    s
+}
+
+/// That engine, ready for one call.
+pub fn here(target: Option<ContainerTarget>) -> Conn needs { machine.Report, sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = socket_of(target)?
+    reach(s, QUICK_MS) catch { t => fail sal.engine.fault(t) }
+}
+
+pub fn audit(what: str) needs { sal.engine.Engine, rpcbin.Caller, std.sys.Clock } { sal.engine.tell(.Notice, "sal.container", "$what caller=${sal.engine.caller()}", sal.engine.trail()) }
+
+pub fn is_master() -> bool needs { rpcbin.Caller } { let who = rpcbin.Caller.who(); who.box || who.admin }
+priv fn need_master(why: str) needs { rpcbin.Caller } fails { rpcbin.Fault } { if !is_master() { fail sal.engine.fault(machine.trouble(.Forbidden, why)) } }
+
+/// On another host the same name is another container: `container:web` is `container:<host>/web` there. Here the host is "".
+pub fn host_key(key: str, host: str) -> str {
+    if host == "" { return key.clone() }
+    for kind in ["container:", "image:"] { if key.starts_with(kind) { return "$kind$host/${key[kind.len()..key.len()]}" } }
+    key.clone()
+}
+
+/// What an operation is, before it is known where it goes.
+pub struct Plan {
+    pub kind: str,
+    pub title: str,
+    pub target: Option<ContainerTarget>,
+    pub options: Option<sal.shared.OpOptions>,
+    /// The keys that it has for itself.
+    pub alone: Vec<str> = [],
+    /// The keys that it shares with others who only read.
+    pub beside: Vec<str> = [],
+    /// Of an operation that takes no key: what it belongs to all the same.
+    pub about: str = "",
+    pub timeout_ms: u64 = 0,
+    pub secrets: Vec<str> = [],
+    pub todo: Todo,
+}
+
+/// Every operation has an end: its own time, or the one in the settings. The engine gets a little more, so that the
+/// operation ends for its time and not for a broken call.
+pub fn begin(p: Plan) -> sal.shared.OpRef needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    let socket = socket_of(p.target)?
+    let ms = if p.timeout_ms > 0 { p.timeout_ms } else { sal.engine.setting("container.op_timeout_ms") }
+    audit(p.title)
+    let host = host_of(socket) ?? ""
+    let options = p.options.clone() ?? sal.shared.OpOptions {}
+    let tags = [host_key(t, host) for t in options.tags.clone() ?? []]
+    let locks = [sal.engine.Lock { key: host_key(k, host), alone: true } for k in p.alone]
+    for k in p.beside { locks.push(sal.engine.Lock { key: host_key(k, host), alone: false }) }
+    if p.about != "" && !tags.contains(host_key(p.about, host)) { tags.push(host_key(p.about, host)) }
+    for l in locks { if !tags.contains(l.key) { tags.push(l.key.clone()) } }
+    options.tags = .Some(tags)
+    sal.engine.submit(sal.engine.Order {
+        kind: "container.${p.kind}", title: p.title.clone(), options: .Some(options), locks, timeout_ms: ms, secrets: p.secrets.clone(),
+        work: .Container(ContainerWork { socket, ms: ms + sal.engine.setting("exec.kill_grace_ms"), todo: p.todo.clone() }),
+    })
+}
+
+/// The key of a container that is there: its name as the engine knows it, so its id and its name are one key.
+pub fn key_of(target: Option<ContainerTarget>, given: str) -> str needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let r = bare(given.trim())
+    let name = provide { machine.Report.Quiet } { (try here(target)).ok() }
+    let found = if name is .Some(c) { provide { machine.Report.Quiet } { bare(text(c.look(r) catch { _ => std.json.Value.Null }, "Name")) } } else { "" }
+    "container:${if found == "" { r } else { found }}"
+}
+
+/// The spec with its folders checked. What reaches this machine itself is only for an admin or this Hero.
+priv fn check_spec(given: ContainerSpec) -> ContainerSpec needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    if given.privileged { need_master("a privileged container needs an admin or box caller")?; audit("privileged container") }
+    let sp = given.checked() catch { t => fail sal.engine.fault(t) }
+    if sp.beyond() is .Some(what) { need_master("$what needs an admin or box caller")?; audit("container with $what") }
+    let far = host_of(socket_of(sp.target)?) is .Some(_)
+    let mounts: Vec<Mount> = []
+    for m in sp.mounts.clone() ?? [] {
+        let one = m.clone()
+        if !m.volume && far {
+            // That folder is on the other host: the rules here say nothing about it.
+            need_master("bind mount ${m.source} on a remote engine needs an admin or box caller; use a volume")?
+            audit("remote bind mount ${m.source}")
+        } else if !m.volume { one.source = sal.engine.path(m.source, if m.read_only { .Read } else { .Write })? }
+        mounts.push(one)
+    }
+    sp.mounts = .Some(mounts)
+    sp
+}
+
+priv fn named(name: Option<str>) -> Vec<str> { if name is .Some(n) { ["container:$n"] } else { [] } }
+priv fn secret_of(a: Option<RegistryAuth>) -> Vec<str> { if a is .Some(x) && some(x.password) is .Some(p) { [p] } else { [] } }
+
+pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
+    fn engine_info(target: ContainerTarget) -> EngineInfo fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.info() catch { t => fail sal.engine.fault(t) } } }
+    fn engine_deploy(req: EngineDeployReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let host = (req.ssh.clone() ?? "").trim()
+        let title = "engine deploy ${req.ssh.clone() ?? "local"}"
+        audit(title)
+        // One key for each host, however its address is written.
+        let key = if req.ssh is .None { "engine:local" } else { "engine:${if (try Address.read(host)) is .Ok(a) { a.shown() } else { req.ssh.clone() ?? "" }}" }
+        sal.engine.submit(sal.engine.Order {
+            kind: "container.engine_deploy", title, options: req.op.clone(), locks: [sal.engine.Lock { key, alone: true }], timeout_ms: DEPLOY_MS,
+            work: .Container(ContainerWork { socket: "", ms: DEPLOY_MS, todo: .Deploy { req: req.clone(), configured: sal.engine.setting_text("container.socket") } }),
+        })
+    }
+    fn engine_deploy_result(op_id: str) -> EngineDeployResult fails { rpcbin.Fault } { sal.engine.result<EngineDeployResult>(op_id, "container.engine_deploy")? }
+    fn engine_forward_list() -> std.Vec<EngineForward> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { forwards() catch { t => fail sal.engine.fault(t) } } }
+    fn engine_forward_close(name: str) -> bool fails { rpcbin.Fault } { audit("engine forward close $name"); provide { machine.Report.Quiet } { forget_engine(name) catch { t => fail sal.engine.fault(t) } } }
+    fn container_list(req: ContainerListReq) -> std.Vec<ContainerSummary> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; c.list(req.r#all, req.name.clone() ?? "", req.label.clone() ?? "") catch { t => fail sal.engine.fault(t) } } }
+    fn container_inspect(req: ContainerRef) -> ContainerDetail fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; c.detail(req.id) catch { t => fail sal.engine.fault(t) } } }
+    fn container_inspect_raw(req: ContainerRef) -> str fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; pretty(c.look(req.id) catch { t => fail sal.engine.fault(t) }) } }
+    fn container_stats(req: ContainerRef) -> ContainerStats fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; c.stats(req.id) catch { t => fail sal.engine.fault(t) } } }
+    fn container_create(req: ContainerSpec) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let sp = check_spec(req)?
+        begin(Plan { kind: "container_create", title: "container create ${sp.image}", target: sp.target.clone(), options: sp.op.clone(), alone: named(sp.name), todo: .Create(sp.clone()) })?
+    }
+    fn container_create_result(op_id: str) -> ContainerCreated fails { rpcbin.Fault } { sal.engine.result<ContainerCreated>(op_id, "container.container_create")? }
+    fn container_run(req: ContainerRunReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let sp = check_spec(req.spec)?
+        begin(Plan {
+            kind: "container_run", title: "container run ${sp.image}", target: sp.target.clone(), options: sp.op.clone(), alone: named(sp.name),
+            timeout_ms: if req.wait { sal.engine.setting("cmd.default_timeout_ms") } else { 0 }, todo: .Run(ContainerRunReq { spec: sp.clone(), wait: req.wait }),
+        })?
+    }
+    fn container_run_result(op_id: str) -> ContainerRunResult fails { rpcbin.Fault } { sal.engine.result<ContainerRunResult>(op_id, "container.container_run")? }
+    fn container_start(req: ContainerRef) -> bool fails { rpcbin.Fault } { audit("container start ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "start", "") catch { t => fail sal.engine.fault(t) } } }
+    fn container_stop(req: ContainerStopReq) -> bool fails { rpcbin.Fault } { audit("container stop ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "stop", grace(req.timeout_ms)) catch { t => fail sal.engine.fault(t) } } }
+    fn container_restart(req: ContainerStopReq) -> bool fails { rpcbin.Fault } { audit("container restart ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "restart", grace(req.timeout_ms)) catch { t => fail sal.engine.fault(t) } } }
+    fn container_kill(req: ContainerKillReq) -> bool fails { rpcbin.Fault } {
+        audit("container kill ${req.id}")
+        if req.signal is .Some(.Probe) { fail sal.engine.fault(machine.invalid("probe sends nothing: name the signal to send")) }
+        let more = if req.signal is .Some(s) { "?signal=${signal_name(s)}" } else { "" }
+        provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "kill", more) catch { t => fail sal.engine.fault(t) } }
+    }
+    fn container_pause(req: ContainerRef) -> bool fails { rpcbin.Fault } { audit("container pause ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "pause", "") catch { t => fail sal.engine.fault(t) } } }
+    fn container_unpause(req: ContainerRef) -> bool fails { rpcbin.Fault } { audit("container unpause ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "unpause", "") catch { t => fail sal.engine.fault(t) } } }
+    fn container_remove(req: ContainerRemoveReq) -> bool fails { rpcbin.Fault } { audit("container remove ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove(req.id, req.force, req.volumes) catch { t => fail sal.engine.fault(t) } } }
+    fn container_logs(req: ContainerLogsReq) -> ContainerLogs fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; c.logs(req.id, req.tail, if req.since is .Some(t) { .Some(t.secs) } else { .None }, req.timestamps) catch { t => fail sal.engine.fault(t) } } }
+    fn container_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { audit("container prune"); provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.prune("container") catch { t => fail sal.engine.fault(t) } } }
+    fn container_exec(req: ContainerExecReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let most = sal.engine.setting("cmd.max_timeout_ms")
+        let ms = req.timeout_ms ?? sal.engine.setting("cmd.default_timeout_ms")
+        if ms == 0 || (req.timeout_ms is .Some(_) && ms > most) { fail sal.engine.fault(machine.invalid("timeout_ms must be 1..=$most (cmd.max_timeout_ms)")) }
+        // It can last long beside other things that are done to the container, so it takes no key.
+        begin(Plan {
+            kind: "container_exec", title: "container exec ${req.id} ${std.text.join(req.cmd, " ")}", target: req.target.clone(), options: req.op.clone(), about: "container:${req.id}",
+            timeout_ms: ms, todo: .Exec { req: req.clone(), most: sal.engine.setting("cmd.max_output_bytes") },
+        })?
+    }
+    fn container_exec_result(op_id: str) -> ContainerExecResult fails { rpcbin.Fault } { sal.engine.result<ContainerExecResult>(op_id, "container.container_exec")? }
+    fn container_export(req: ContainerExportReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let dest = sal.engine.path(req.dest, .Write)?
+        begin(Plan {
+            kind: "container_export", title: "container export ${req.id} -> $dest", target: req.target.clone(), options: req.op.clone(),
+            alone: ["path:$dest", key_of(req.target, req.id)], todo: .Export { id: req.id.clone(), dest, overwrite: req.overwrite },
+        })?
+    }
+    fn container_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { sal.engine.result<FileResult>(op_id, "container.container_export")? }
+    fn container_archive_get(req: ContainerArchiveGetReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let dest = sal.engine.path(req.dest, .Write)?
+        begin(Plan {
+            kind: "container_archive_get", title: "container archive get ${req.id}:${req.path} -> $dest", target: req.target.clone(), options: req.op.clone(),
+            alone: ["path:$dest", key_of(req.target, req.id)], todo: .TakeOut { id: req.id.clone(), path: req.path.clone(), dest, overwrite: req.overwrite },
+        })?
+    }
+    fn container_archive_get_result(op_id: str) -> FileResult fails { rpcbin.Fault } { sal.engine.result<FileResult>(op_id, "container.container_archive_get")? }
+    fn container_archive_put(req: ContainerArchivePutReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        begin(Plan {
+            kind: "container_archive_put", title: "container archive put $src -> ${req.id}:${req.dir}", target: req.target.clone(), options: req.op.clone(),
+            alone: [key_of(req.target, req.id)], todo: .PutIn { id: req.id.clone(), dir: req.dir.clone(), src },
+        })?
+    }
+    fn container_archive_put_result(op_id: str) -> FileResult fails { rpcbin.Fault } { sal.engine.result<FileResult>(op_id, "container.container_archive_put")? }
+    fn container_commit(req: ContainerCommitReq) -> ImageResult fails { rpcbin.Fault } { audit("container commit ${req.id} -> ${req.repo}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.commit(req) catch { t => fail sal.engine.fault(t) } } }
+    fn container_clone(req: ContainerCloneReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let far = host_of(socket_of(req.target)?) is .Some(_)
+        let source = provide { machine.Report.Quiet } { let c = here(req.target)?; c.look(req.id) catch { t => fail sal.engine.fault(t) } }
+        // The clone gets the folders that the source has, so they are checked as for a new container.
+        for (folder, reads) in bind_sources(source) {
+            if far { need_master("the source bind-mounts $folder on a remote engine: cloning it needs an admin or box caller")? } else { let _ = sal.engine.path(folder, if reads { .Read } else { .Write })? }
+        }
+        let title = "container clone ${req.id} -> ${req.name}"
+        audit(title)
+        begin(Plan { kind: "container_clone", title, target: req.target.clone(), options: req.op.clone(), alone: [key_of(req.target, req.id), "container:${req.name}"], todo: .Clone(req.clone()) })?
+    }
+    fn container_clone_result(op_id: str) -> ContainerCloneResult fails { rpcbin.Fault } { sal.engine.result<ContainerCloneResult>(op_id, "container.container_clone")? }
+    fn image_list(req: ImageListReq) -> std.Vec<ImageSummary> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; c.images(req.r#all, req.reference.clone() ?? "") catch { t => fail sal.engine.fault(t) } } }
+    fn image_inspect(req: ImageRef) -> ImageDetail fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; image_detail_of(c.look_image(req.image) catch { t => fail sal.engine.fault(t) }) } }
+    fn image_inspect_raw(req: ImageRef) -> str fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; pretty(c.look_image(req.image) catch { t => fail sal.engine.fault(t) }) } }
+    fn image_pull(req: ImagePullReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        begin(Plan { kind: "image_pull", title: "image pull ${req.image}", target: req.target.clone(), options: req.op.clone(), alone: ["image:${image_key(req.image)}"], secrets: secret_of(req.auth), todo: .Pull(req.clone()) })?
+    }
+    fn image_pull_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { sal.engine.result<ImageResult>(op_id, "container.image_pull")? }
+    fn image_push(req: ImagePushReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        begin(Plan { kind: "image_push", title: "image push ${req.image}", target: req.target.clone(), options: req.op.clone(), alone: ["image:${image_key(req.image)}"], secrets: secret_of(req.auth), todo: .Push(req.clone()) })?
+    }
+    fn image_push_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { sal.engine.result<ImageResult>(op_id, "container.image_push")? }
+    fn image_tag(req: ImageTagReq) -> bool fails { rpcbin.Fault } { audit("image tag ${req.image} -> ${req.repo}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.tag(req.image, req.repo, req.tag) catch { t => fail sal.engine.fault(t) } } }
+    fn image_remove(req: ImageRemoveReq) -> std.Vec<str> fails { rpcbin.Fault } { audit("image remove ${req.image}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove_image(req.image, req.force, req.prune_parents) catch { t => fail sal.engine.fault(t) } } }
+    fn image_save(req: ImageSaveReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let dest = sal.engine.path(req.dest, .Write)?
+        begin(Plan {
+            kind: "image_save", title: "image save ${std.text.join(req.images, ",")} -> $dest", target: req.target.clone(), options: req.op.clone(), alone: ["path:$dest"],
+            todo: .Save { images: req.images.clone(), dest, overwrite: req.overwrite },
+        })?
+    }
+    fn image_save_result(op_id: str) -> FileResult fails { rpcbin.Fault } { sal.engine.result<FileResult>(op_id, "container.image_save")? }
+    fn image_load(req: ImageLoadReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        begin(Plan { kind: "image_load", title: "image load $src", target: req.target.clone(), options: req.op.clone(), todo: .Load(src) })?
+    }
+    fn image_load_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { sal.engine.result<std.Vec<str>>(op_id, "container.image_load")? }
+    fn image_import(req: ImageImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        begin(Plan { kind: "image_import", title: "image import $src -> ${req.repo}", target: req.target.clone(), options: req.op.clone(), todo: .Import { src, req: req.clone() } })?
+    }
+    fn image_import_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { sal.engine.result<ImageResult>(op_id, "container.image_import")? }
+    fn image_build(req: ImageBuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let dir = sal.engine.path(req.context, .Read)?
+        // The whole folder goes to the engine: nothing that is denied may be in it.
+        sal.engine.policy().check_tree(dir, .Read) catch { t => fail sal.engine.fault(t) }
+        begin(Plan { kind: "image_build", title: "image build $dir -> ${std.text.join(req.tags, ",")}", target: req.target.clone(), options: req.op.clone(), todo: .Build { dir, req: req.clone() } })?
+    }
+    fn image_build_result(op_id: str) -> ImageResult fails { rpcbin.Fault } { sal.engine.result<ImageResult>(op_id, "container.image_build")? }
+    fn image_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { audit("image prune"); provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.prune("image") catch { t => fail sal.engine.fault(t) } } }
+    fn volume_list(target: ContainerTarget) -> std.Vec<VolumeInfo> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.volumes() catch { t => fail sal.engine.fault(t) } } }
+    fn volume_create(req: VolumeCreateReq) -> VolumeInfo fails { rpcbin.Fault } { audit("volume create ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.make_volume(req) catch { t => fail sal.engine.fault(t) } } }
+    fn volume_remove(req: VolumeRemoveReq) -> bool fails { rpcbin.Fault } { audit("volume remove ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove_volume(req.name, req.force) catch { t => fail sal.engine.fault(t) } } }
+    fn network_list(target: ContainerTarget) -> std.Vec<NetworkInfo> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.networks() catch { t => fail sal.engine.fault(t) } } }
+    fn network_create(req: NetworkCreateReq) -> NetworkInfo fails { rpcbin.Fault } { audit("network create ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.make_network(req) catch { t => fail sal.engine.fault(t) } } }
+    fn network_remove(req: NetworkRef) -> bool fails { rpcbin.Fault } { audit("network remove ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove_network(req.name) catch { t => fail sal.engine.fault(t) } } }
     fn solution_services(refresh: bool) -> std.Vec<SolutionService> fails { rpcbin.Fault } { rpcbin.not_made("solution_services")? }
-    fn solution_build(req: SolutionBuildReq) -> SolutionRun fails { rpcbin.Fault } { rpcbin.not_made("solution_build")? }
-    fn solution_status(target: ContainerTarget) -> SolutionStatus fails { rpcbin.Fault } { rpcbin.not_made("solution_status")? }
-    fn solution_forget(run_sid: std.Option<str>) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("solution_forget")? }
-    fn solution_start(req: SolutionStartReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_start")? }
-    fn solution_start_result(op_id: str) -> SolutionBox fails { rpcbin.Fault } { rpcbin.not_made("solution_start_result")? }
-    fn solution_export(req: SolutionExportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_export")? }
-    fn solution_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { rpcbin.not_made("solution_export_result")? }
-    fn solution_import(req: SolutionImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_import")? }
-    fn solution_import_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("solution_import_result")? }
+    fn solution_build(req: SolutionBuildReq) -> SolutionRun fails { rpcbin.Fault } {
+        // Not made: the stages of a build run hundreds of steps in containers of their own. A wrong request is refused as such.
+        req.check() catch { t => fail sal.engine.fault(t) }
+        rpcbin.not_made("solution_build")?
+    }
+    fn solution_status(target: ContainerTarget) -> SolutionStatus fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.solutions(sal.engine.setting_text("solutions.quality").trim(), sal.engine.now_ms().to_i64() / 1000) catch { t => fail sal.engine.fault(t) } } }
+    fn solution_forget(run_sid: std.Option<str>) -> std.Vec<str> fails { rpcbin.Fault } {
+        let only = (run_sid.clone() ?? "").trim()
+        audit(if only == "" { "solution forget every run" } else { "solution forget run $only" })
+        provide { machine.Report.Quiet } { forget_runs(only) catch { t => fail sal.engine.fault(t) } }
+    }
+    fn solution_start(req: SolutionStartReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        begin(Plan {
+            kind: "solution_start", title: "solution start ${req.image} as ${req.name}", target: req.target.clone(), options: req.op.clone(), alone: ["container:${req.name}"],
+            todo: .StartSolution { req: req.clone(), first: sal.engine.setting("solutions.router_host_port").to_u32() },
+        })?
+    }
+    fn solution_start_result(op_id: str) -> SolutionBox fails { rpcbin.Fault } { sal.engine.result<SolutionBox>(op_id, "container.solution_start")? }
+    fn solution_export(req: SolutionExportReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let asked = (req.dest.clone() ?? "").trim()
+        let dest = if asked == "" { export_path(req) } else { sal.engine.path(req.dest.clone() ?? "", .Write)? }
+        let (name, image) = (req.name.clone() ?? "", req.image.clone() ?? "")
+        let alone: Vec<str> = ["path:$dest"]
+        if name.trim() != "" { alone.push(key_of(req.target, name)) } else if image.trim() != "" { alone.push("image:${image_key(image)}") }
+        begin(Plan { kind: "solution_export", title: "solution export ${req.name.clone() ?? image}", target: req.target.clone(), options: req.op.clone(), alone, todo: .KeepSolution { req: req.clone(), dest } })?
+    }
+    fn solution_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { sal.engine.result<FileResult>(op_id, "container.solution_export")? }
+    fn solution_import(req: SolutionImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = req.src.trim()
+        if src.starts_with("http://") || src.starts_with("https://") { fail sal.engine.fault(machine.unsupported("solution_import cannot download yet: fetch $src first, and give the path of the file")) }
+        src = sal.engine.path(src, .Read)?
+        begin(Plan { kind: "solution_import", title: "solution import ${machine.shown_url(src)}", target: req.target.clone(), options: req.op.clone(), beside: ["path:$src"], todo: .BringSolution { src, sha256: req.sha256.clone() ?? "" } })?
+    }
+    fn solution_import_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { sal.engine.result<std.Vec<str>>(op_id, "container.solution_import")? }
     fn solution_stage(req: SolutionStageReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_stage")? }
-    fn solution_stage_result(op_id: str) -> SolutionJob fails { rpcbin.Fault } { rpcbin.not_made("solution_stage_result")? }
+    fn solution_stage_result(op_id: str) -> SolutionJob fails { rpcbin.Fault } { sal.engine.result<SolutionJob>(op_id, "container.solution_stage")? }
 }

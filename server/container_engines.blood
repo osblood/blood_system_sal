@@ -1,0 +1,140 @@
+/// Which engine a call talks to: the socket that a caller names, the one in the settings, the first that is there, or an
+/// engine on another host. Such an engine is reached through a tunnel of hero_proc, whose socket here is
+/// `$$PATH_SOCKETS/<name>/container_engine/docker.sock`.
+namespace sal.container
+
+priv const NEEDED: str = "expected [user@]host[:port], e.g. root@10.20.0.12:2222"
+
+pub struct Address { pub user: str, pub host: str, pub port: u32 }
+
+/// `root@10.20.0.12:2222`, `host`, `user@host`, `host:2222`, `user@[fe80::1]:22`.
+pub fn Address.read(given: str) -> Address fails { machine.Trouble } {
+    let s = given.trim()
+    while s.starts_with("ssh://") { s = s[6..s.len()].clone() }
+    let (user, rest) = ("root", s.clone())
+    let n = s.rfind("@") ?? s.len()
+    if n < s.len() { user = s[0..n].clone(); rest = s[n + 1..s.len()].clone() }
+    if user == "" { fail bad(given, "empty user") }
+    let (host, port): (str, Option<str>) = (rest.clone(), .None)
+    if rest.starts_with("[") {
+        let end = rest.find("]") catch { _ => fail bad(given, "unclosed '['") }
+        host = rest[1..end].clone()
+        let tail = rest[end + 1..rest.len()]
+        if tail.starts_with(":") { port = .Some(tail[1..tail.len()].clone()) } else if tail != "" { fail bad(given, "text after ']'") }
+    } else {
+        // More than one colon: an address of IPv6 as it is, without a port.
+        let p = rest.split(":")
+        if p.len() == 2 { host = p[0].clone(); port = .Some(p[1].clone()) }
+    }
+    if host == "" { fail bad(given, "empty host") }
+    let number = if port is .Some(p) { std.num.parse_u64(p) catch { _ => fail bad(given, "bad port") } } else { 22 }
+    if number == 0 || number > 65535 { fail bad(given, "bad port") }
+    Address { user, host, port: number.to_u32() }
+}
+
+priv fn bad(given: str, why: str) -> machine.Trouble { machine.invalid("ssh address '$given': $why").hinted(NEEDED) }
+
+pub fn Address.shown(a: Address) -> str { "${a.user}@${if a.host.contains(":") { "[${a.host}]" } else { a.host.clone() }}:${a.port}" }
+/// The name of an engine that got none.
+pub fn Address.name(a: Address) -> str { "${clean(a.host)}${if a.port == 22 { "" } else { "_${a.port}" }}" }
+
+priv fn clean(s: str) -> str {
+    let out = ""
+    // One `_` for each letter, and not for each of its bytes.
+    for i in 0..s.len() { let b = s.byte(i); if std.text.is_ascii_alnum(b) || b == '-' { out.push(s[i..i + 1]) } else if b & 0xc0 != 0x80 { out.push("_") } }
+    out
+}
+/// A name that can be a folder and the name of a job.
+pub fn check_name(n: str) fails { machine.Trouble } { if n == "" || n.len() > 64 || n != clean(n) { fail machine.invalid("engine name '$n': 1-64 characters of A-Z a-z 0-9 - _") } }
+
+/// An engine on another host that this Hero knows.
+@derive(std.Json)
+pub struct Known { pub name: str, pub ssh: str, pub ssh_key: Option<str> = .None, pub remote_socket: str }
+
+pub fn forward_socket(name: str) -> str needs { machine.Places } { "${machine.Places.all().sockets}/$name/container_engine/docker.sock" }
+priv fn known_path() -> str needs { machine.Places } { "${machine.Places.all().own}/engines.json" }
+
+/// No file is none. A file that cannot be read is an error, and never "none": the next deploy would write over it.
+pub fn known() -> Vec<Known> needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let p = known_path()
+    let raw = std.sys.Fs.read(p) catch { e => { if e.kind is .NotFound { return [] }; fail machine.of_io(p, e) } }
+    std.json.decode<Vec<Known>>(std.text.from_utf8_lossy(raw.view_of())) catch { e => fail machine.internal("$p does not parse: $e").hinted("fix or remove the file; the engines in it are not forgotten silently") }
+}
+
+pub fn keep_known(all: Vec<Known>) needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let p = known_path()
+    std.sys.Fs.make_dir_all(std.path.parent(p) ?? "/") catch { e => fail machine.of_io(p, e) }
+    std.sys.Fs.write_atomic(p, std.bytes.of_str(std.json.encode(all)).view_of()) catch { e => fail machine.of_io(p, e) }
+}
+
+/// The socket here of the engine at `ssh`.
+pub fn socket_for(ssh: str) -> str needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let want = Address.read(ssh)?.shown()
+    for e in known()? { if e.ssh == want || e.name == ssh { return forward_socket(e.name) } }
+    fail machine.missing("no engine deployed on $want").hinted("run engine_deploy with this ssh address first")
+}
+
+/// The name of the engine whose tunnel this socket is.
+pub fn host_of(socket: str) -> Option<str> needs { machine.Places } {
+    let root = "${machine.Places.all().sockets}/"
+    if !socket.starts_with(root) { return .None }
+    let p = socket[root.len()..socket.len()].clone().split("/")
+    if p.len() == 3 && p[1] == "container_engine" { .Some(p[0].clone()) } else { .None }
+}
+
+/// Where engines have their socket, the special ones first.
+pub fn usual_sockets() -> Vec<str> needs { machine.Places, std.sys.Fs } {
+    let at = machine.Places.all()
+    let out: Vec<str> = []
+    let temp = "/tmp"
+    for e in at.env {
+        if e.starts_with("DOCKER_HOST=") { let h = e[12..e.len()].trim(); if h.starts_with("unix://") { out.push(h[7..h.len()].clone()) } }
+        if e.starts_with("TMPDIR=") && e.len() > 7 { temp = e[7..e.len()].clone() }
+    }
+    for p in [".orbstack/run/docker.sock", ".docker/run/docker.sock", ".colima/default/docker.sock", ".colima/docker.sock", ".rd/docker.sock", ".local/share/containers/podman/machine/podman.sock"] { out.push("${at.home}/$p") }
+    for p in ["/run/user/${std.os.current_euid() ?? 0}/podman/podman.sock", "/var/run/docker.sock", "/run/podman/podman.sock"] { out.push(p.clone()) }
+    let found = [e.name.clone() for e in std.sys.Fs.list("$temp/podman") ?? [] if e.name.ends_with("-api.sock")]
+    found.sort()
+    for n in found { if n == "podman-machine-default-api.sock" { out.push("$temp/podman/$n") } }
+    for n in found { if n != "podman-machine-default-api.sock" { out.push("$temp/podman/$n") } }
+    out
+}
+
+priv fn unprefixed(s: str) -> str { let t = s.trim(); while t.starts_with("unix://") { t = t[7..t.len()].clone() }; t }
+
+/// The socket to use when no host is named.
+pub fn choose_socket(asked: str, configured: str) -> str needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    if asked.trim() != "" {
+        if asked.contains("://") && !asked.starts_with("unix://") { fail machine.unsupported("only unix sockets are supported, not $asked") }
+        return unprefixed(asked)
+    }
+    if configured.trim() != "" { return unprefixed(configured) }
+    for p in usual_sockets() { if std.sys.Fs.exists(p) ?? false { return p.clone() } }
+    fail machine.trouble(.DependencyUnavailable, "no container engine socket found").hinted("start OrbStack / Docker / colima / `podman system service`, or set config container.socket")
+}
+
+/// So long a call waits for a tunnel that comes back.
+priv const TUNNEL_MS: u64 = 20000
+
+priv fn answers(socket: str) -> bool needs { std.sys.Net } {
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(socket)? } catch { _ => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// A tunnel that broke is away for some seconds. Nothing was sent yet, so to wait is safe for every call.
+pub fn wait_for(socket: str, ms: u64) needs { machine.Report, std.sys.Net, std.sys.Clock } fails { machine.Trouble } {
+    let end = clock_ms() + ms
+    while true {
+        if answers(socket) { return }
+        machine.go_on()?
+        if clock_ms() >= end { fail machine.trouble(.DependencyUnavailable, "engine forward $socket is down (the ssh session is reconnecting)").hinted("hero_proc ssh tunnel list shows its state") }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+}
+
+/// An engine that is ready to be asked, until `ms` from now.
+pub fn reach(socket: str, ms: u64) -> Conn needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    if host_of(socket) is .Some(_) { wait_for(socket, TUNNEL_MS)? }
+    meet(socket, clock_ms() + ms)
+}

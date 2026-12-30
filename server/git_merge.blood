@@ -1,0 +1,459 @@
+/// Two lines of work into one: merge, pick, revert and rebase. All is worked out in memory first; the folder is touched when
+/// that is done, in one step.
+namespace sal.git
+
+/// A merge in memory: the tree, with marks in the files that conflict, and the sides of those files.
+pub struct Joined { pub tree: str, pub sides: Vec<GitIndexEntry> }
+
+/// `base` is only for a pick, which has a base of its own.
+pub fn Repo.join(r: Repo, ours: str, theirs: str, base: Option<str>) -> Joined needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["merge-tree", "--write-tree", "--allow-unrelated-histories", "--no-messages", "-z"]
+    if base is .Some(b) { args.push("--merge-base=$b") }
+    args.push(ours.clone())
+    args.push(theirs.clone())
+    let s = start(Run { settings: ["merge.directoryRenames=false"], ..r.to_run(args) })?
+    if s.code != 0 && s.code != 1 { s.must()? }
+    joined_of(s.text())
+}
+/// Reads `git merge-tree --write-tree -z`: the tree, then an entry for each side of a conflict.
+pub fn joined_of(text: str) -> Joined {
+    let p = parts_of(text)
+    let sides: Vec<GitIndexEntry> = []
+    for i in 1..std.num.max(p.len(), 1) {
+        let two = p[i].splitn("\t", 2)
+        let f = two[0].split(" ")
+        if two.len() == 2 && f.len() == 3 { sides.push(GitIndexEntry { path: two[1].clone(), id: f[1].clone(), mode: octal(f[0]), stage: octal(f[2]) }) }
+    }
+    Joined { tree: if p.is_empty() { "" } else { p[0].clone() }, sides }
+}
+
+/// The side with this number: 1 is the base, 2 ours, 3 theirs.
+priv fn side(all: Vec<GitIndexEntry>, path: str, stage: u32) -> Option<GitIndexEntry> { for e in all { if e.path == path && e.stage == stage { return .Some(e.clone()) } }; .None }
+priv fn torn_paths(all: Vec<GitIndexEntry>) -> Vec<str> { let out: Vec<str> = []; for e in all { if !out.contains(e.path) { out.push(e.path.clone()) } }; out.sort(); out }
+
+/// Each file in conflict with the text of its sides.
+pub fn Repo.conflicts(r: Repo, sides: Vec<GitIndexEntry>) -> Vec<GitConflict> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<GitConflict> = []
+    for p in torn_paths(sides) {
+        let one = GitConflict { path: p.clone(), base: r.side_text(sides, p, 1)?, ours: r.side_text(sides, p, 2)?, theirs: r.side_text(sides, p, 3)? }
+        if side(sides, p, 1) is .Some(_) && r.marked(sides, p, Labels { ours: "ours", base: "base", theirs: "theirs" })? is .Some(m) && (try std.text.from_utf8(m)) is .Ok(t) { one.merged = .Some(t) }
+        out.push(one)
+    }
+    out
+}
+priv fn Repo.side_text(r: Repo, sides: Vec<GitIndexEntry>, path: str, stage: u32) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let .Some(e) = side(sides, path, stage) else { return .None }
+    let s = r.run(["cat-file", "blob", e.id.clone()])?
+    if s.is_good() { .Some(s.text()) } else { .None }
+}
+/// How the sides are called in the marks.
+priv struct Labels { priv ours: str, priv base: str, priv theirs: str }
+/// The file with marks around what conflicts. None if a side is not there, or is no text.
+priv fn Repo.marked(r: Repo, sides: Vec<GitIndexEntry>, path: str, names: Labels) -> Option<Vec<u8>> needs { Tools } fails { machine.Trouble } {
+    let .Some(a) = side(sides, path, 2) else { return .None }
+    let .Some(b) = side(sides, path, 3) else { return .None }
+    let from = if side(sides, path, 1) is .Some(c) { c.id.clone() } else { r.write_object("blob", "")? }
+    let s = r.run(["merge-file", "--object-id", "-p", "-L", names.ours.clone(), "-L", names.base.clone(), "-L", names.theirs.clone(), a.id.clone(), from, b.id.clone()])?
+    if s.code < 0 || s.code > 127 { .None } else { .Some(s.out.clone()) }
+}
+
+/// The tree when all is answered: by the caller file by file, or by one side for all. Else the conflicts that are left.
+pub fn Repo.answered(r: Repo, j: Joined, answers: Vec<GitResolution>, take: Option<GitSide>) -> Result<str, Vec<GitConflict>> needs { Tools } fails { machine.Trouble } {
+    if j.sides.is_empty() { return .Ok(j.tree.clone()) }
+    let all = r.conflicts(j.sides)?
+    let open = [c.clone() for c in all if take is .None && !(answers.any { a => a.path == c.path })]
+    if !open.is_empty() { return .Err(open) }
+    let lines: Vec<str> = []
+    for c in all {
+        let content = match take { .Some(.Ours) => c.ours.clone(), .Some(.Theirs) => c.theirs.clone(), .None => Option<str>.None }
+        for a in answers { if a.path == c.path { content = a.content.clone() } }
+        lines.push("0 $NO_ID\t${c.path}")
+        if content is .Some(t) { lines.push(info_line(0o100644, r.write_object("blob", t)?, 0, c.path)) }
+    }
+    .Ok(r.with_index(false) { env =>
+        r.run_with(["read-tree", j.tree.clone()], env)?.must()?
+        r.index_info(lines, env)?
+        r.run_with(["write-tree"], env)?.good()?.text().trim()
+    }?)
+}
+
+/// How many changes of the caller stand in the way of a merge: what is staged, unless the merge brings the very same, and
+/// what is changed or new in the folder where the merge writes.
+priv fn Repo.in_the_way(r: Repo, j: Joined) -> u64 needs { Tools } fails { machine.Trouble } {
+    let base = r.base()?
+    let coming = [c.path.clone() for c in names_of(r.ask(["diff-tree", "-r", "-z", "--no-renames", "--name-status", base.clone(), j.tree.clone()])?)]
+    for p in torn_paths(j.sides) { if !coming.contains(p) { coming.push(p.clone()) } }
+    let n: u64 = 0
+    let staged = [c.path.clone() for c in names_of(r.ask(["diff-index", "--cached", "-z", "--no-renames", "--name-status", base, "--"])?)]
+    if !staged.is_empty() {
+        let same = r.ask(["diff-index", "--cached", "-z", "--no-renames", "--name-status", j.tree.clone(), "--"])?
+        let other = [c.path.clone() for c in names_of(same)]
+        for p in staged { if other.contains(p) || side(j.sides, p, 2) is .Some(_) { n += 1 } }
+    }
+    for e in r.entries(false, .All, .No)? { if !e.code.ends_with(" ") && within_any(bare_path(e.path), coming) { n += 1 } }
+    n
+}
+/// Puts a merge in the folder and the index, conflicts with their marks.
+priv fn Repo.lay_out(r: Repo, j: Joined, theirs: str, base: str) needs { Tools } fails { machine.Trouble } {
+    let n = r.in_the_way(j)?
+    if n > 0 { fail failed("conflict: $n uncommitted change${if n == 1 { "" } else { "s" }} would be overwritten by merge") }
+    r.switch_to(j.tree, false)?
+    let lines: Vec<str> = []
+    for p in torn_paths(j.sides) {
+        lines.push("0 $NO_ID\t$p")
+        if r.marked(j.sides, p, Labels { ours: "HEAD", base: base.clone(), theirs: theirs.clone() })? is .Some(m) { std.sys.Fs.write("${r.root}/$p", m) catch { e => fail of_files(io_words(e)) } }
+    }
+    for e in j.sides { lines.push(info_line(e.mode, e.id, e.stage, e.path)) }
+    r.index_info(lines, Map.new())?
+}
+
+/// The full name of a branch, a tag or a remote branch that a caller gave in short.
+pub fn Repo.ref_named(r: Repo, spec: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["rev-parse", "--symbolic-full-name", "--verify", "--quiet", spec.clone()])?
+    if s.is_good() { filled(s.text()).map { move t => t.trim() } } else { .None }
+}
+priv fn Repo.merge_words(r: Repo, spec: str, into: Option<str>) -> str needs { Tools } fails { machine.Trouble } {
+    let full = r.ref_named(spec)? ?? ""
+    let kind = if spec == "HEAD" { "commit" } else if full.starts_with("refs/remotes/") { "remote-tracking branch" } else if full.starts_with("refs/tags/") { "tag" } else if full.starts_with("refs/heads/") { "branch" } else { "commit" }
+    let end = if into is .Some(b) && b != "main" && b != "master" { " into $b" } else { "" }
+    "Merge $kind '$spec'$end"
+}
+
+pub fn Repo.head_not_elsewhere(r: Repo) needs { Tools } fails { machine.Trouble } { if r.head_ref() is .Some(f) && f.starts_with("refs/heads/") { r.not_elsewhere(short_ref(f))? } }
+
+pub fn Repo.fast_forward(r: Repo, id: str, words: str) needs { Tools } fails { machine.Trouble } {
+    r.head_not_elsewhere()?
+    let from = r.head_commit()?
+    r.switch_to(id, false)?
+    r.move_head(from, id, words)?
+    r.fill_large()?
+}
+
+pub fn Repo.merge(r: Repo, q: GitMergeReq) -> GitMergeResult needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let theirs = r.need_commit(q.rev)?
+    let head = r.head_commit()?
+    let h = r.head()?
+    let ff = q.ff ?? GitFastForward.Allow
+    let message = some(q.message) ?? r.merge_words(q.rev, h.branch)?
+    if !(q.keep_ours ?? false) {
+        if head is .Some(c) && r.is_ancestor(theirs, c)? { return GitMergeResult { outcome: .UpToDate } }
+        let open = if head is .Some(c) { r.is_ancestor(c, theirs)? } else { true }
+        if open && ff != .Never { r.fast_forward(theirs, "merge ${q.rev}: Fast-forward")?; return GitMergeResult { outcome: .FastForward, commit: .Some(theirs) } }
+        if ff == .Only { return GitMergeResult { outcome: .NotFastForward } }
+    }
+    let .Some(ours) = head else { fail machine.invalid("HEAD has no commit to merge into") }
+    if (q.draft ?? false) || (q.keep_ours ?? false) {
+        let tree = r.need_tree_of(ours)?
+        if !(q.keep_ours ?? false) { match r.answered(r.join(ours, theirs, .None)?, q.resolutions ?? [], q.take)? { .Ok(t) => { tree = t.clone() }, .Err(c) => { return GitMergeResult { outcome: .Conflicts, conflicts: c.clone() } } } }
+        let draft = r.draft_of(tree, [ours.clone(), theirs.clone()], message, q.author, q.author)?
+        if q.draft ?? false { return GitMergeResult { outcome: .Draft, draft: .Some(draft) } }
+        return GitMergeResult { outcome: .Merged, commit: .Some(r.commit_write(draft, .None, .None, .None)?) }
+    }
+    let j = r.join(ours, theirs, .None)?
+    r.lay_out(j, r.their_name(q.rev, theirs)?, "ancestor")?
+    r.note_state("MERGE_HEAD", "$theirs\n")?
+    r.note_state("MERGE_MODE", "no-ff")?
+    r.note_state("ORIG_HEAD", "$ours\n")?
+    r.note_state("MERGE_MSG", r.merge_file_words(q.rev, theirs, torn_paths(j.sides))?)?
+    if !j.sides.is_empty() { return GitMergeResult { outcome: .Conflicts, conflicts: r.conflicts(j.sides)? } }
+    if q.no_commit ?? false { return GitMergeResult { outcome: .Pending } }
+    let id = r.commit_state(message, q.author, .None)?
+    r.fill_large()?
+    GitMergeResult { outcome: .Merged, commit: .Some(id) }
+}
+pub fn Repo.note_state(r: Repo, file: str, text: str) needs { std.sys.Fs } fails { machine.Trouble } { std.sys.write_text("${r.git_dir}/$file", text) catch { e => fail of_files(io_words(e)) } }
+/// How the other side is named in the marks of a file.
+priv fn Repo.their_name(r: Repo, spec: str, id: str) -> str needs { Tools } fails { machine.Trouble } { if spec != "HEAD" && r.ref_named(spec)? is .Some(f) { short_ref(f) } else { id.clone() } }
+priv fn Repo.merge_file_words(r: Repo, spec: str, id: str, torn: Vec<str>) -> str needs { Tools } fails { machine.Trouble } {
+    let full = if spec == "HEAD" { "" } else { r.ref_named(spec)? ?? "" }
+    let what = if full.starts_with("refs/heads/") { "branch '${short_ref(full)}'" } else if full.starts_with("refs/remotes/") { "remote-tracking branch '${full[13..full.len()]}'" } else if full.starts_with("refs/tags/") { "tag '${full[10..full.len()]}'" } else { "commit '$id'" }
+    "Merge $what\n${conflict_words(torn)}"
+}
+pub fn conflict_words(torn: Vec<str>) -> str { if torn.is_empty() { "" } else { "\n#Conflicts:\n${std.text.join(["#\t$p\n" for p in torn], "")}" } }
+
+/// Commits what the index holds, with the commits that a merge brings as parents, and ends the state.
+pub fn Repo.commit_state(r: Repo, message: str, who: Option<GitPerson>, author: Option<GitPerson>) -> str needs { Tools } fails { machine.Trouble } {
+    let committer = if who is .Some(w) { timed(w) } else { r.committer(.None)? }
+    let tree = r.line(["write-tree"])?
+    let head = r.head_commit()?
+    let parents: Vec<str> = []
+    if head is .Some(h) { parents.push(h.clone()) }
+    for m in r.merge_heads()? { parents.push(m.clone()) }
+    let wrote = author ?? if who is .None { author_beside(committer) } else { committer.clone() }
+    let text = tidy_message(message)
+    let id = r.write_object("commit", commit_text(tree, parents, wrote, committer, text))?
+    let kind = if parents.is_empty() { "commit (initial)" } else if parents.len() > 1 { "commit (merge)" } else { "commit" }
+    r.update_ref(Move { name: "HEAD", new: id.clone(), old: head ?? NO_ID }, "$kind: ${text.splitn("\n", 2)[0]}")?.must()?
+    r.end_state()
+    id
+}
+
+pub fn Repo.preview(r: Repo, q: GitMergePreviewReq) -> GitMergePreview needs { Tools } fails { machine.Trouble } {
+    let (ours, theirs) = (r.need_commit(filled(q.ours) ?? "HEAD")?, r.need_commit(q.theirs)?)
+    let j = if q.pick ?? false { r.pick_in_memory(theirs, ours, 0, false)? } else { r.join(ours, theirs, .None)? }
+    match r.answered(j, q.resolutions ?? [], q.take)? { .Ok(t) => GitMergePreview { tree: .Some(t.clone()) }, .Err(c) => GitMergePreview { conflicts: c.clone() } }
+}
+
+/// What one commit changed, on top of `onto`; or the other way round.
+priv fn Repo.pick_in_memory(r: Repo, id: str, onto: str, mainline: u32, back: bool) -> Joined needs { Tools } fails { machine.Trouble } {
+    let parents = raw_of(std.text.from_utf8_lossy(r.objects([id.clone()])?[0].2.view_of())).parents
+    let what = if back { "revert" } else { "cherrypick" }
+    if parents.len() > 1 && mainline == 0 { fail failed("mainline branch is not specified but $id is a merge commit") }
+    if parents.len() < 2 && mainline > 0 { fail failed("mainline branch specified but $id is not a merge commit") }
+    let nth = if mainline == 0 { 0 } else { mainline.to_u64() - 1 }
+    if parents.len() > 0 && nth >= parents.len() { fail failed("parent $nth does not exist") }
+    // The first commit of all has nothing before it. The same empty one each time.
+    let before = if parents.is_empty() { r.write_object("commit", commit_text(r.write_object("tree", "")?, [], GitPerson { name: "none" }, GitPerson { name: "none" }, "$what\n"))? } else { parents[nth].clone() }
+    if back { r.join(onto, before, .Some(id.clone()))? } else { r.join(onto, id, .Some(before))? }
+}
+
+pub fn Repo.pick(r: Repo, q: GitPickReq, back: bool) -> GitPickResult needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let id = r.need_commit(q.rev)?
+    let raw = raw_of(std.text.from_utf8_lossy(r.objects([id.clone()])?[0].2.view_of()))
+    let mainline = q.mainline ?? { if raw.parents.len() < 2 { 0 } else if back { 1 } else { fail machine.invalid("${q.rev} is a merge commit; give mainline, or pick its changes one by one") } }
+    let head = r.head_commit()? ?? { fail failed("reference '${r.head_ref() ?? "HEAD"}' not found") }
+    let (subject, _) = split_message(raw.message)
+    let message = some(q.message) ?? if back { "Revert \"$subject\"\n\nThis reverts commit $id.\n" } else { raw.message.clone() }
+    let author: Option<GitPerson> = if back { .None } else { .Some(raw.author.clone()) }
+    let j = r.pick_in_memory(id, head, mainline, back)?
+    if q.draft ?? false {
+        match r.answered(j, q.resolutions ?? [], q.take)? {
+            .Err(c) => { return GitPickResult { outcome: .Conflicts, conflicts: c.clone() } }
+            .Ok(tree) => {
+                if tree == r.need_tree_of(head)? { return GitPickResult { outcome: .Empty } }
+                return GitPickResult { outcome: .Draft, draft: .Some(r.draft_of(tree, [head.clone()], message, author, q.committer)?) }
+            }
+        }
+    }
+    let label = "${id[0..7]}... $subject"
+    r.lay_out(j, if back { "parent of $label" } else { label }, "ancestor")?
+    let torn = torn_paths(j.sides)
+    if !torn.is_empty() {
+        r.note_state(if back { "REVERT_HEAD" } else { "CHERRY_PICK_HEAD" }, "$id\n")?
+        r.note_state("MERGE_MSG", "${if back { "Revert \"$subject\"\n\nThis reverts commit $id.\n" } else { raw.message.clone() }}${conflict_words(torn)}")?
+        return GitPickResult { outcome: .Conflicts, conflicts: r.conflicts(j.sides)? }
+    }
+    r.fill_large()?
+    if j.tree == r.need_tree_of(head)? { r.end_state(); return GitPickResult { outcome: .Empty } }
+    if q.no_commit ?? false { r.end_state(); return GitPickResult { outcome: .Staged } }
+    GitPickResult { outcome: .Committed, commit: .Some(r.commit_state(message, q.committer, author)?) }
+}
+
+pub fn Repo.has_changes(r: Repo) -> bool needs { Tools } fails { machine.Trouble } { !r.entries(false, .No, .No)?.is_empty() }
+
+/// The branch or commit that a rebase goes to: its id and how it is called.
+priv fn Repo.target_of(r: Repo, spec: str) -> (str, str) needs { Tools } fails { machine.Trouble } {
+    let .Some(id) = r.commit_of(spec)? else { fail machine.invalid("unknown revision '$spec'") }
+    (id, r.their_name(spec, id)?)
+}
+
+pub fn Repo.rebase(r: Repo, onto: str) -> GitRebaseResult needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    if r.has_changes()? { fail dirty("${r.path}: cannot rebase with uncommitted changes") }
+    r.head_not_elsewhere()?
+    let (up, name) = r.target_of(onto)?
+    let head = r.head_commit()? ?? { fail failed("reference '${r.head_ref() ?? "HEAD"}' not found") }
+    if exists("${r.git_dir}/rebase-merge") || exists("${r.git_dir}/rebase-apply") { fail failed("there is an existing rebase in progress") }
+    r.me()?
+    // Merges are left out: their commits come one by one.
+    let picks = [l.clone() for l in r.ask(["rev-list", "--reverse", "--topo-order", "--no-merges", "$up..$head"])?.split("\n") if l != ""]
+    let dir = "${r.git_dir}/rebase-merge"
+    make_folder(dir)?
+    let branch = r.head_ref() ?? "detached HEAD"
+    for (f, text) in [("head-name", "$branch\n"), ("orig-head", "$head\n"), ("onto", "$up\n"), ("onto_name", "$name\n"), ("quiet", "t\n"), ("end", "${picks.len()}\n")] { r.note_state("rebase-merge/$f", text)? }
+    for i in 0..picks.len() { r.note_state("rebase-merge/cmt.${i + 1}", "${picks[i]}\n")? }
+    r.note_state("ORIG_HEAD", "$head\n")?
+    r.switch_to(up, false)?
+    r.set_head(up, "rebase: checkout $name")?
+    r.go_on(0)?
+}
+
+/// Takes the commits from number `from` on, until one conflicts or all are there.
+priv fn Repo.go_on(r: Repo, from: u64) -> GitRebaseResult needs { Tools } fails { machine.Trouble } {
+    let end = number(r.state_line("rebase-merge/end")) ?? 0
+    for i in from..end {
+        let id = r.state_line("rebase-merge/cmt.${i + 1}")
+        r.note_state("rebase-merge/msgnum", "${i + 1}\n")?
+        r.note_state("rebase-merge/current", "$id\n")?
+        let head = r.need_commit("HEAD")?
+        let j = r.pick_in_memory(id, head, 0, false)?
+        let (subject, _) = split_message(raw_of(std.text.from_utf8_lossy(r.objects([id.clone()])?[0].2.view_of())).message)
+        r.lay_out(j, subject, "ancestor")?
+        if !j.sides.is_empty() { return GitRebaseResult { conflicts: r.conflicts(j.sides)? } }
+        r.commit_step(id)?
+    }
+    r.finish_rebase()?
+    r.fill_large()?
+    GitRebaseResult { tip: r.head_commit()? }
+}
+priv fn Repo.state_line(r: Repo, file: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("${r.git_dir}/$file") ?? "").trim() }
+
+/// Commits the index with the author and the words of the commit it came from. Nothing new: no commit.
+priv fn Repo.commit_step(r: Repo, id: str) needs { Tools } fails { machine.Trouble } {
+    let head = r.need_commit("HEAD")?
+    let tree = r.line(["write-tree"])?
+    if tree == r.need_tree_of(head)? { return }
+    let raw = raw_of(std.text.from_utf8_lossy(r.objects([id.clone()])?[0].2.view_of()))
+    let new = r.write_object("commit", commit_text(tree, [head.clone()], raw.author, r.me()?, raw.message))?
+    r.update_ref(Move { name: "HEAD", new, old: head }, "rebase: ${split_message(raw.message).0}")?.must()?
+}
+priv fn Repo.finish_rebase(r: Repo) needs { Tools } fails { machine.Trouble } {
+    let (branch, onto) = (r.state_line("rebase-merge/head-name"), r.state_line("rebase-merge/onto"))
+    if branch.starts_with("refs/") {
+        r.update_ref(Move { name: branch.clone(), new: r.need_commit("HEAD")?, old: r.state_line("rebase-merge/orig-head") }, "rebase finished: $branch onto $onto")?.must()?
+        r.set_head(branch, "rebase finished: returning to $branch")?
+    }
+    let _ = try std.sys.Fs.remove_tree("${r.git_dir}/rebase-merge")
+}
+
+/// The same in memory only: no name moves. It stops at the first conflict.
+pub fn Repo.replay(r: Repo, onto: str) -> GitReplayResult needs { Tools } fails { machine.Trouble } {
+    let up = r.commit_of(onto)? ?? { fail failed("revspec '$onto' not found") }
+    let head = r.head_commit()? ?? { fail failed("reference '${r.head_ref() ?? "HEAD"}' not found") }
+    let (_, picks) = r.split_by_patch(up, head)?
+    if r.config("user.name")? is .None { fail failed("config value 'user.name' was not found") }
+    if r.config("user.email")? is .None { fail failed("config value 'user.email' was not found") }
+    let me = r.me()?
+    let tip = up.clone()
+    let n: u32 = 0
+    for id in picks {
+        let j = r.pick_in_memory(id, tip, 0, false)?
+        if !j.sides.is_empty() { return GitReplayResult { conflict_commit: .Some(id.clone()), conflict_files: torn_paths(j.sides) } }
+        if j.tree == r.need_tree_of(tip)? { continue }
+        let raw = raw_of(std.text.from_utf8_lossy(r.objects([id.clone()])?[0].2.view_of()))
+        tip = r.write_object("commit", commit_text(j.tree, [tip.clone()], raw.author, me, "${raw.message.trim_end()}\n"))?
+        n += 1
+    }
+    GitReplayResult { ok: true, tip, r#from: head, replayed: n }
+}
+
+/// Whether a line is one of the marks that a conflict leaves in a file.
+pub fn is_mark(line: str) -> bool {
+    let l = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+    for m in ["<<<<<<<", ">>>>>>>", "|||||||"] {
+        if !l.starts_with(m) { continue }
+        let rest = l[7..l.len()].clone()
+        if rest != "" && !rest.starts_with(" ") { return false }
+        // The marks of an edit block, as assistants write them, are text.
+        let word = if m == "<<<<<<<" { "SEARCH" } else if m == ">>>>>>>" { "REPLACE" } else { "" }
+        if word == "" || !rest.starts_with(" $word") { return true }
+        let after = rest[1 + word.len()..rest.len()].clone()
+        return after != "" && is_word(std.bytes.of_str(after)[0])
+    }
+    false
+}
+priv fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
+priv fn is_open(data: Vec<u8>) -> bool {
+    if data.contains(0) { return true }
+    for l in std.text.from_utf8_lossy(data.view_of()).split("\n") { if is_mark(l) { return true } }
+    false
+}
+
+pub fn Repo.torn(r: Repo) -> Vec<str> needs { Tools } fails { machine.Trouble } { torn_paths([e.clone() for e in r.index()? if e.stage > 0]) }
+
+/// The words that a merge has laid ready, without its remarks.
+priv fn Repo.ready_words(r: Repo, other: str) -> str needs { std.sys.Fs } {
+    let text = std.text.join([l.clone() for l in (std.sys.Fs.read_text("${r.git_dir}/MERGE_MSG") ?? "").split("\n") if !l.starts_with("#")], "\n").trim()
+    if text == "" { other.clone() } else { text }
+}
+
+pub fn Repo.go_ahead(r: Repo, q: GitMergeControlReq) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let .Some(state) = r.state() else { return .None }
+    if q.stage_all ?? false { r.stage([], true, false, Scope {}, Map.new())? }
+    let left: Vec<str> = []
+    let done: Vec<str> = []
+    for p in r.torn()? {
+        if !is_there("${r.root}/$p") { done.push(p.clone()); continue }
+        let data: Option<Vec<u8>> = try std.sys.Fs.read("${r.root}/$p")
+        if data is .Some(d) && !is_open(d) { done.push(p.clone()) } else { left.push(p.clone()) }
+    }
+    r.take_in(done, Map.new())?
+    if !left.is_empty() { fail conflicts_in(r, left) }
+    if state == "rebase" {
+        r.me()?
+        r.commit_step(r.state_line("rebase-merge/current"))?
+        let end = r.go_on(number(r.state_line("rebase-merge/msgnum")) ?? 0)?
+        if !end.conflicts.is_empty() { fail conflicts_in(r, [c.path.clone() for c in end.conflicts]) }
+        return end.tip.clone()
+    }
+    let id = ""
+    if state == "merge" {
+        if r.merge_heads()?.is_empty() { fail failed("MERGE_HEAD names no commit to merge: nothing is committed") }
+        id = r.commit_state(some(q.message) ?? r.ready_words("Merge"), q.author, .None)?
+    } else {
+        let picking = state == "cherry-pick"
+        let from = r.commit_of(r.state_line(if picking { "CHERRY_PICK_HEAD" } else { "REVERT_HEAD" }))?
+        let author: Option<GitPerson> = .None
+        let words = r.ready_words("Revert")
+        if picking && from is .Some(c) { let raw = raw_of(std.text.from_utf8_lossy(r.objects([c.clone()])?[0].2.view_of())); author = .Some(raw.author.clone()); words = raw.message.clone() }
+        id = r.commit_state(some(q.message) ?? words, q.author, author)?
+    }
+    r.fill_large()?
+    .Some(id)
+}
+
+pub fn Repo.give_up(r: Repo) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let .Some(state) = r.state() else { fail machine.invalid("there is nothing to abort (no merge, pick, revert or rebase in progress)") }
+    if state == "rebase" {
+        let (branch, was) = (r.state_line("rebase-merge/head-name"), r.state_line("rebase-merge/orig-head"))
+        r.switch_to(was, true)?
+        if branch.starts_with("refs/") { r.set_head(branch, "rebase: aborting")? } else { r.set_head(was, "rebase: aborting")? }
+        r.end_state()
+        r.fill_large()?
+        return
+    }
+    let touched = r.torn()?
+    for e in r.entries(false, .No, .No)? { if !e.code.starts_with(" ") && !touched.contains(e.path) { touched.push(e.path.clone()) } }
+    let head = r.need_commit("HEAD")?
+    r.run(["read-tree", "--reset", head.clone()])?.must()?
+    // Only what the merge had touched goes back; a change that is not staged stays.
+    let known = [e.path.clone() for e in r.index()?]
+    r.put_files([p.clone() for p in touched if known.contains(p)], Map.new())?
+    for p in touched { if !known.contains(p) { let _ = try std.sys.Fs.remove("${r.root}/$p") } }
+    r.end_state()
+    r.fill_large()?
+}
+
+/// One side is the answer for these files.
+pub fn Repo.resolve(r: Repo, paths: Vec<str>, take: GitSide) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    for rel in r.rels(paths) {
+        let sides = r.index()?
+        if !(sides.any { e => e.path == rel && e.stage > 0 }) { fail machine.invalid("path '$rel' is not conflicted") }
+        let path = "${r.root}/$rel"
+        if side(sides, rel, if take is .Ours { 2 } else { 3 }) is .Some(e) {
+            r.index_info(["0 $NO_ID\t$rel", info_line(e.mode, e.id, 0, rel)], Map.new())?
+            r.put_files([rel.clone()], Map.new())?
+        } else { let _ = try std.sys.Fs.remove(path); r.index_info(["0 $NO_ID\t$rel"], Map.new())? }
+    }
+}
+
+pub fn Repo.reset(r: Repo, target: str, mode: GitResetMode) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    r.head_not_elsewhere()?
+    let .Some(id) = r.commit_of(target)? else { fail machine.invalid("unknown revision '$target'") }
+    if mode is .Soft && (r.state() == .Some("merge") || !r.torn()?.is_empty()) { fail failed("Cannot perform reset (soft) in the middle of a merge") }
+    if mode is .Hard { r.switch_to(id, true)? }
+    if r.head_commit()? != .Some(id.clone()) { r.update_ref(Move { name: "HEAD", new: id.clone() }, "reset: moving to $id")?.must()? }
+    if mode is .Mixed { r.run(["read-tree", "--reset", id.clone()])?.must()?; r.run(["update-index", "-q", "--refresh"])? }
+    if mode is .Soft { return }
+    if r.state() != .Some("rebase") { r.end_state() }
+    if mode is .Hard { r.fill_large()? }
+}
+
+/// Goes on with what stopped, gives it up, or answers for a file.
+pub fn Repo.control(r: Repo, q: GitMergeControlReq) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    match q.action {
+        .Continue => r.go_ahead(q)?,
+        .Abort => { r.give_up()?; Option<str>.None },
+        .Resolve => {
+            let .Some(side) = q.side else { fail machine.invalid("resolve needs `side`") }
+            r.resolve(list(q.paths), side)?
+            Option<str>.None
+        }
+    }
+}

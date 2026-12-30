@@ -1,15 +1,55 @@
-/// What the domain `btrfs` does. This file is yours: `oschema` made it once, and never writes it again.
+/// Btrfs: what is mounted, the space, subvolumes, snapshots and quotas.
 namespace sal.btrfs
 
-pub layer BtrfsApi.Live: BtrfsApi {
-    fn btrfs_mounts() -> std.Vec<BtrfsMount> fails { rpcbin.Fault } { rpcbin.not_made("btrfs_mounts")? }
-    fn btrfs_usage(path: str) -> BtrfsUsage fails { rpcbin.Fault } { rpcbin.not_made("btrfs_usage")? }
-    fn btrfs_subvolume_list(path: str) -> std.Vec<BtrfsSubvolumeEntry> fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_list")? }
-    fn btrfs_subvolume_info(path: str) -> BtrfsSubvolume fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_info")? }
-    fn btrfs_subvolume_create(path: str) -> BtrfsSubvolume fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_create")? }
-    fn btrfs_subvolume_delete(path: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("btrfs_subvolume_delete")? }
-    fn btrfs_snapshot(req: SnapshotInput) -> BtrfsSubvolume fails { rpcbin.Fault } { rpcbin.not_made("btrfs_snapshot")? }
-    fn btrfs_quota_enable(path: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("btrfs_quota_enable")? }
-    fn btrfs_quota_list(path: str) -> std.Vec<BtrfsQuotaGroup> fails { rpcbin.Fault } { rpcbin.not_made("btrfs_quota_list")? }
-    fn btrfs_quota_limit(req: QuotaLimitInput) -> BtrfsQuotaGroup fails { rpcbin.Fault } { rpcbin.not_made("btrfs_quota_limit")? }
+priv fn failed(what: str, f: BtrfsFault) -> rpcbin.Fault { sal.engine.fault(trouble_of(what, f)) }
+/// Before anything is made there.
+priv fn must_be_free(path: str) needs { std.sys.Fs } fails { rpcbin.Fault } { if sal.user.is_there(path) { fail sal.engine.fault(machine.trouble(.AlreadyExists, "$path already exists")) } }
+
+pub layer BtrfsApi.Live: BtrfsApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    fn btrfs_mounts() -> std.Vec<BtrfsMount> fails { rpcbin.Fault } { all_mounts() catch { f => fail failed("btrfs mounts", f) } }
+    fn btrfs_usage(path: str) -> BtrfsUsage fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Read)?
+        usage_of(p) catch { f => fail failed("btrfs usage", f) }
+    }
+    fn btrfs_subvolume_list(path: str) -> std.Vec<BtrfsSubvolumeEntry> fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Read)?
+        subvolumes_of(p) catch { f => fail failed("btrfs subvolume list", f) }
+    }
+    fn btrfs_subvolume_info(path: str) -> BtrfsSubvolume fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Read)?
+        subvolume_at(p) catch { f => fail failed("btrfs subvolume info", f) }
+    }
+    fn btrfs_subvolume_create(path: str) -> BtrfsSubvolume fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Write)?
+        must_be_free(p)?
+        make_subvolume(p) catch { f => fail failed("btrfs subvolume create", f) }
+    }
+    fn btrfs_subvolume_delete(path: str) -> bool fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Write)?
+        for m in all_mounts() catch { f => fail failed("btrfs mounts", f) } { if m.mount_path == p { fail sal.engine.fault(machine.trouble(.Forbidden, "$p is a mount point; unmount it first")) } }
+        remove_subvolume(p) catch { f => fail failed("btrfs subvolume delete", f) }
+        true
+    }
+    fn btrfs_snapshot(req: SnapshotInput) -> BtrfsSubvolume fails { rpcbin.Fault } {
+        let source = sal.engine.path(req.source, .Read)?
+        let dest = sal.engine.path(req.dest, .Write)?
+        must_be_free(dest)?
+        make_snapshot(source, dest, req.readonly ?? false) catch { f => fail failed("btrfs snapshot", f) }
+    }
+    fn btrfs_quota_enable(path: str) -> bool fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Write)?
+        turn_quotas_on(p) catch { f => fail failed("btrfs quota enable", f) }
+        true
+    }
+    fn btrfs_quota_list(path: str) -> std.Vec<BtrfsQuotaGroup> fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Read)?
+        quotas_of(p) catch { f => fail failed("btrfs quota list", f) }
+    }
+    fn btrfs_quota_limit(req: QuotaLimitInput) -> BtrfsQuotaGroup fails { rpcbin.Fault } {
+        let p = sal.engine.path(req.path, .Write)?
+        match limit_subvolume(p, req.max_bytes) catch { f => fail failed("btrfs quota limit", f) } {
+            .Ok(q) => q,
+            .Err(group) => fail sal.engine.fault(machine.internal("btrfs quota limit: qgroup $group is gone after the change")),
+        }
+    }
 }

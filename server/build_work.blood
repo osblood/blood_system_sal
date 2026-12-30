@@ -1,9 +1,10 @@
 /// The operations of `build`: what a worker does for each of them.
 namespace sal.build
 
+@derive(Copy)
 pub enum BuildWork { Nothing }
 
-/// Does it, and gives the result as JSON.
+/// `build_run` is not made, so nothing orders such work.
 pub fn do_build(w: BuildWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+    match w { .Nothing => fail machine.internal("build has no operations") }
 }

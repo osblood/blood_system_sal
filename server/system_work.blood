@@ -1,9 +1,15 @@
 /// The operations of `system`: what a worker does for each of them.
 namespace sal.system
 
-pub enum SystemWork { Nothing }
+pub enum SystemWork {
+    Free { path: str, policy: machine.Policy },
+    Benchmark { plan: Plan },
+}
 
 /// Does it, and gives the result as JSON.
-pub fn do_system(w: SystemWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+pub fn do_system(w: SystemWork) -> str needs { machine.Disk, machine.VolumeSys, machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
+    match w {
+        .Free { path, policy } => std.json.encode(free(path, policy)?),
+        .Benchmark { plan } => std.json.encode(benchmark(plan)?),
+    }
 }

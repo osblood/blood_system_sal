@@ -1,11 +1,62 @@
-/// What the domain `build` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The domain `build`: what is known of the builds that this service did, and the programs they left. The operation of a
+/// build is all there is of it: its id is the id of the build, its log and result are those of the build.
 namespace sal.build
 
-pub layer BuildApi.Live: BuildApi {
-    fn build_run(input: BuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("build_run")? }
-    fn build_run_result(op_id: str) -> BuildResult fails { rpcbin.Fault } { rpcbin.not_made("build_run_result")? }
-    fn build_status(id: str) -> BuildStatus fails { rpcbin.Fault } { rpcbin.not_made("build_status")? }
-    fn build_logs(input: BuildLogsReq) -> BuildLogs fails { rpcbin.Fault } { rpcbin.not_made("build_logs")? }
-    fn build_artifacts(id: str) -> std.Vec<BuildArtifact> fails { rpcbin.Fault } { rpcbin.not_made("build_artifacts")? }
-    fn build_artifacts_fetch(input: BuildFetchReq) -> std.Vec<FetchedArtifact> fails { rpcbin.Fault } { rpcbin.not_made("build_artifacts_fetch")? }
+pub const KIND: str = "build.build_run"
+/// The repo travels as a tag, so that the state of a build that runs can name it.
+priv const REPO: str = "build.repo:"
+priv const LINES: u64 = 200
+priv const PAGE: u32 = 10000
+
+/// The state of a build out of its operation, and out of its result when it has one.
+pub fn status_of(id: str, i: sal.op.OpInfo) -> BuildStatus {
+    let s = BuildStatus { id: id.clone(), state: i.state, error: if i.error is .Some(e) { .Some(e.message.clone()) } else { .None }, progress: i.progress.clone() }
+    for t in i.tags { if t.starts_with(REPO) { s.repo = .Some(t[REPO.len()..t.len()].clone()); break } }
+    if !(i.state is .Succeeded) { return s }
+    let r = std.json.decode<BuildResult>(i.result_json ?? "") catch { _ => return s }
+    s.repo = .Some(r.repo.clone())
+    s.builder = .Some(r.builder.clone())
+    s.reused = .Some(r.reused)
+    if !r.warnings.is_empty() { s.warnings = .Some(r.warnings.clone()) }
+    if r.reports.get_view(0) is .Some(p) { s.commit = .Some(p.commit.clone()); s.branch = .Some(p.branch.clone()); s.dirty = .Some(p.dirty) }
+    s
+}
+
+pub layer BuildApi.Live: BuildApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    /// Not made: it needs the whole library that builds Rust repos. What is refused before a build begins is refused here too.
+    fn build_run(input: BuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let path = sal.engine.path(input.repo, .Write)?
+        let _ = repo_root(path) catch { t => fail sal.engine.fault(t) }
+        rpcbin.not_made("build_run")?
+    }
+    fn build_run_result(op_id: str) -> BuildResult fails { rpcbin.Fault } { sal.engine.result<BuildResult>(op_id, KIND)? }
+    fn build_status(id: str) -> BuildStatus fails { rpcbin.Fault } {
+        let i = provide { sal.op.OpApi.Live } { sal.op.OpApi.op_get(id)? }
+        if i.kind != KIND { fail sal.engine.fault(machine.invalid("$id is a ${i.kind}, not a build")) }
+        status_of(id, i)
+    }
+    /// The last lines. The log is read in parts, so that no part is more than one answer may be.
+    fn build_logs(input: BuildLogsReq) -> BuildLogs fails { rpcbin.Fault } {
+        let asked = (input.lines ?? 0).to_u64()
+        let want = if asked == 0 { LINES } else { asked }
+        let all: Vec<str> = []
+        let from: u64 = 0
+        loop {
+            let page = provide { sal.op.OpApi.Live } { sal.op.OpApi.op_logs(sal.op.OpLogsReq { op_id: input.id.clone(), from_seq: .Some(from), limit: .Some(PAGE) })? }
+            for l in page.lines { all.push(l.msg.clone()) }
+            if all.len() > want { all = all.slice(all.len() - want, all.len()) }
+            if page.complete || page.next_seq <= from { break }
+            from = page.next_seq
+        }
+        BuildLogs { id: input.id.clone(), lines: all }
+    }
+    fn build_artifacts(id: str) -> std.Vec<BuildArtifact> fails { rpcbin.Fault } {
+        let r = sal.engine.result<BuildResult>(id, KIND)?
+        provide { machine.Report.Quiet } { artifacts(r) }
+    }
+    fn build_artifacts_fetch(input: BuildFetchReq) -> std.Vec<FetchedArtifact> fails { rpcbin.Fault } {
+        let dest = sal.engine.path(input.dest_dir, .Write)?
+        let r = sal.engine.result<BuildResult>(input.id, KIND)?
+        provide { machine.Report.Quiet } { fetch(r, dest) catch { t => fail sal.engine.fault(t) } }
+    }
 }

@@ -2,8 +2,11 @@
 /// what the box says of itself. It knows nothing of a service: who listens to the work gives a layer of `Report`.
 Package {
     name: "machine"
-    ffi: Ffi { symbols: [] }
+    // statx, chmod, lchown and rmdir: what `std` does not have.
+    ffi: Ffi { symbols: ["statx", "chmod", "lchown", "rmdir", "fstatvfs"] }
     deps: [
         Dep { name: "regex", source: .Blood },
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
     ]
 }

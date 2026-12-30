@@ -1,0 +1,88 @@
+/// What a host is and has: this one, or one over SSH. A small script tells it, the same at both, and it only reads.
+namespace sal.system
+
+/// Writes lines of `KEY=value`.
+priv const PROBE: Vec<str> = [
+    "S=$$(uname -s); echo \"SYSNAME=$$S\"; echo \"ARCH=$$(uname -m)\"; echo \"KERNEL=$$(uname -r)\"",
+    "if [ \"$$S\" = Darwin ]; then",
+    "  V=$$(sw_vers -productVersion 2>/dev/null)",
+    "  echo \"OS_ID=macos\"; echo \"OS_VERSION_ID=$$V\"; echo \"OS_CODENAME=\"; echo \"OS_PRETTY=macOS $$V\"",
+    "elif [ -r /etc/os-release ]; then",
+    "  ( . /etc/os-release; echo \"OS_ID=$${ID:-}\"; echo \"OS_VERSION_ID=$${VERSION_ID:-}\"",
+    "    echo \"OS_CODENAME=$${VERSION_CODENAME:-$${UBUNTU_CODENAME:-}}\"; echo \"OS_PRETTY=$${PRETTY_NAME:-}\" )",
+    "fi",
+    "if [ \"$$S\" = Linux ]; then",
+    "  if ldd --version 2>&1 | grep -qi musl; then echo LIBC=musl",
+    "  elif getconf GNU_LIBC_VERSION >/dev/null 2>&1; then echo LIBC=gnu",
+    "  elif [ -f /etc/alpine-release ] || ls /lib/ld-musl-* >/dev/null 2>&1; then echo LIBC=musl",
+    "  else echo LIBC=gnu; fi",
+    "fi",
+    "U=$$(id -u); echo \"USER=$$(id -un)\"; echo \"UID=$$U\"",
+    "if [ \"$$U\" = 0 ]; then echo SUDO=root",
+    "elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then echo SUDO=nopasswd",
+    "else echo SUDO=none; fi",
+    "PM=\"\"",
+    "for p in apt-get:apt apk:apk dnf:dnf pacman:pacman zypper:zypper brew:brew; do",
+    "  if command -v \"$${p%%:*}\" >/dev/null 2>&1; then PM=$${p#*:}; break; fi",
+    "done",
+    "if [ -z \"$$PM\" ]; then for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x \"$$b\" ] && PM=brew && break; done; fi",
+    "echo \"PKG=$$PM\"",
+    "X=$${XDG_RUNTIME_DIR:-/run/user/$$U}",
+    "for s in /var/run/docker.sock /run/podman/podman.sock \"$$X/podman/podman.sock\" \"$$HOME/hero/var/run/podman/podman.sock\" \\",
+    "         \"$$HOME/.orbstack/run/docker.sock\" \"$$HOME/.docker/run/docker.sock\" \"$$HOME/.colima/default/docker.sock\"; do",
+    "  [ -S \"$$s\" ] || continue",
+    "  if command -v curl >/dev/null 2>&1; then",
+    "    H=$$(curl -s -i -m 3 --unix-socket \"$$s\" http://x/_ping 2>/dev/null) || continue",
+    "    printf '%s' \"$$H\" | grep -q OK || continue",
+    "    if printf '%s' \"$$H\" | grep -qi libpod; then K=podman; else K=docker; fi",
+    "  else",
+    "    case \"$$s\" in *podman*) K=podman;; *) K=docker;; esac",
+    "  fi",
+    "  echo \"ENGINE=$$K\"; echo \"ENGINE_SOCKET=$$s\"; break",
+    "done",
+    "L=$$(command -v lab 2>/dev/null || true)",
+    "case \"$$L\" in /*) ;; *) L=\"\";; esac",
+    "if [ -z \"$$L\" ]; then for f in /usr/local/bin/lab \"$$HOME/hero/bin/lab\" \"$$HOME/.local/bin/lab\"; do [ -x \"$$f\" ] && L=$$f && break; done; fi",
+    "echo \"LAB=$$L\"",
+    "# ps, not pgrep: pgrep sees no process from a child of a macOS launchd service.",
+    "if { ps -e -o comm= 2>/dev/null || ps -o comm 2>/dev/null; } | grep -qE '(^|/)hero_proc(_serve|_server)?$$'; then",
+    "  echo HERO_PROC=1",
+    "else echo HERO_PROC=0; fi",
+]
+priv const PROBE_S: u64 = 60
+
+/// How the build farm calls the platform of a host. "": it builds none for that.
+pub fn farm_platform(system: str, arch: str) -> str {
+    match "$system $arch" {
+        "Linux x86_64" | "Linux amd64" => "linux-musl-x86_64", "Linux aarch64" | "Linux arm64" => "linux-musl-arm64",
+        "Darwin arm64" | "Darwin aarch64" => "macos-arm64", _ => "",
+    }
+}
+
+priv fn Ran.said(r: Ran, key: str) -> str { (r.marker(key) ?? "").trim().clone() }
+
+/// What the script said, as the answer.
+pub fn probe_of(r: Ran, ssh: str) -> HostProbe {
+    let sudo = r.said("SUDO")
+    HostProbe {
+        os_id: r.said("OS_ID"), os_version_id: r.said("OS_VERSION_ID"), os_codename: r.said("OS_CODENAME"), os_pretty: r.said("OS_PRETTY"), kernel: r.said("KERNEL"), platform: farm_platform(r.said("SYSNAME"), r.said("ARCH")), arch: r.said("ARCH"),
+        libc: r.said("LIBC"), user: r.said("USER"), is_root: r.said("UID") == "0", sudo: if sudo == "" { "none" } else { sudo }, package_manager: r.said("PKG"), engine_kind: r.said("ENGINE"), engine_socket: r.said("ENGINE_SOCKET"),
+        lab_path: r.said("LAB"), hero_proc_running: r.said("HERO_PROC") == "1", ssh: ssh.clone(),
+    }
+}
+
+priv fn or(s: str, other: str) -> str { if s == "" { other.clone() } else { s.clone() } }
+pub fn probe_line(p: HostProbe) -> str {
+    "${or(p.os_id, "?")} ${or(p.os_version_id, "?")} ${p.arch} (${or(p.platform, "no farm platform")}), user ${p.user} sudo ${p.sudo}, packages ${or(p.package_manager, "none")}, engine ${or(p.engine_kind, "none")}, lab ${or(p.lab_path, "none")}, hero_proc ${if p.hero_proc_running { "runs" } else { "not running" }}"
+}
+
+pub fn probe(to: Option<Remote>) -> HostProbe needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let script = "${std.text.join(PROBE, "\n")}\n"
+    let label = label_of(to)
+    if label != "" { machine.info("host", "probe $label over ssh") }
+    let ran = match to { .Some(r) => run_there(r, "sal_host_probe_${r.addr.plain_name()}", script, PROBE_S, false)?, .None => run_here(script, PROBE_S, false)? }
+    if ran.marker("SYSNAME") is .None { fail if label == "" { machine.internal("host probe printed nothing: ${ran.why()}") } else { machine.trouble(.DependencyUnavailable, "host probe on $label failed: ${ran.why()}") } }
+    let p = probe_of(ran, label)
+    machine.info("host", "probe ${or(label, "this host")}: ${probe_line(p)}")
+    p
+}

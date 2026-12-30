@@ -1,0 +1,494 @@
+/// The way to another repository: what git needs to be let in, and clone, fetch, pull and push.
+namespace sal.git
+
+/// What git needs to be let in at a remote. The key goes through the environment of git, where no other user can read it: never
+/// on its command line, in a log or in an error.
+pub struct Access { pub env: Map<str, str> = Map.new() }
+pub fn Access.go(a: Access, r: Run) -> Said needs { Tools } fails { machine.Trouble } {
+    let env = r.env.clone()
+    for (k, v) in a.env.entries() { env.insert(k.clone(), v.clone()) }
+    provide { Told.On } { start(Run { env, loud: true, ..r.clone() })? }
+}
+
+/// Of what git says on the way, how far it is and what the remote says go to who listens.
+layer Told.On: machine.Report needs { machine.Report } {
+    fn say(level: machine.Level, src: str, msg: str) { () }
+    fn output(origin: machine.Origin, src: str, line: str) {
+        let l = without_users(line).trim()
+        if origin is .Stdout { return }
+        if progress_of(l) is .Some((step, done, total)) { machine.Report.progress(step, done, total) } else if l.starts_with("remote:") && l.len() > 8 { machine.Report.say(.Info, src, l[7..l.len()].trim()) }
+    }
+    fn progress(step: str, done: u64, total: u64) { machine.Report.progress(step, done, total) }
+    fn item(kind: str, json: str) { machine.Report.item(kind, json) }
+    fn is_cancelled() -> bool { machine.Report.is_cancelled() }
+    fn hide(secret: str) { machine.Report.hide(secret) }
+    fn group(pid: i32, on: bool) { machine.Report.group(pid, on) }
+    fn input() -> (Vec<u8>, bool) { machine.Report.input() }
+    fn input_over() { machine.Report.input_over() }
+}
+/// `Receiving objects:  45% (9/20), 1.2 MiB` tells the step, how much is done and of how much.
+pub fn progress_of(line: str) -> Option<(str, u64, u64)> {
+    let step = if line.starts_with("Receiving objects:") { "receiving" } else if line.starts_with("Resolving deltas:") { "resolving" } else if line.starts_with("Writing objects:") { "pushing" } else { return .None }
+    let at = line.find("(") catch { _ => return .None }
+    let end = line.find(")") catch { _ => return .None }
+    if end < at { return .None }
+    let two = line[at + 1..end].clone().split("/")
+    if two.len() != 2 { return .None }
+    .Some((step, number(two[0]) ?? 0, number(two[1]) ?? 0))
+}
+
+priv const FORGE: str = "https://forge.ourworld.tf"
+
+/// A setting of this Hero, which hero_router keeps. It is asked for each time and kept nowhere.
+priv fn secret(key: str) -> str needs { Tools } {
+    let v = sal.container.ask_service(sal.container.Method { service: "hero_router", domain: "secrets", name: "secret_get_by_key" }, "{\"key\":\"$key\"}") catch { _ => return "" }
+    match v.get_first_view("value") { .Some(x) => (x.as_str() ?? "").trim(), .None => "" }
+}
+
+/// The host of an address, also of one like `git@host:path`. None: it is a path.
+pub fn host_of(url: str) -> Option<str> {
+    if url.contains("://") {
+        let rest = url.splitn("://", 2)[1].splitn("/", 2)[0].clone()
+        let host = without_user(rest).splitn(":", 2)[0].clone()
+        return if host == "" { .None } else { .Some(host) }
+    }
+    let rest = if url.contains("@") { url.splitn("@", 2)[1].clone() } else { url.clone() }
+    if !rest.contains(":") { return .None }
+    let host = rest.splitn(":", 2)[0].clone()
+    if host == "" || host.contains("/") { .None } else { .Some(host) }
+}
+priv fn without_user(host: str) -> str { let at = host.rfind("@") catch { _ => return host.clone() }; host[at + 1..host.len()].clone() }
+/// Only for people to read: an address without the name and password that may be in it.
+pub fn shown_url(url: str) -> str {
+    if !url.contains("://") { return url.clone() }
+    let two = url.splitn("://", 2)
+    let end = two[1].find("/") catch { _ => two[1].len() }
+    "${two[0]}://${without_user(two[1][0..end].clone())}${two[1][end..two[1].len()]}"
+}
+pub fn is_local(url: str) -> bool { url.starts_with("file://") || (!url.contains("://") && host_of(url) is .None) }
+
+/// The name and the password in a web address, else "".
+pub fn user_in(url: str) -> str {
+    if !url.starts_with("http://") && !url.starts_with("https://") { return "" }
+    let host = url.splitn("://", 2)[1].splitn("/", 2)[0].clone()
+    let at = host.rfind("@") catch { _ => return "" }
+    host[0..at].clone()
+}
+priv fn basic(user: str) -> str { "Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(user).view_of(), .Standard)}" }
+/// `%40` is `@`: in an address some letters are written so.
+pub fn spelled_out(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && (try std.enc.hex_decode_vec(s[i + 1..i + 3])) is .Ok(v) { out.push(v[0]); i += 3 } else { out.push(b[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What git needs for these addresses. The key of this Hero for the Forge goes to the Forge only, so it is asked for only when one
+/// of them is there. A password that is in an address goes the same way, for git shows its helper the whole address.
+pub fn access_to(urls: Vec<str>) -> Access needs { Tools } {
+    let settings: Vec<(str, str)> = []
+    let open: Vec<str> = []
+    for u in urls {
+        let user = user_in(u)
+        if user == "" { if !is_local(u) { open.push(u.clone()) }; continue }
+        let plain = shown_url(u)
+        let line = basic(spelled_out(user))
+        machine.Report.hide(user)
+        machine.Report.hide(line)
+        settings.push(("url.$plain.insteadOf", u.clone()))
+        settings.push(("http.$plain.extraHeader", line))
+    }
+    for s in forge_settings(open) { settings.push(s.clone()) }
+    let a = Access {}
+    if settings.is_empty() { return a }
+    a.env.insert("GIT_CONFIG_COUNT", "${settings.len()}")
+    for i in 0..settings.len() { a.env.insert("GIT_CONFIG_KEY_$i", settings[i].0.clone()); a.env.insert("GIT_CONFIG_VALUE_$i", settings[i].1.clone()) }
+    a
+}
+priv fn forge_settings(urls: Vec<str>) -> Vec<(str, str)> needs { Tools } {
+    if urls.is_empty() { return [] }
+    let forge = secret("FORGE_URL")
+    if forge == "" { forge = FORGE.clone() }
+    forge = cut_end(forge, "/")
+    let host = std.text.ascii_lower_str(host_of(forge) ?? "")
+    let mine = [u.clone() for u in urls if std.text.ascii_lower_str(host_of(u) ?? "") == host]
+    if mine.is_empty() { return [] }
+    let key = secret("FORGE_TOKEN")
+    if key == "" { return [] }
+    let line = basic("oauth2:$key")
+    machine.Report.hide(key)
+    machine.Report.hide(line)
+    let out: Vec<(str, str)> = [("http.$forge/.extraHeader", line)]
+    // The key opens the web address, not ssh.
+    for front in ssh_fronts(mine) { out.push(("url.$forge/.insteadOf", front.clone())) }
+    out
+}
+/// What stands before the path in the ssh addresses among these.
+pub fn ssh_fronts(urls: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in urls {
+        let front = ""
+        if u.starts_with("ssh://") { let at = u.find_from("/", 6) catch { _ => continue }; front = u[0..at + 1].clone() }
+        else if !u.contains("://") { let at = u.find(":") catch { _ => continue }; front = u[0..at + 1].clone(); if u[at + 1..u.len()].starts_with("/") { front.push("/") } }
+        if front != "" && !out.contains(front) { out.push(front) }
+    }
+    out
+}
+/// For a remote of this repository by its name, or by its address.
+pub fn access_of(r: Repo, remote: str) -> Access needs { Tools } fails { machine.Trouble } {
+    let urls: Vec<str> = [remote.clone()]
+    for m in r.remotes()? { urls.push(m.url.clone()); if m.push_url is .Some(p) { urls.push(p.clone()) } }
+    for m in r.submodules()? { urls.push(m.url.clone()) }
+    access_to(urls)
+}
+
+priv fn is_url(s: str) -> bool { s.contains("/") || s.contains(":") || s.starts_with(".") }
+priv fn Repo.need_remote(r: Repo, name: str) needs { Tools } fails { machine.Trouble } {
+    if !is_url(name) && !(r.remotes()?.any { m => m.name == name }) { fail machine.invalid("no such remote: '$name'") }
+}
+pub fn Repo.url_of(r: Repo, remote: str) -> str needs { Tools } fails { machine.Trouble } { for m in r.remotes()? { if m.name == remote { return m.url.clone() } }; remote.clone() }
+
+pub fn ls_remote(url: str) -> Vec<GitRemoteRef> needs { Tools } fails { machine.Trouble } {
+    let s = access_to([url.clone()]).go(Run { args: ["ls-remote", "--symref", "--", shown_url(url)], cwd: "/" })?
+    if !s.is_good() { fail unreached(url, s) }
+    remote_refs_of(s.text())
+}
+/// Reads `git ls-remote --symref`.
+pub fn remote_refs_of(text: str) -> Vec<GitRemoteRef> {
+    let links: Map<str, str> = Map.new()
+    let out: Vec<GitRemoteRef> = []
+    for l in text.split("\n") {
+        let f = l.split("\t")
+        if f.len() != 2 { continue }
+        if f[0].starts_with("ref: ") { links.insert(f[1].clone(), f[0][5..f[0].len()].clone()) } else { out.push(GitRemoteRef { name: f[1].clone(), oid: f[0].clone(), symref_target: links.lookup(f[1]) }) }
+    }
+    out
+}
+pub fn ref_fits(full: str, pattern: str) -> bool { full == pattern || full.ends_with("/$pattern") }
+
+/// Why a remote cannot be reached, without what an address may hide.
+priv fn unreached(url: str, s: Said) -> machine.Trouble {
+    if is_local(url) && s.err.contains("does not exist") { return failed("unsupported URL protocol") }
+    if is_local(url) && s.err.contains("does not appear to be a git repository") { return failed("unsupported URL protocol") }
+    if s.err.contains("Authentication failed") || s.err.contains("could not read Username") || s.err.contains("Permission denied") || s.err.contains(" 401") || s.err.contains(" 403") { return machine.internal("authentication error: ${reason(s.err)}") }
+    failed(reason(s.err))
+}
+
+pub fn clone_into(q: GitCloneReq, dest: str) -> GitProbe needs { Tools } fails { machine.Trouble } {
+    make_folder(parent(dest))?
+    if exists(dest) && !((std.sys.Fs.list(dest) catch { _ => fail machine.invalid("clone destination $dest exists and is not empty") }).is_empty()) { fail machine.invalid("clone destination $dest exists and is not empty") }
+    let (args, name): (Vec<str>, str) = (["clone", "--quiet", "--progress", "--template=", "--no-hardlinks", "--origin=origin"], some(q.branch) ?? "")
+    let detach = ""
+    if name != "" {
+        let there = ls_remote(q.url)?
+        if (there.any { x => x.name == "refs/heads/$name" }) { args.push("--branch=$name") }
+        else if (there.any { x => x.name == "refs/tags/$name" }) { detach = "refs/tags/$name" }
+        else if (name.len() == 40 || name.len() == 64) && std.enc.is_lower_hex(std.text.ascii_lower_str(name)) { detach = std.text.ascii_lower_str(name) }
+        else { fail machine.invalid("remote branch '$name' not found: no branch or tag of that name on ${q.url}") }
+    }
+    if (q.depth ?? 0) > 0 && !is_local(q.url) && (detach == "" || detach.starts_with("refs/")) { args.push("--depth=${q.depth ?? 0}"); args.push("--no-single-branch") }
+    // Without files it keeps the branches of the remote apart, as with files.
+    if q.bare ?? false { args.push("--bare") } else if detach != "" { args.push("--no-checkout") }
+    for x in ["--", shown_url(q.url), dest.clone()] { args.push(x.clone()) }
+    let access = access_to([q.url.clone()])
+    let done = finish_clone(q, dest, args, detach, access)
+    if done is .Err(t) { let _ = try std.sys.Fs.remove_tree(dest); fail t.clone() }
+    let r = open_at(dest, .None)?
+    r.fill_large()?
+    r.probe()?
+}
+priv fn finish_clone(q: GitCloneReq, dest: str, args: Vec<str>, detach: str, access: Access) -> Result<(), machine.Trouble> needs { Tools } {
+    try {
+        let s = access.go(Run { args: args.clone(), cwd: parent(dest) })?
+        if !s.is_good() { fail unreached(q.url, s) }
+        let r = open_at(dest, .None)?
+        if q.bare ?? false { r.keep_apart()? }
+        if user_in(q.url) != "" { r.put_url("origin", q.url)? }
+        for f in ["info", "hooks"] { make_folder("${r.git_dir}/$f")? }
+        if detach != "" {
+            if r.commit_of(detach)? is .None { access.go(r.to_run(["fetch", "--quiet", "origin", if detach.starts_with("refs/") { "+$detach:$detach" } else { detach.clone() }]))?.must()? }
+            let id = r.commit_of(detach)? ?? { fail machine.invalid("'$detach' not found on the remote") }
+            r.set_head(id, "checkout: moving from ${if r.head_ref() is .Some(f) { short_ref(f) } else { "" }} to $id")?
+            if !r.bare { r.run(["read-tree", "--reset", "-u", id])?.must()? }
+        }
+    }
+}
+
+/// A bare copy that git made has all branches of the remote as its own. Now only the one of HEAD is, and it follows the remote.
+priv fn Repo.keep_apart(r: Repo) needs { Tools } fails { machine.Trouble } {
+    let mine = r.head_ref() ?? ""
+    let lines: Vec<str> = []
+    for e in r.refs("refs/heads/")? {
+        lines.push("create refs/remotes/origin/${short_ref(e.name)} ${e.target}")
+        if e.name != mine { lines.push("delete ${e.name}") }
+    }
+    r.feed(["update-ref", "--stdin"], std.bytes.of_str(std.text.join(["$l\n" for l in lines], "")), Map.new())?.must()?
+    r.run(["config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"])?.must()?
+    if r.has_ref("refs/remotes/origin/${short_ref(mine)}")? {
+        r.run(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/${short_ref(mine)}"])?.must()?
+        r.set_upstream(short_ref(mine), .Some("origin/${short_ref(mine)}"))?
+    }
+}
+
+/// Sets the address of a remote. One with a password in it does not go through git, which would have it on its command line.
+pub fn Repo.put_url(r: Repo, name: str, url: str) needs { Tools } fails { machine.Trouble } {
+    if user_in(url) == "" { r.run(["config", "--local", "remote.$name.url", url.clone()])?.must()?; return }
+    r.run(["config", "--local", "remote.$name.url", HOLDER.clone()])?.must()?
+    let file = "${r.common}/config"
+    let text = std.sys.Fs.read_text(file) catch { _ => fail failed("cannot read $file") }
+    write_file(file, text.replace(HOLDER, "\"${url.replace("\\", "\\\\").replace("\"", "\\\"")}\""))?
+}
+priv const HOLDER: str = "sal-address-goes-here"
+
+/// Fetches from one remote, and says in a line each which references moved.
+pub fn Repo.fetch_one(r: Repo, remote: str, specs: Vec<str>, prune: bool, depth: u32) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let name = if remote == "" { "origin" } else { remote.clone() }
+    r.need_remote(name)?
+    let access = access_of(r, name)?
+    let used = specs.clone()
+    if used.is_empty() { used = r.run(["config", "--null", "--get-all", "remote.$name.fetch"])?.parts() }
+    r.free_to_move(used, name, access)?
+    let asked = r.at_home(name, specs)?
+    let args: Vec<str> = ["fetch", "--porcelain", "--progress", "--update-head-ok"]
+    if prune { args.push("--prune") }
+    if depth > 0 && !is_local(r.url_of(name)?) { args.push("--depth=$depth") }
+    args.push("--")
+    args.push(name.clone())
+    let words: Map<str, str> = Map.new()
+    words.insert("GIT_REFLOG_ACTION", "fetch $name")
+    let s = access.go(Run { env: words.clone(), ..r.to_run(with_all(args, asked)) })?
+    // A branch that the remote does not have brings nothing, and is no failure.
+    while !s.is_good() && !asked.is_empty() && s.err.contains("couldn't find remote ref ") {
+        let gone = s.err.splitn("couldn't find remote ref ", 2)[1].splitn("\n", 2)[0].trim()
+        let before = asked.len()
+        asked.retain { x => cut_front(x, "+").splitn(":", 2)[0] != gone }
+        if asked.is_empty() || asked.len() == before { return [] }
+        s = access.go(Run { env: words.clone(), ..r.to_run(with_all(args, asked)) })?
+    }
+    let lines = moved_of(s.text())
+    // First what the caller asked for by name, then what the settings bring along.
+    let along = [cut_front(x, "+").splitn(":", 2)[1].clone() for x in asked if !specs.contains(x)]
+    let late = [l.clone() for l in lines if along.any { a => l.ends_with(" $a") }]
+    lines.retain { l => !late.contains(l) }
+    for l in late { lines.push(l.clone()) }
+    // A tag may be new although its commit is here already: git brings those by itself too.
+    if !s.is_good() && !s.text().contains("! ") { fail unreached(r.url_of(name)?, s) }
+    lines
+}
+priv fn with_all(a: Vec<str>, b: Vec<str>) -> Vec<str> { let out = a.clone(); for x in b { out.push(x.clone()) }; out }
+/// A reference that is asked for without a place to put it goes where the settings of the remote put it.
+priv fn Repo.at_home(r: Repo, remote: str, specs: Vec<str>) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let rules = r.run(["config", "--null", "--get-all", "remote.$remote.fetch"])?.parts()
+    let out: Vec<str> = []
+    for s in specs {
+        let at = s.clone()
+        if !s.contains(":") && !s.contains("*") {
+            for rule in rules {
+                let two = cut_front(rule, "+").splitn(":", 2)
+                if two.len() == 2 && back_through("${two[1]}:${two[0]}", cut_front(s, "+")) is .Some(here) { at = "+${cut_front(s, "+")}:$here"; break }
+            }
+        }
+        out.push(at)
+    }
+    out
+}
+/// Reads `git fetch --porcelain`: a flag, the old id, the new one and the name.
+pub fn moved_of(text: str) -> Vec<str> {
+    let (out, gone): (Vec<str>, Vec<str>) = ([], [])
+    for l in text.split("\n") {
+        if l.len() < 4 || l.starts_with("!") || l.starts_with("=") { continue }
+        let f = l[2..l.len()].clone().splitn(" ", 3)
+        if f.len() < 3 || f[0].len() < 40 || f[1].len() < 40 { continue }
+        if f[2] == "FETCH_HEAD" { continue }
+        if f[1].starts_with(NO_ID) { gone.push("[deleted] ${f[0][0..7]} ${f[2]}") } else { out.push(if f[0].starts_with(NO_ID) { "[new] ${f[1][0..7]} ${f[2]}" } else { "${f[0][0..7]}..${f[1][0..7]} ${f[2]}" }) }
+    }
+    // What went away comes last.
+    for g in gone { out.push(g.clone()) }
+    out
+}
+/// A branch that is checked out in another folder may not move under it.
+priv fn Repo.free_to_move(r: Repo, specs: Vec<str>, remote: str, access: Access) needs { Tools } fails { machine.Trouble } {
+    let names: Option<Vec<str>> = .None
+    for spec in specs {
+        let two = (if spec.starts_with("+") { spec[1..spec.len()].clone() } else { spec.clone() }).splitn(":", 2)
+        if two.len() < 2 { continue }
+        if !two[0].contains("*") || !two[1].contains("*") { if two[1].starts_with("refs/heads/") { r.not_elsewhere(short_ref(two[1]))? }; continue }
+        let front = two[1].splitn("*", 2)[0].clone()
+        if !"refs/heads/".starts_with(front) && !front.starts_with("refs/heads/") { continue }
+        if names is .None { names = .Some([x.name.clone() for x in remote_refs_of(access.go(r.to_run(["ls-remote", "--", remote.clone()]))?.good()?.text())]) }
+        for n in names ?? [] { if back_through("${two[1]}:${two[0]}", n) is .Some(here) && here.starts_with("refs/heads/") { r.not_elsewhere(short_ref(here))? } }
+    }
+}
+
+pub fn Repo.fetch(r: Repo, q: GitFetchReq) -> GitFetchResult needs { Tools } fails { machine.Trouble } {
+    let out: Vec<str> = []
+    let from: Vec<str> = if q.r#all ?? false { [m.name.clone() for m in r.remotes()?] } else { [some(q.remote) ?? "origin"] }
+    for m in from { for l in r.fetch_one(m, list(q.refspecs), q.prune ?? false, q.depth ?? 0)? { out.push(l.clone()) } }
+    let head = fetched_of(std.sys.Fs.read_text("${r.git_dir}/FETCH_HEAD") ?? "")
+    GitFetchResult { updates: out, head: if head == "" { .None } else { r.commit_of(head)? } }
+}
+/// Reads FETCH_HEAD: the commit that is for a merge, else the first.
+pub fn fetched_of(text: str) -> str {
+    let first = ""
+    for l in text.split("\n") {
+        let f = l.split("\t")
+        if f.len() < 2 || f[0].len() < 40 { continue }
+        if f[1] != "not-for-merge" { return f[0].clone() }
+        if first == "" { first = f[0].clone() }
+    }
+    first
+}
+
+pub fn Repo.pull(r: Repo, q: GitPullReq) -> GitPullResult needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let h = r.head()?
+    let branch = h.branch.clone() ?? { fail machine.invalid("${r.path}: HEAD is detached; check a branch out to pull") }
+    let remote = some(q.remote) ?? r.config("branch.$branch.remote")? ?? "origin"
+    name_ok("remote", remote)?
+    let merge = "refs/heads/$branch"
+    if some(q.branch) is .Some(b) { name_ok("branch", b)?; merge = "refs/heads/$b" } else if r.config("branch.$branch.merge")? is .Some(m) { merge = m }
+    let up = "refs/remotes/$remote/${short_ref(merge)}"
+    r.fetch_one(remote, ["+$merge:$up"], false, 0)?
+    let tip = r.object_of(up)?
+    let before = h.commit.clone() ?? ""
+    let result = GitMergeResult { outcome: .UpToDate }
+    if tip is .None { return GitPullResult { branch, upstream: up, before: before.clone(), after: before, merge: result } }
+    if q.rebase ?? false {
+        let b = r.rebase(up)?
+        if b.tip is .Some(t) { if t != before { result = GitMergeResult { outcome: .Merged, commit: .Some(t.clone()) } } } else { result = GitMergeResult { outcome: .Conflicts, conflicts: b.conflicts.clone() } }
+    } else {
+        result = r.merge(GitMergeReq { at: q.at.clone(), rev: up.clone(), ff: q.ff, message: .Some(some(q.message) ?? "Merge $up into $branch"), author: q.author.clone(), draft: q.draft, resolutions: q.resolutions.clone(), take: q.take })?
+    }
+    let after = r.head_commit()? ?? ""
+    let n = if before == "" || after == "" || before == after { 0 } else { r.count("$before..$after")? }
+    GitPullResult { branch, upstream: up, remote_tip: tip, before, after, commits: n, merge: result }
+}
+
+/// Sends references. An answer that one of them was refused is a failure.
+priv fn Repo.send(r: Repo, remote: str, specs: Vec<str>) -> Vec<GitPushedRef> needs { Tools } fails { machine.Trouble } {
+    if specs.is_empty() { fail machine.invalid("push: no refspec given") }
+    r.need_remote(remote)?
+    let commits: Vec<str> = []
+    for s in specs {
+        let source = cut_front(s, "+").splitn(":", 2)[0].clone()
+        if source == "" { continue }
+        if r.object_of(source)? is .None { fail machine.invalid("push: bad source '$source': ${unknown_rev(source)}") }
+        if r.commit_of(source)? is .Some(c) { commits.push(c) }
+    }
+    let access = access_of(r, remote)?
+    if !commits.is_empty() && r.has_large()? { let args: Vec<str> = ["lfs", "push", remote.clone()]; for c in commits { args.push(c.clone()) }; access.go(r.to_run(args))?.must()? }
+    // With more than one, nothing goes when one cannot: git would send the others.
+    if specs.len() > 1 { let t = r.push_run(access, remote, specs, true)?; for p in pushed_of(t.text()) { if late(p) is .Some(why) { fail rejected(dst_of(specs[0]), why, []) } } }
+    let s = r.push_run(access, remote, specs, false)?
+    let out = pushed_of(s.text())
+    let said = [cut_end(l[8..l.len()].clone(), " ") for l in s.err.split("\n") if l.starts_with("remote: ") && l[8..l.len()].trim() != ""]
+    for p in out { if p.rejected is .Some(why) { if late(p) is .Some(w) { fail rejected(dst_of(specs[0]), w, []) }; fail rejected(p.refname, why, said) } }
+    if !s.is_good() && out.is_empty() { fail unreached(r.url_of(remote)?, s) }
+    let sent: Vec<str> = [dst_of(x) for x in specs]
+    sent.sort()
+    [GitPushedRef { refname: d.clone() } for d in sent]
+}
+priv fn Repo.push_run(r: Repo, access: Access, remote: str, specs: Vec<str>, dry: bool) -> Said needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["push", "--porcelain", "--progress"]
+    if dry { args.push("--dry-run") }
+    for x in ["--", remote.clone()] { args.push(x.clone()) }
+    for s in specs { args.push(s.clone()) }
+    access.go(r.to_run(args))?
+}
+priv fn dst_of(spec: str) -> str { let two = cut_front(spec, "+").splitn(":", 2); if two.len() > 1 { two[1].clone() } else { two[0].clone() } }
+/// Reads `git push --porcelain`: a flag, `from:to`, and in words what happened.
+pub fn pushed_of(text: str) -> Vec<GitPushedRef> {
+    let out: Vec<GitPushedRef> = []
+    for l in text.split("\n") {
+        let f = l.splitn("\t", 3)
+        if f.len() < 3 || !f[1].contains(":") { continue }
+        let why: Option<str> = .None
+        if f[0] == "!" { let at = f[2].rfind(" (") ?? 0; why = .Some(if at > 0 && f[2].ends_with(")") { f[2][at + 2..f[2].len() - 1].clone() } else { f[2].clone() }) }
+        out.push(GitPushedRef { refname: f[1].splitn(":", 2)[1].clone(), rejected: why })
+    }
+    out
+}
+/// The words for a branch that would lose commits at the remote.
+priv fn late(p: GitPushedRef) -> Option<str> {
+    match p.rejected ?? "" {
+        "non-fast-forward" => .Some("non-fast-forward: cannot push non-fastforwardable reference"),
+        "fetch first" => .Some("non-fast-forward: cannot push because a reference that you are trying to update on the remote contains commits that are not present locally."),
+        _ => .None,
+    }
+}
+priv fn rejected(name: str, why: str, said: Vec<str>) -> machine.Trouble {
+    let s = short_ref(name)
+    let front = std.text.join(["remote: $l\n" for l in said], "")
+    let low = std.text.ascii_lower_str(why)
+    let text = if low.contains("fast-forward") || low.contains("fastforward") { "! [rejected] $s -> $s (non-fast-forward)\nerror: failed to push some refs\nhint: Updates were rejected because the tip of your current branch is behind its remote counterpart ($why)" } else { "! [remote rejected] $s -> $s ($why)\nerror: failed to push some refs" }
+    machine.invalid("git operation failed: $front$text")
+}
+
+pub fn Repo.push(r: Repo, q: GitPushReq) -> GitPushResult needs { Tools } fails { machine.Trouble } {
+    let here = r.head()?.branch
+    let asked = some(q.branch)
+    let remote = some(q.remote) ?? { let b = asked ?? here ?? ""; if b == "" { "origin" } else { r.config("branch.$b.remote")? ?? "origin" } }
+    let plus = if q.force ?? false { "+" } else { "" }
+    if some(q.delete) is .Some(d) {
+        let full = if d.starts_with("refs/") { d.clone() } else { "refs/heads/$d" }
+        let refs = r.send(remote, [":$full"])?
+        if full.starts_with("refs/heads/") { let _ = r.run(["update-ref", "-d", "refs/remotes/$remote/${short_ref(full)}"])? }
+        return GitPushResult { remote, refs }
+    }
+    if !list(q.refspecs).is_empty() {
+        let specs: Vec<str> = []
+        for s in list(q.refspecs) {
+            let (front, rest) = if s.starts_with("+") { ("+", s[1..s.len()].clone()) } else { (plus.clone(), s.clone()) }
+            specs.push(if rest.starts_with("HEAD:") && here is .Some(b) { "${front}refs/heads/$b${rest[4..rest.len()]}" } else { "$front$rest" })
+        }
+        let refs = r.send(remote, specs)?
+        return GitPushResult { remote, refs }
+    }
+    let tags: Vec<str> = []
+    if some(q.tag) is .Some(t) { tags.push("${plus}refs/tags/$t:refs/tags/$t") } else if q.all_tags ?? false { for t in r.refs("refs/tags/")? { tags.push("$plus${t.name}:${t.name}") } }
+    if (some(q.tag) is .Some(_) || (q.all_tags ?? false)) && asked is .None && some(q.source) is .None {
+        if tags.is_empty() { return GitPushResult { remote } }
+        let refs = r.send(remote, tags)?
+        return GitPushResult { remote, refs }
+    }
+    if some(q.source) is .Some(from) { return r.push_commit(remote, from, asked)? }
+    let branch = asked.clone() ?? here.clone() ?? { fail machine.invalid("${r.path}: HEAD is detached: name the branch to push") }
+    name_ok("branch", branch)?
+    let full = "refs/heads/$branch"
+    let tip = r.object_of(full)? ?? { fail machine.invalid("branch '$branch' has no commits to push") }
+    let follows = r.config("branch.$branch.remote")?
+    let to = full.clone()
+    if asked is .None && follows == .Some(remote.clone()) && r.config("branch.$branch.merge")? is .Some(m) && m != full { fail machine.invalid("${r.path}: $branch tracks $remote/${short_ref(m)}, another branch; name the branch to push it under its own name") }
+    let was = r.object_of("refs/remotes/$remote/$branch")?
+    if q.force_with_lease ?? false {
+        let now: Option<str> = .None
+        for x in remote_refs_of(access_of(r, remote)?.go(r.to_run(["ls-remote", "--", remote.clone()]))?.good()?.text()) { if x.name == to { now = .Some(x.oid.clone()) } }
+        if now != was { fail failed("force-with-lease rejected: $remote/$branch moved since this repository last fetched it; fetch first") }
+        plus = "+"
+    }
+    let specs: Vec<str> = ["$plus$full:$to"]
+    if q.follow_tags ?? false { for t in r.tags()? { if t.annotated && r.commit_of(t.target)? is .Some(c) && r.is_ancestor(c, tip)? { specs.push("refs/tags/${t.name}:refs/tags/${t.name}") } } }
+    for t in tags { specs.push(t.clone()) }
+    let refs = r.send(remote, specs)?
+    if (q.set_upstream ?? false) || (asked is .None && follows is .None) {
+        r.run(["config", "--local", "branch.$branch.remote", remote.clone()])?.must()?
+        r.run(["config", "--local", "branch.$branch.merge", to])?.must()?
+    }
+    let n = if was is .Some(b) { if b == tip { 0 } else { r.count("$b..$tip")? } } else { r.count(tip)? }
+    GitPushResult { remote, refs, before: was ?? "", after: tip, commits: n }
+}
+/// One commit to a branch that is there already, whatever is checked out here.
+priv fn Repo.push_commit(r: Repo, remote: str, from: str, branch: Option<str>) -> GitPushResult needs { Tools } fails { machine.Trouble } {
+    let .Some(to) = branch else { fail machine.invalid("push of a commit: name the remote branch") }
+    name_ok("branch", to)?
+    let .Some(after) = r.commit_of(from)? else { fail machine.invalid("no commit '$from' to push") }
+    r.fetch_one(remote, [], false, 0)?
+    let .Some(before) = r.object_of("refs/remotes/$remote/$to")? else { fail machine.invalid("$remote/$to not known here after fetch; a commit push only updates an existing branch") }
+    if !r.is_ancestor(before, after)? { fail failed("push of $from to $remote/$to refused: not a fast-forward of $before") }
+    let refs = r.send(remote, ["$after:refs/heads/$to"])?
+    let n = r.count("$before..$after")?
+    GitPushResult { remote: remote.clone(), refs, before, after, commits: n }
+}

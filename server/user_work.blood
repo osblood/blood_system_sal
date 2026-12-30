@@ -1,9 +1,19 @@
 /// The operations of `user`: what a worker does for each of them.
 namespace sal.user
 
-pub enum UserWork { Nothing }
+pub enum UserWork {
+    Create { r: HeroUserCreateInput, again: bool },
+    Delete { name: str },
+    Repair { name: Option<str>, dry: bool },
+    PrepareHost,
+}
 
 /// Does it, and gives the result as JSON.
 pub fn do_user(w: UserWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+    match w {
+        .Create { r, again } => { make_user(r, again)?; std.json.encode(hero_user(r.name)?) }
+        .Delete { name } => { let _ = hero_user(name)?; remove_user(name)?; "true" }
+        .Repair { name, dry } => std.json.encode(repair(name, dry)?),
+        .PrepareHost => std.json.encode(prepare_host()?),
+    }
 }

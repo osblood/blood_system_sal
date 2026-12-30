@@ -1,0 +1,184 @@
+/// What an engine tells of its containers, images, volumes and networks, in our words.
+namespace sal.container
+
+/// A name that goes into a path: nothing in it may leave its place there.
+pub fn seg(name: str, what: str) -> str fails { machine.Trouble } {
+    let bad = name == "" || name.contains("..")
+    for b in std.bytes.of_str(name) { if std.text.is_ascii_space(b) || b == '?' || b == '#' || b == '%' || b == '\\' { bad = true } }
+    if bad { fail machine.invalid("invalid $what ${std.json.encode(name)}") }
+    name.clone()
+}
+
+/// `2026-10-13T08:15:02.123456789Z` in seconds since 1970, 0 when it is no time.
+pub fn rfc3339_s(t: str) -> i64 {
+    if t.len() < 19 || !std.text.is_ascii(t) { return 0 }
+    let n: Vec<i64> = []
+    for (from, to) in [(0u64, 4u64), (5, 7), (8, 10), (11, 13), (14, 16), (17, 19)] { n.push(std.num.parse_i64(t[from..to]) catch { _ => return 0 }) }
+    let (month, day) = (n[1], n[2])
+    if month < 1 || month > 12 || day < 1 || day > 31 { return 0 }
+    let days = std.time.days_from_civil(std.time.Date { year: n[0].to_i32(), month: std.time.Month(month.to_u8()), day: std.time.Day(day.to_u8()) })
+    let secs = days * 86400 + n[3] * 3600 + n[4] * 60 + n[5]
+    // `+02:00` at the end: so much later than the world's time.
+    let tail = t[t.len() - 6..t.len()]
+    if t.len() >= 25 && (tail.starts_with("+") || tail.starts_with("-")) {
+        let off = (std.num.parse_i64(tail[1..3]) ?? 0) * 3600 + (std.num.parse_i64(tail[4..6]) ?? 0) * 60
+        secs += if tail.starts_with("-") { off } else { 0 - off }
+    }
+    secs
+}
+
+priv fn at(secs: i64) -> rpcbin.Time { rpcbin.Time { secs } }
+/// A time that is there. An engine writes the year 1 for "never".
+priv fn moment(n: std.json.Value, path: str) -> Option<rpcbin.Time> { let t = rfc3339_s(text(n, path)); if t > 0 { .Some(at(t)) } else { .None } }
+
+/// `repo/name:tag` in its two parts. A digest (`@sha256:...`) stays in the name.
+pub fn split_ref(r: str) -> (str, Option<str>) {
+    if r.contains("@") { return (r.clone(), .None) }
+    let i = r.rfind(":") catch { _ => return (r.clone(), .None) }
+    if r[i..r.len()].contains("/") { return (r.clone(), .None) }
+    (r[0..i].clone(), .Some(r[i + 1..r.len()].clone()))
+}
+
+/// One name for an image, so that `alpine`, `alpine:latest` and `docker.io/library/alpine:latest` are one lock.
+pub fn image_key(name: str) -> str {
+    let r = name.trim()
+    if r.contains("@") || r.starts_with("sha256:") { return r }
+    let (repo, tag) = split_ref(r)
+    let first = repo.split("/")[0]
+    let deep = repo.contains("/")
+    let whole = if deep && (first.contains(".") || first.contains(":") || first == "localhost") { repo } else if deep { "docker.io/$repo" } else { "docker.io/library/$repo" }
+    "$whole:${tag ?? "latest"}"
+}
+
+pub fn kind_of(socket: str, os_name: str, product: str) -> EngineKind {
+    let os = os_name.lower()
+    if os.contains("orbstack") || socket.contains(".orbstack") { return .Orbstack }
+    if product.lower().contains("podman") || socket.contains("podman") { return .Podman }
+    if os.contains("docker desktop") || socket.contains("/.docker/run/") { return .DockerDesktop }
+    if socket.contains(".colima") { return .Colima }
+    if product != "" { .Docker } else { .Unknown }
+}
+
+pub fn state_of(s: str) -> ContainerState {
+    match s {
+        "created" | "configured" => .Created, "running" => .Running, "paused" => .Paused, "restarting" => .Restarting, "removing" => .Removing,
+        "exited" | "stopped" => .Exited, "dead" => .Dead, _ => .Unknown,
+    }
+}
+
+priv fn proto_of(s: str) -> PortProto { match s { "udp" => .Udp, "sctp" => .Sctp, _ => .Tcp } }
+priv fn bare(name: str) -> str { let n = name.clone(); while n.starts_with("/") { n = n[1..n.len()].clone() }; n }
+priv fn port_in(n: std.json.Value, path: str) -> Option<u32> { if number_in(n, path) is .Some(p) { .Some(p.to_u32()) } else { .None } }
+
+pub fn info_of(v: std.json.Value, i: std.json.Value, socket: str) -> EngineInfo {
+    let names = [x.clone() for x in each_of(v, "Components") { c => text(c, "Name") } if x != ""]
+    let platform = text(v, "Platform.Name")
+    let product = if names.is_empty() { platform.clone() } else { names[0].clone() }
+    let os = text(i, "OperatingSystem")
+    let kind = kind_of(socket, os, product)
+    EngineInfo {
+        name: if kind is .Orbstack | .DockerDesktop { os } else if platform == "" { product } else { platform },
+        kind, socket: socket.clone(), version: text(v, "Version"), api_version: text(v, "ApiVersion"), min_api_version: text(v, "MinAPIVersion"),
+        os: text(v, "Os"), arch: text(v, "Arch"), kernel: text(v, "KernelVersion"), host_name: text(i, "Name"), cpus: number(i, "NCPU").to_u32(),
+        memory_bytes: number(i, "MemTotal"), containers: number(i, "Containers").to_u32(), running: number(i, "ContainersRunning").to_u32(),
+        images: number(i, "Images").to_u32(), storage_driver: text(i, "Driver"),
+    }
+}
+
+pub fn summary_of(x: std.json.Value) -> ContainerSummary {
+    let names = texts(x, "Names")
+    ContainerSummary {
+        id: text(x, "Id"), name: if names.is_empty() { "" } else { bare(names[0]) }, image: text(x, "Image"), image_id: text(x, "ImageID"), command: text(x, "Command"),
+        state: state_of(text(x, "State")), status: text(x, "Status"), created: at(signed(x, "Created") ?? 0), labels: labels_at(x, "Labels"),
+        ports: each_of(x, "Ports") { p => PortMap { container_port: port_in(p, "PrivatePort") ?? 0, host_port: port_in(p, "PublicPort"), host_ip: text_in(p, "IP"), proto: if text_in(p, "Type") is .Some(t) { .Some(proto_of(t)) } else { .None } } },
+    }
+}
+
+priv fn port_text(t: str) -> Option<u32> { let n = std.num.parse_u64(t) catch { _ => return .None }; .Some(n.to_u32()) }
+
+/// `{"80/tcp": [{"HostIp": "", "HostPort": "8080"}], "81/udp": null}`.
+priv fn bindings(n: std.json.Value, path: str) -> Vec<PortMap> {
+    let out: Vec<PortMap> = []
+    each_member(n, path) { k, binds =>
+        let p = k.split("/")
+        let (port, proto) = ((std.num.parse_u64(p[0]) ?? 0).to_u32(), proto_of(if p.len() > 1 { p[1] } else { "tcp" }))
+        let here = each_of(binds, "") { b => PortMap { container_port: port, host_port: port_text(text(b, "HostPort")), host_ip: text_in(b, "HostIp"), proto: .Some(proto) } }
+        if here.is_empty() { out.push(PortMap { container_port: port, proto: .Some(proto) }) } else { out.append_move(move here) }
+    }
+    out.sort_by { a, b => if a.container_port != b.container_port { a.container_port.cmp(b.container_port) } else { (a.host_port ?? 0).cmp(b.host_port ?? 0) } }
+    out
+}
+
+priv fn mount_of(m: std.json.Value) -> Mount {
+    let volume = text(m, "Type") == "volume"
+    Mount { source: text(m, if volume { "Name" } else { "Source" }), target: text(m, "Destination"), read_only: !(yes(m, "RW") ?? true), volume }
+}
+
+pub fn detail_of(v: std.json.Value) -> ContainerDetail {
+    let ip = full(v, "NetworkSettings.IPAddress")
+    each_member(v, "NetworkSettings.Networks") { _, n => if ip is .None { ip = full(n, "IPAddress") } }
+    let (entrypoint, cmd) = (texts(v, "Config.Entrypoint"), texts(v, "Config.Cmd"))
+    let command = entrypoint.clone()
+    command.append_cloned(cmd)
+    let pid = signed(v, "State.Pid") ?? 0
+    ContainerDetail {
+        summary: ContainerSummary {
+            id: text(v, "Id"), name: bare(text(v, "Name")), image: text(v, "Config.Image"), image_id: text(v, "Image"), command: std.text.join(command, " "),
+            state: state_of(text(v, "State.Status")), status: text(v, "State.Status"), created: at(rfc3339_s(text(v, "Created"))), ports: bindings(v, "NetworkSettings.Ports"), labels: labels_at(v, "Config.Labels"),
+        },
+        pid: if pid > 0 { .Some(pid.to_u32()) } else { .None }, exit_code: if signed(v, "State.ExitCode") is .Some(c) { .Some(c.to_i32()) } else { .None },
+        started_at: moment(v, "State.StartedAt"), finished_at: moment(v, "State.FinishedAt"), ip_address: ip, env: texts(v, "Config.Env"), cmd, entrypoint,
+        mounts: each_of(v, "Mounts", mount_of), port_bindings: bindings(v, "HostConfig.PortBindings"),
+    }
+}
+
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// One sample, counted as `docker stats` does. `host_memory` is for a container without a limit of its own.
+pub fn stats_of(i: std.json.Value, v: std.json.Value, host_memory: u64) -> ContainerStats {
+    let online = number(v, "cpu_stats.online_cpus")
+    if online == 0 { online = std.num.max((if find(v, "cpu_stats.cpu_usage.percpu_usage") is .Some(x) { x.len() } else { 0 }), 1) }
+    let cpu = less(number(v, "cpu_stats.cpu_usage.total_usage"), number(v, "precpu_stats.cpu_usage.total_usage"))
+    let all = less(number(v, "cpu_stats.system_cpu_usage"), number(v, "precpu_stats.system_cpu_usage"))
+    // What the kernel keeps of files is not used memory: `inactive_file` in cgroup v2, `total_inactive_file` in v1.
+    let cache = number(v, "memory_stats.stats.inactive_file")
+    if cache == 0 { cache = number(v, "memory_stats.stats.total_inactive_file") }
+    let used = less(number(v, "memory_stats.usage"), cache)
+    let limit = if no_limit(v) { host_memory } else { number(v, "memory_stats.limit") }
+    let (rx, tx, read, write): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    each_member(v, "networks") { _, n => rx += number(n, "rx_bytes"); tx += number(n, "tx_bytes") }
+    let _ = each_of(v, "blkio_stats.io_service_bytes_recursive") { e => match text(e, "op").lower() { "read" => { read += number(e, "value") }, "write" => { write += number(e, "value") }, _ => () } }
+    ContainerStats {
+        id: text(i, "Id"), name: bare(text(i, "Name")), read: at(rfc3339_s(text(v, "read"))), cpu_percent: if all > 0 { cpu.to_f64() / all.to_f64() * online.to_f64() * 100.0 } else { 0.0 },
+        online_cpus: online.to_u32(), mem_used: used, mem_limit: limit, mem_percent: if limit > 0 { used.to_f64() / limit.to_f64() * 100.0 } else { 0.0 },
+        net_rx: rx, net_tx: tx, block_read: read, block_write: write, pids: number(v, "pids_stats.current"),
+    }
+}
+/// Podman says the greatest number there is when a container has no limit.
+pub fn no_limit(v: std.json.Value) -> bool { let n = number(v, "memory_stats.limit"); n == 0 || n > 0x7fff_ffff_ffff_ffff }
+
+pub fn image_of(x: std.json.Value) -> ImageSummary {
+    ImageSummary {
+        id: text(x, "Id"), tags: [t.clone() for t in texts(x, "RepoTags") if t != "<none>:<none>"], digests: [t.clone() for t in texts(x, "RepoDigests") if !t.starts_with("<none>")],
+        size_bytes: number(x, "Size"), created: at(signed(x, "Created") ?? 0), labels: labels_at(x, "Labels"),
+    }
+}
+
+pub fn image_detail_of(v: std.json.Value) -> ImageDetail {
+    let ports: Vec<str> = []
+    each_member(v, "Config.ExposedPorts") { k, _ => ports.push(k.clone()) }
+    ImageDetail {
+        summary: ImageSummary { id: text(v, "Id"), tags: texts(v, "RepoTags"), digests: texts(v, "RepoDigests"), size_bytes: number(v, "Size"), created: at(rfc3339_s(text(v, "Created"))), labels: labels_at(v, "Config.Labels") },
+        architecture: text(v, "Architecture"), os: text(v, "Os"), cmd: texts(v, "Config.Cmd"), entrypoint: texts(v, "Config.Entrypoint"), env: texts(v, "Config.Env"), workdir: text(v, "Config.WorkingDir"),
+        exposed_ports: ports, layers: texts(v, "RootFS.Layers").len().to_u32(),
+    }
+}
+
+pub fn volume_of(v: std.json.Value) -> VolumeInfo { VolumeInfo { name: text(v, "Name"), driver: text(v, "Driver"), mountpoint: text(v, "Mountpoint"), labels: labels_at(v, "Labels"), created: moment(v, "CreatedAt") } }
+
+pub fn network_of(v: std.json.Value) -> NetworkInfo {
+    NetworkInfo {
+        id: text(v, "Id"), name: text(v, "Name"), driver: text(v, "Driver"), r#scope: text(v, "Scope"), internal: yes(v, "Internal") ?? false,
+        subnets: [s.clone() for s in each_of(v, "IPAM.Config") { c => text(c, "Subnet") } if s != ""], labels: labels_at(v, "Labels"),
+    }
+}

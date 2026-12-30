@@ -1,0 +1,133 @@
+/// What a guest may be. A guest is a Hero that another router runs on the engine here, so nothing of a request reaches the
+/// engine but what is checked and set in this file.
+namespace sal.guest
+
+pub const GUEST: str = "hero.guest"
+pub const OWNER: str = "hero.guest.owner"
+/// The only image a guest runs, and only when it is here already.
+priv const IMAGE: str = "hero_os_minimal:"
+/// Where a guest has its data.
+priv const MOUNT: str = "/hero"
+priv const MIB: u64 = 1048576
+priv const MOST_GUESTS: u64 = 24
+
+priv fn only(s: str, good: u8 -> bool) -> bool { for b in std.bytes.of_str(s) { if !good(b) { return false } }; true }
+
+pub fn is_key(s: str) -> bool { s.len() == 64 && std.enc.is_lower_hex(s) }
+
+/// `p_` or `w_` and 6 to 16 hex digits, with or without `hero_` before it.
+pub fn check_name(name: str) fails { machine.Trouble } {
+    let rest = if name.starts_with("hero_") { name[5..name.len()].clone() } else { name.clone() }
+    let good = rest.len() >= 8 && rest.len() <= 18 && (rest.starts_with("p_") || rest.starts_with("w_"))
+    if !good || !std.enc.is_lower_hex(rest[2..rest.len()]) { fail machine.invalid("name ${std.json.encode(name)}: (hero_)?p_ or w_ then 6 to 16 lowercase hex") }
+}
+
+pub fn check_image(image: str) fails { machine.Trouble } {
+    let tag = if image.starts_with(IMAGE) { image[IMAGE.len()..image.len()].clone() } else { "" }
+    if tag == "" || tag.len() > 128 || !only(tag, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-' }) { fail machine.invalid("image ${std.json.encode(image)}: \"$IMAGE<tag>\", a local image name only") }
+}
+
+pub fn check_host(h: str) fails { machine.Trouble } {
+    if h.len() > 63 || !only(h, { b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '-' }) { fail machine.invalid("hostname ${std.json.encode(h)}: empty, or 1 to 63 of a-z, 0-9 and '-'") }
+}
+
+/// The token is not in the message: it is the caller's own.
+pub fn check_token(t: str) fails { machine.Trouble } {
+    if t.len() < 8 || t.len() > 128 || !only(t, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' }) { fail machine.invalid("token: 8 to 128 of A-Z, a-z, 0-9, '_' and '-'") }
+}
+
+/// Nothing, or `tcp://<host>:<port>`.
+pub fn check_peer(p: str) fails { machine.Trouble } {
+    if p == "" { return }
+    let rest = if p.starts_with("tcp://") { p[6..p.len()].clone() } else { "" }
+    let at = rest.rfind(":") ?? 0
+    let port = if at > 0 { rest[at + 1..rest.len()].clone() } else { "" }
+    let n = if port.len() <= 5 && port != "" && only(port, { b => std.text.is_ascii_digit(b) }) { std.num.parse_u64(port) ?? 0 } else { 0 }
+    if n == 0 || n > 65535 || !only(rest[0..at], { b => std.text.is_ascii_alnum(b) || b == '.' || b == ':' || b == '[' || b == ']' || b == '-' }) { fail machine.invalid("bus_peer ${std.json.encode(p)}: empty, or tcp://<host>:<port>") }
+}
+
+pub fn GuestCreateReq.check(r: GuestCreateReq) fails { machine.Trouble } {
+    check_name(r.name)?
+    check_image(r.image)?
+    check_host(r.hostname)?
+    check_token(r.token)?
+    check_peer(r.bus_peer)?
+}
+
+pub fn volume_name(name: str) -> str { "${name}_hero" }
+
+pub fn owner_labels(owner: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    m.insert(GUEST.clone(), "1")
+    m.insert(OWNER.clone(), owner.clone())
+    m
+}
+pub fn is_guest_of(labels: Map<str, str>, owner: str) -> bool { is_key(owner) && (labels.lookup(GUEST) ?? "") == "1" && (labels.lookup(OWNER) ?? "") == owner }
+
+/// 512 MiB when nothing is asked, and never more than 1 GiB.
+pub fn memory_limit(asked: u64) -> u64 { if asked == 0 { 512 * MIB } else { std.num.min(asked, 1024 * MIB) } }
+/// One processor when nothing is asked, and never more than two.
+pub fn cpu_limit(asked: u32) -> u32 { if asked == 0 { 1 } else { std.num.min(asked, 2) } }
+
+/// The whole container. `builds` is the folder with the builds of this Hero, "" when there is none: a guest runs them in place.
+pub fn spec_of(r: GuestCreateReq, owner: str, builds: str) -> sal.container.ContainerSpec {
+    let env: Map<str, str> = Map.new()
+    for (k, v) in [("HERO_ROUTER_PUBLIC_PORT", "0"), ("HERO_PROC_PUBLIC_PORT", "0"), ("ADMINS", owner.clone()), ("HERO_LABEL", "deployer:${r.token}"), ("HERO_BUS_PEERS", r.bus_peer.clone()), ("HERO_AUTOUPDATE", if r.autoupdate { "on" } else { "off" })] { env.insert(k.clone(), v.clone()) }
+    let labels = owner_labels(owner)
+    labels.insert("org.hero.deployer", "node")
+    labels.insert("org.hero.deployer.token", r.token.clone())
+    labels.insert("org.hero.deployer.router", owner.clone())
+    let mounts: Vec<sal.container.Mount> = [sal.container.Mount { source: volume_name(r.name), target: MOUNT.clone(), volume: true }]
+    if builds != "" { mounts.push(sal.container.Mount { source: builds.clone(), target: "$MOUNT/var/install/builds", read_only: true }) }
+    sal.container.ContainerSpec {
+        name: .Some(r.name.clone()), image: r.image.clone(), env: .Some(env), labels: .Some(labels), hostname: if r.hostname == "" { .None } else { .Some(r.hostname.clone()) }, mounts: .Some(mounts),
+        restart: .Some("always"), devices: .Some([sal.container.DeviceMap { host: "/dev/net/tun" }]), cap_add: .Some(["NET_ADMIN"]), init: .Some(true),
+        memory_bytes: .Some(memory_limit(r.memory_bytes)), cpus: .Some(cpu_limit(r.cpus).to_f32()), pull: .Some(false),
+    }
+}
+
+/// The key of 64 hex digits that a line announces, the last one in it.
+priv fn key_in(line: str) -> str {
+    let best = ""
+    let parts = line.replace("hero: router key ", "hero: ready ").split("hero: ready ")
+    for i in 1..parts.len() {
+        let word = parts[i].split_whitespace()
+        if !word.is_empty() && parts[i].starts_with(word[0]) && word[0].len() == 64 && only(word[0], { b => std.text.is_ascii_hexdigit(b) }) { best = word[0].lower() }
+    }
+    best
+}
+
+/// The time with which an engine begins a line, so that it can be compared as text; "" when there is none.
+priv fn time_in(line: str) -> str {
+    let t = line.split(" ")[0]
+    let secs = sal.container.rfc3339_s(t)
+    if secs <= 0 { return "" }
+    let digits = ""
+    if t.contains(".") { for b in std.bytes.of_str(t.split(".")[1]) { if !std.text.is_ascii_digit(b) { break }; digits.push(std.text.from_utf8([b]) ?? "") } }
+    while digits.len() < 9 { digits.push("0") }
+    "$secs.$digits"
+}
+
+/// The key of the last line, in both streams by their time, that announces one. Nothing else of the log leaves this.
+pub fn ready_key(l: sal.container.ContainerLogs) -> str {
+    let (best, when) = ("", "")
+    for part in [l.stdout.clone(), l.stderr.clone()] { for line in part.lines() {
+        let k = key_in(line)
+        let t = time_in(line)
+        if k != "" && (best == "" || std.text.cmp(t, when) != .Less) { best = k; when = t }
+    } }
+    best
+}
+
+/// The most guests of one router, from the setting.
+pub fn most_of(raw: str) -> u64 { std.num.parse_u64(raw.trim()) ?? MOST_GUESTS }
+
+pub fn check_cap(count: u64, most: u64) fails { machine.Trouble } { if count >= most { fail machine.conflict("this router has its most guests here already ($count of $most, GUEST_MAX_PER_ROUTER)") } }
+
+/// No guest that this machine has no memory for. `free` 0: nobody knows, and then nothing is refused.
+pub fn check_room(free: u64, limit: u64) fails { machine.Trouble } { if free > 0 && free < limit { fail machine.conflict("this box has ${free / MIB} MiB of memory available, less than the guest's ${limit / MIB} MiB") } }
+
+/// `MemAvailable` of /proc/meminfo, in bytes.
+pub fn free_in(meminfo: str) -> u64 { for l in meminfo.lines() { if l.starts_with("MemAvailable:") { let w = l.split_whitespace(); return if w.len() > 1 { (std.num.parse_u64(w[1]) ?? 0) * 1024 } else { 0 } } }; 0 }
+
+pub fn taken(name: str) -> machine.Trouble { machine.conflict("$name is taken: a container or volume of that name is not a guest of this caller") }

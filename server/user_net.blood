@@ -1,0 +1,179 @@
+/// A network namespace for one user, with a mycelium address in it that only its own programs can use. What is found broken
+/// is made again, and what is good stays.
+namespace sal.user
+
+/// So long the kernel gets to take an address that the network announces.
+priv const ANNOUNCE_MS: u64 = 10000
+
+/// `card` and `bridge` differ by way: see `user_net_rules.blood`.
+pub struct UserNet { pub netns: str, pub bridge: str, pub prefix: str, pub gateway: str, pub address: str, pub mode: str }
+
+/// Where the address will come from: `.Some(card)`: the network of this host announces it there; `.None`: a daemon here does.
+/// Asked before there is an account, so that a network that is not ready leaves none behind.
+pub fn way_to_address(overlay: str) -> Option<str> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if address_after("dev", probe_text(ip(["-6", "route", "show", "default"]))) is .Some(card) && (try announced_on(card)) is .Ok(_) {
+        say("  mycelium: $card already delivers a mycelium prefix by RA — using it (no daemon needed)")
+        return .Some(card)
+    }
+    if !is_root() { fail machine.internal("--mycelium needs root (it creates bridges and network namespaces); re-run as root") }
+    if (try node_info(overlay)) is .Ok(_) && is_tunnel(overlay) { say("  mycelium daemon is up (TUN)"); return .None }
+    if !is_there("/dev/net/tun") { fail machine.internal("--mycelium needs /dev/net/tun for the mycelium TUN, and this host has none") }
+    fail machine.internal("the mycelium daemon does not route here: start mycelium with a TUN first")
+}
+
+/// The net that the network announces on this card.
+priv fn announced_on(card: str) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = as_root(ip(["-6", "-o", "addr", "show", "dev", card.clone(), "scope", "global"])) catch { t => fail at(t, "reading the IPv6 addresses of $card") }
+    if !is_good(o) { fail machine.internal("uplink interface '$card' not found on this host: ${o.stderr().trim()}") }
+    announced_net(card, o.stdout(), probe_text(ip(["-6", "route", "show", "dev", card.clone(), "proto", "ra"])))?
+}
+
+priv fn netns_exists(ns: str) -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { has_netns(probe_text(ip(["netns", "list"])), ns) }
+
+priv fn ensure_netns(ns: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if netns_exists(ns) { say("  Namespace $ns already exists — reusing") } else { must("ip netns add", add_netns(ns))?; say("  Created namespace $ns") }
+    let _ = root_ok(inside(ns, link_up("lo")))
+}
+
+/// A bridge and an address of the daemon of this machine.
+pub fn net_by_daemon(name: str, overlay: str) -> UserNet needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let (ns, veth, bridge) = (netns_of(name), veth_of(name), bridge_of(name))
+    say("\n  ── Network namespace ──")
+    let node = node_info(overlay) catch { t => fail at(t, "mycelium get_info") }
+    let prefix = bridge_prefix(bridge, prefix_of(node.node_subnet), overlay)?
+    let (gateway, address) = ("${prefix}fe", "${prefix}1")
+    ensure_netns(ns)?
+    ensure_veth(veth, bridge, ns)?
+    if !root_text(inside(ns, ip(["-6", "addr", "show", "dev", "eth0"]))).contains("$address/64") {
+        must("assign ns address", inside(ns, add_ipv6("$address/64", "eth0")))?
+        say("  Assigned $address/64 to $ns/eth0")
+    }
+    if !root_text(inside(ns, ip(["-6", "route", "show", "default"]))).contains(gateway) {
+        must("ns default route", inside(ns, route_ipv6(gateway)))?
+        say("  Default route: via $gateway")
+    }
+    ensure_egress(ns, bridge, prefix) catch { t => fail at(t, "netns IPv4 egress") }
+    say("  User address (in $ns): $address")
+    UserNet { netns: ns, bridge, prefix, gateway, address, mode: "server" }
+}
+
+/// The addresses of a user: those that its bridge has already, else the first that are free.
+priv fn bridge_prefix(bridge: str, prefix: str, overlay: str) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if is_managed(bridge, overlay) {
+        for a in managed_addresses(.Some(bridge.clone()), overlay) ?? [] {
+            let slot = slot_in(prefix, a)
+            if slot > 0 { say("  Bridge $bridge already exists at slot $slot — reusing"); return slot_prefix(prefix, slot) }
+        }
+    }
+    let taken: Vec<u64> = []
+    for a in managed_addresses(.None, overlay) catch { t => fail at(t, "alloc_prefix64: mycelium network_list_addresses") } { taken.push(slot_in(prefix, a)) }
+    for a in addresses_in(probe_text(ip(["-6", "addr"]))) { taken.push(slot_in(prefix, a)) }
+    let mine = slot_prefix(prefix, free_slot(taken))
+    ensure_bridge(bridge, overlay) catch { t => fail at(t, "bridge_ensure") }
+    add_address(bridge, "${mine}fe", overlay) catch { t => fail at(t, "address_add gateway") }
+    say("  Created bridge $bridge — gateway: ${mine}fe/64")
+    mine
+}
+
+priv fn ensure_veth(veth: str, bridge: str, ns: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let present = probe_ok(show_link(veth))
+    let healthy = present && root_ok(inside(ns, show_link("eth0"))) && master_in(probe_text(ip(["-d", "-j", "link", "show", veth.clone()]))) == bridge
+    if present && !healthy { say("  veth $veth inconsistent — rebuilding"); let _ = root_ok(delete_link(veth)) }
+    if !healthy { must("ip link add veth", add_veth(veth, ns))?; say("  Created veth $veth ↔ $ns/eth0") }
+    must("veth master", put_on_bridge(veth, bridge))?
+    must("veth up", link_up(veth))?
+    must("veth ns up", inside(ns, link_up("eth0")))?
+}
+
+/// The way out to IPv4, hidden behind the address of the host, and names that can be looked up. Without it a new Hero cannot
+/// fetch its own programs.
+priv fn ensure_egress(ns: str, bridge: str, prefix: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let e = egress_of(prefix)?
+    if !root_text(ip(["-4", "addr", "show", "dev", bridge.clone()])).contains(e.host) { must("egress host address", add_ipv4(e.host, bridge))? }
+    if !root_text(inside(ns, ip(["-4", "addr", "show", "dev", "eth0"]))).contains(e.user) { must("egress ns address", inside(ns, add_ipv4(e.user, "eth0")))? }
+    if !root_text(inside(ns, ip(["-4", "route", "show", "default"]))).contains(e.host) { must("egress ns route", inside(ns, route_ipv4(e.host)))? }
+    must("ip_forward", sysctl("net.ipv4.ip_forward=1"))?
+    forward_ipv6()?
+    if !root_ok(masquerade("-C", e.net)) { must("egress masquerade", masquerade("-A", e.net))? }
+    for way in ["-i", "-o"] { if !root_ok(forward("-C", way, bridge)) { must("egress forward", forward("-I", way, bridge))? } }
+    must("netns etc dir", make_folder(netns_folder(ns)))?
+    write_as_root("${netns_folder(ns)}/resolv.conf", RESOLVERS)?
+    say("  IPv4 egress: ${e.user} via ${e.host} (NAT)")
+}
+
+/// With forwarding on, the kernel no longer listens to the routers of its network, unless a card is told so with 2. Else the
+/// host itself would lose its way out some time later.
+priv fn forward_ipv6() needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let base = "/proc/sys/net/ipv6/conf"
+    let cards: Vec<std.sys.DirEntry> = std.sys.Fs.list(base) catch { _ => [] }
+    for c in cards {
+        if c.name == "all" || c.name == "default" || c.name == "lo" { continue }
+        if read_word("$base/${c.name}/accept_ra") == "1" { must("accept_ra", sysctl("net.ipv6.conf.${c.name}.accept_ra=2"))? }
+    }
+    must("ipv6 forwarding", sysctl("net.ipv6.conf.all.forwarding=1"))?
+}
+
+/// A small file as one word, "" when it cannot be read.
+pub fn read_word(path: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(path) catch { _ => "" }).trim() }
+
+/// Who this machine is, for the hash of an address.
+priv fn this_host() -> str needs { std.sys.Fs } {
+    for p in ["/etc/machine-id", "/var/lib/dbus/machine-id", "/etc/hostname"] { let s = read_word(p); if s != "" { return s } }
+    ""
+}
+
+/// A card of its own on the network of the host. The kernel takes the address by itself, and no daemon is needed.
+pub fn net_by_announcement(name: str, card: str) -> UserNet needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let prefix = announced_on(card) catch { t => fail at(t, "network not prepared for --mycelium-mode=ra on $card") }
+    let (ns, device, mac) = (netns_of(name), macvlan_of(name), mac_of(this_host(), name))
+    say("\n  ── Network namespace (RA/SLAAC mode, uplink $card) ──")
+    ensure_netns(ns)?
+    ensure_macvlan(Macvlan { device, card: card.clone(), mac }, ns)?
+    must("ip netns exec up", inside(ns, link_up("eth0")))?
+    let address = wait_for_address(ns, card, prefix)?
+    say("  SLAAC address: $address")
+    // The network may give an IPv4 address too. The mycelium address does not need it.
+    if root_ok(inside(ns, ["dhclient", "-1", "-timeout", "5", "eth0"])) { say("  IPv4 via DHCP on the same uplink") } else { say("  No IPv4 DHCP on $card (or dhclient unavailable) — mycelium address only") }
+    must("netns etc dir", make_folder(netns_folder(ns)))?
+    let _: std.Result<(), machine.Trouble> = try write_as_root("${netns_folder(ns)}/resolv.conf", RESOLVERS)
+    UserNet { netns: ns, bridge: card.clone(), prefix, gateway: "", address, mode: "ra" }
+}
+
+/// A card of its own for a user, `card` being that of the host under it.
+priv struct Macvlan { device: str, card: str, mac: str }
+
+priv fn ensure_macvlan(m: Macvlan, ns: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = try as_root(inside(ns, ip(["-d", "-o", "link", "show", "eth0"])))
+    if o is .Ok(x) && is_good(x) && x.stdout().lower().contains(m.mac) && x.stdout().lower().contains("macvlan") {
+        say("  macvlan already present in $ns/eth0 (mac ${m.mac}) — reusing")
+        return
+    }
+    // What an earlier try left behind goes first.
+    if probe_ok(show_link(m.device)) { let _ = root_ok(delete_link(m.device)) }
+    let _ = root_ok(inside(ns, delete_link("eth0")))
+    must("ip link add macvlan", add_macvlan(m.device, m.card, m.mac))?
+    must("ip link set macvlan netns", move_link(m.device, ns))?
+    must("ip netns exec rename", inside(ns, rename_link(m.device, "eth0")))?
+    say("  Created macvlan ${m.device} (mac ${m.mac}) in $ns/eth0, parent ${m.card}")
+}
+
+priv fn wait_for_address(ns: str, card: str, prefix: str) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let begun = std.sys.Clock.now() / 1000000
+    while true {
+        if address_after("inet6", root_text(inside(ns, ip(["-6", "-o", "addr", "show", "dev", "eth0", "scope", "global"])))) is .Some(a) { return a }
+        if std.sys.Clock.now() / 1000000 - begun >= ANNOUNCE_MS { break }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    fail machine.internal("no SLAAC address appeared on $ns/eth0 within 10s — the uplink advertises $prefix but the macvlan did not pick up an address from it. Check that $card is in macvlan 'bridge' mode (some virtualized NICs block extra MACs) and that the switch allows more than one MAC on this port.")
+}
+
+/// Takes away all of it, of both ways. Nothing here stops the removing of an account.
+pub fn remove_net(name: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let (ns, veth, bridge, device) = (netns_of(name), veth_of(name), bridge_of(name), macvlan_of(name))
+    if egress_on(probe_text(ip(["-4", "-o", "addr", "show", "dev", bridge.clone()]))) is .Some(net) { let _ = root_ok(masquerade("-D", net)) }
+    for way in ["-i", "-o"] { let _ = root_ok(forward("-D", way, bridge)) }
+    let _ = root_ok(remove_tree(netns_folder(ns)))
+    if probe_ok(show_link(veth)) { let _ = root_ok(delete_link(veth)); say("  Deleted veth: $veth") }
+    if netns_exists(ns) { let _ = root_ok(delete_netns(ns)); say("  Deleted namespace: $ns") }
+    if probe_ok(show_link(device)) { let _ = root_ok(delete_link(device)); say("  Deleted stray macvlan: $device") }
+}

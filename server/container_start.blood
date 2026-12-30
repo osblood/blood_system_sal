@@ -1,0 +1,160 @@
+/// `solution_start`: a container from an image with a whole Hero in it, whose router can be reached from this machine.
+namespace sal.container
+
+priv const HERO: str = "hero"
+/// Where the programs of a Hero are inside such a container.
+priv const HERO_PATH: str = "/home/hero/hero/bin:/home/hero/.local/bin:/home/hero/.cargo/bin:/home/hero/hero/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+priv const OWNED: str = "org.hero.solution.key"
+priv const PROC_TRIES: u64 = 90
+priv const ROUTER_TRIES: u64 = 60
+
+priv fn hero_env() -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for (k, v) in [("HOME", "/home/hero"), ("USER", HERO), ("PATH", HERO_PATH), ("CARGO_HOME", "/home/hero/hero/rust/cargo"), ("RUSTUP_HOME", "/home/hero/hero/rust/rustup"), ("LANG", "C.UTF-8"), ("NO_COLOR", "1"), ("TERM", "dumb")] { m.insert(k.clone(), v.clone()) }
+    m
+}
+
+/// The port of this machine that a port of the container is to have, 0 for none. The engine lists the ports in use only of
+/// a container that runs, so this looks at what was asked for.
+priv fn port_for(all: Vec<PortMap>, inside: u32) -> u32 { for p in all { if p.container_port == inside && (p.proto ?? .Tcp) is .Tcp && (p.host_port ?? 0) != 0 { return p.host_port ?? 0 } }; 0 }
+
+/// The ports that containers have, also those that do not run: such a one takes its port back when it starts.
+priv fn Conn.claimed(c: Conn) -> Vec<u32> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let out: Vec<u32> = []
+    for s in c.list(true, "", "")? {
+        let d = c.detail(s.id) catch { _ => continue }
+        for p in d.port_bindings { if p.host_port is .Some(n) { out.push(n) } }
+    }
+    out
+}
+
+/// Somebody listens there.
+priv fn is_busy(port: u32) -> bool needs { std.sys.Net } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { _ => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// The container of that name when `solution_start` made it. Another one is left alone.
+priv fn Conn.own_solution(c: Conn, name: str) -> Option<ContainerDetail> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let d = c.detail(name) catch { t => { if t.code == .NotFound { return .None }; fail t } }
+    if (d.summary.labels.lookup(OWNED) ?? "") != "run:$name" { fail machine.conflict("a container named $name exists and is not this solution's (label $OWNED=run:$name missing)").hinted("remove or rename it: docker rm -f $name") }
+    .Some(d)
+}
+
+/// What a request for a start must have, before the engine is asked.
+pub fn SolutionStartReq.check(r: SolutionStartReq) fails { machine.Trouble } {
+    if !is_container_name(r.name) { fail machine.invalid("container name ${std.json.encode(r.name)}: letters, digits, _ . - (starting with a letter or digit)") }
+    let image = r.image.trim()
+    if !is_image_ref(image) { fail machine.invalid("image ${std.json.encode(image)}: not an image reference") }
+}
+
+/// `first` is where it begins to look for a free port when the request names none.
+pub fn Conn.start_solution(c: Conn, r: SolutionStartReq, first: u32) -> SolutionBox needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    r.check()?
+    let image = tagged(r.image.trim())
+    let v = c.look_image(image) catch { t => fail t.hinted("build it first: solution_build") }
+    if image_detail_of(v).summary.labels.lookup(MARK) is .None { fail machine.invalid("$image is not a solution image (no $MARK label)") }
+    if r.router_port is .Some(p) && p > 65535 { fail machine.invalid("router_port $p out of range 0..=65535") }
+    let host = far_engine(c.socket)
+    if c.own_solution(r.name)? is .Some(d) {
+        if !r.reset && d.summary.image == image {
+            // It keeps the ports that it was made with.
+            machine.info(SOLVE, "${r.name} exists: starting it as it is (reset to recreate)")
+            if !(d.summary.state is .Running) { let _ = c.switch(d.summary.id, "start", "")? }
+            return c.wait_solution(d.summary.id, r.name, image, host)?
+        }
+        machine.info(SOLVE, "removing the existing ${r.name}")
+        let _ = c.remove(d.summary.id, true, false)?
+    }
+    let port = c.router_port(r.router_port, host is .Some(_), first)?
+    let made = c.create(solution_spec(r.name, image, port))?
+    let _ = c.switch(made.id, "start", "")?
+    c.wait_solution(made.id, r.name, image, host)?
+}
+
+/// The engine whose tunnel this socket is, `.None` for one that is here.
+priv fn far_engine(socket: str) -> Option<Known> needs { machine.Places, std.sys.Fs } {
+    for k in known() ?? [] { if forward_socket(k.name) == socket { return .Some(k.clone()) } }
+    .None
+}
+
+/// The port for the router. `.None`: the engine takes one, for nobody here knows what is free on another host.
+priv fn Conn.router_port(c: Conn, asked: Option<u32>, far: bool, first: u32) -> Option<u32> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let claimed = c.claimed()?
+    if asked is .Some(p) {
+        if p != 0 && ((!far && is_busy(p)) || claimed.contains(p)) { fail machine.conflict("host port 127.0.0.1:$p is already in use").hinted("pick another router_port") }
+        return .Some(p)
+    }
+    if far { return .None }
+    for p in first..first + 100 { if !claimed.contains(p) && !is_busy(p) { return .Some(p) } }
+    fail machine.conflict("no free host port in $first..${first + 100}").hinted("pass router_port explicitly")
+}
+
+/// `port` 0: the router listens to nobody outside the container.
+pub fn solution_spec(name: str, image: str, port: Option<u32>) -> ContainerSpec {
+    let closed = (port ?? 1) == 0
+    let env: Map<str, str> = Map.new()
+    env.insert("HERO_ROUTER_PUBLIC_PORT", if closed { "0" } else { "$ROUTER" })
+    env.insert("HERO_PROC_PUBLIC_PORT", "0")
+    let labels: Map<str, str> = Map.new()
+    labels.insert(OWNED.clone(), "run:$name")
+    labels.insert("org.hero.solution.role", "run")
+    let host = name.replace("_", "-").replace(".", "-")
+    let ports: Vec<PortMap> = if closed { [] } else { [PortMap { container_port: ROUTER, host_port: port, host_ip: .Some("127.0.0.1") }] }
+    ContainerSpec { name: .Some(name.clone()), image: image.clone(), env: .Some(env), labels: .Some(labels), hostname: .Some(host[0..std.num.min(host.len(), 63)].clone()), ports: .Some(ports), init: .Some(true), pull: .Some(false) }
+}
+
+priv fn Conn.inside(c: Conn, id: str, cmd: Vec<str>) -> ContainerExecResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    provide { machine.Report.Quiet } { c.exec(ContainerExecReq { id: id.clone(), cmd: cmd.clone(), env: .Some(hero_env()), user: .Some(HERO.clone()) }, 1048576)? }
+}
+
+/// The end of its log goes to ours, and says why it does not work.
+priv fn Conn.dead(c: Conn, id: str, name: str, why: str) -> machine.Trouble needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let l = c.logs(id, .Some(30), .None, false) catch { _ => ContainerLogs {} }
+    for part in [l.stdout.clone(), l.stderr.clone()] { for line in part.lines() { machine.info(SOLVE, "  [$name] $line") } }
+    machine.internal(why).hinted("logs: docker logs $name; shell: docker exec -it $name bash")
+}
+
+/// Waits until hero_proc answers inside, and the router on its port. On another host that port is brought here first.
+priv fn Conn.wait_solution(c: Conn, id: str, name: str, image: str, host: Option<Known>) -> SolutionBox needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    c.wait_proc(id, name)?
+    let d = c.detail(id)?
+    let port = port_for(d.summary.ports, ROUTER)
+    if port == 0 { port = port_for(d.port_bindings, ROUTER) }
+    let box = SolutionBox { name: name.clone(), container_id: id.clone(), image: image.clone(), state: d.summary.state }
+    if port != 0 { box.router_url = .Some(c.wait_router(id, name, port, host)?) }
+    if (try c.inside(id, ["hero_proc", "service", "list", "--format", "json"])) is .Ok(r) {
+        let v = std.json.Value.parse(r.stdout) catch { _ => std.json.Value.Null }
+        box.services = [n.clone() for n in each_of(v, if v.is_array() { "" } else { "services" }) { s => text(s, "name") } if n != ""]
+    }
+    box.state = c.detail(id)?.summary.state
+    box
+}
+
+priv fn Conn.wait_proc(c: Conn, id: str, name: str) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    for i in 0..PROC_TRIES {
+        machine.go_on()?
+        let d = c.detail(id)?
+        if !(d.summary.state is .Running) { fail c.dead(id, name, "$name stopped (${d.summary.state}, code ${if d.exit_code is .Some(n) { "$n" } else { "none" }})") }
+        if (try c.inside(id, ["hero_proc", "system", "ping"])) is .Ok(r) && r.success { machine.info(SOLVE, "hero_proc answers in $name after ${i}s"); return }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    fail c.dead(id, name, "hero_proc does not answer in $name after ${PROC_TRIES}s")
+}
+
+/// The address of the router, as somebody on this machine reaches it.
+priv fn Conn.wait_router(c: Conn, id: str, name: str, port: u32, host: Option<Known>) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let (here, place) = (port, "127.0.0.1:$port")
+    if host is .Some(k) {
+        here = open_port(k, name, port)?
+        machine.info(SOLVE, "$name publishes hero_router on ${k.ssh}:$port; forwarded to 127.0.0.1:$here")
+        place = "127.0.0.1:$here (forward to ${k.ssh}:$port)"
+    }
+    for _ in 0..ROUTER_TRIES {
+        machine.go_on()?
+        if status_at(here) is .Some(code) { machine.info(SOLVE, "hero_router answers on $place (HTTP $code)"); return "http://127.0.0.1:$here/" }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    fail c.dead(id, name, "hero_router does not answer on $place after ${ROUTER_TRIES}s")
+}

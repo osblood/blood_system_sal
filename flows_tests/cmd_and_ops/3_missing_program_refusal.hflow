@@ -1,0 +1,14 @@
+# Prove cmd_which refuses a nonexistent program name.
+flow sal_test_cmd_missing_refusal "Verify cmd_which fails on missing binary"
+on_failure fail_fast
+
+missing = blood_system_sal.cmd.cmd_which(program='definitely_nonexistent_sal_test_binary_999')
+    no retry
+
+outcome = join missing
+    ok: 'unexpected_success'
+    failed: 'ok'
+
+verdict = validate outcome as 'ok'
+
+output refusal = verdict

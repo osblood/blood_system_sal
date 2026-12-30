@@ -1,0 +1,424 @@
+/// Archives: tar, plain or packed, and zip. Nothing that is in an archive gets out of the folder it is unpacked in: no
+/// `..`, no absolute name, no link that leads out, and no way through a link that was there already.
+namespace machine
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Format { Tar, TarGz, TarZst, Zip }
+
+@derive(Copy, std.Json)
+pub struct Packed { pub files: u64 = 0, pub dirs: u64 = 0, pub bytes: u64 = 0 }
+
+pub struct Member { pub path: str, pub kind: std.sys.FileKind, pub size: u64 = 0, pub mode: u32 = 0, pub modified: Option<i64> = .None }
+
+priv fn by_name(path: str) -> Option<Format> {
+    let n = std.text.lower(name_of(path))
+    if n.ends_with(".tar.gz") || n.ends_with(".tgz") { .Some(.TarGz) } else if n.ends_with(".tar.zst") || n.ends_with(".tzst") { .Some(.TarZst) } else if n.ends_with(".tar") { .Some(.Tar) } else if n.ends_with(".zip") { .Some(.Zip) } else { .None }
+}
+
+priv fn by_content(path: str) -> Option<Format> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch { _ => return .None }
+    defer std.sys.Fs.close_quiet(fd)
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 512, mut b) catch { _ => 0 }
+    let v = b.view_of()
+    if v.len >= 2 && v[0] == 0x1f && v[1] == 0x8b { return .Some(.TarGz) }
+    if v.len >= 4 && v[0] == 0x28 && v[1] == 0xb5 && v[2] == 0x2f && v[3] == 0xfd { return .Some(.TarZst) }
+    if v.len >= 4 && v[0] == 'P' && v[1] == 'K' && ((v[2] == 3 && v[3] == 4) || (v[2] == 5 && v[3] == 6)) { return .Some(.Zip) }
+    if v.len >= 262 && v[257..262] == std.bytes.of_str("ustar").view_of() { return .Some(.Tar) }
+    .None
+}
+
+/// By the name; for a file that is there (`existing`) also by what is in it.
+pub fn format_of(path: str, existing: bool) -> Format needs { std.sys.Fs } fails { Trouble } {
+    if by_name(path) is .Some(f) { return f }
+    if existing { if by_content(path) is .Some(f) { return f } }
+    fail invalid("cannot detect the archive format of $path; set format")
+}
+
+priv fn Format.packing(f: Format) -> Packing { match f { .TarGz => .Gzip, .TarZst => .Zstd, _ => .Plain } }
+
+/// All that goes in, without the root itself.
+priv fn chosen(p: Policy, root: str, include: Vec<str>, exclude: Vec<str>) -> Vec<Step> needs { Report, std.sys.Fs } fails { Trouble } {
+    let (yes, no) = (Globs.of(include)?, Globs.of(exclude)?)
+    let out: Vec<Step> = []
+    let t = Tree.of(root, .Dir)
+    while t.next() is .Some(s) {
+        if s.rel != "" {
+            if !p.admits(s.path, .Read) { note_skipped(s.path); continue }
+            if no.has_part(s.rel) { continue }
+        }
+        let folder = s.kind is .Dir
+        if folder { t.enter(s) catch { e => fail of_io(s.path, e) } }
+        if s.rel == "" || (!folder && !yes.is_empty() && !yes.has_part(s.rel)) { continue }
+        out.push(s)
+    }
+    if t.unreadable > 0 { warn("sal.archive", "${t.unreadable} names are not UTF-8 and are left out") }
+    out
+}
+
+/// Writes what is held, once that is `least` bytes.
+priv fn flush(fd: std.os.Fd, path: str, mut hold: std.bytes.Bytes, least: u64) needs { std.sys.Fs } fails { Trouble } {
+    if hold.len() == 0 || hold.len() < least { return }
+    std.sys.Fs.write_all(fd, hold) catch { e => fail of_io(path, e) }
+    hold.clear()
+}
+
+/// A file, in parts. It can grow or shrink while it is read: never more than `size` comes out, and too little is an error.
+priv fn each_part(path: str, size: u64, f: ([u8]) -> () fails E) needs { Report, std.sys.Fs } fails { Trouble, E } {
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail of_io(path, e) }
+    defer std.sys.Fs.close_quiet(fd)
+    let buf = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < size {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(size - at, PIECE), mut buf) catch { e => fail of_io(path, e) }
+        if n == 0 { fail conflict("$path became shorter while it was read") }
+        f(buf.view_of()[0..n])?
+        at += n
+        go_on()?
+    }
+}
+
+pub fn pack(p: Policy, dest: str, format: Format, root: str, include: Vec<str>, exclude: Vec<str>, over: bool) -> Packed needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    if !is_dir(root) { fail invalid("$root is not a directory") }
+    if (try Disk.look(dest, true)) is .Ok(_) && !over { fail trouble(.AlreadyExists, "$dest already exists (set overwrite)") }
+    if is_under(dest, root) && dest != root {
+        let rel = if root == "/" { dest[1..dest.len()].clone() } else { dest[root.len() + 1..dest.len()].clone() }
+        if !exclude.contains(rel) { fail invalid("the archive cannot be written inside the directory it archives; add it to exclude") }
+    }
+    let all = chosen(p, root, include, exclude)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dest), .Truncate, 0o666) catch { e => fail of_io(dest, e) }
+    let done: std.Result<Packed, Trouble> = try { if format == .Zip { write_zip(fd, dest, all)? } else { write_tar(fd, dest, format.packing(), all)? } }
+    std.sys.Fs.close_quiet(fd)
+    if done is .Err(_) { let _ = try std.sys.Fs.remove(dest) }
+    done?
+}
+
+priv fn tick(i: u64, total: u64, rel: str) needs { Report } fails { Trouble } { if i % 200 == 0 { go_on()?; Report.progress("add $rel", i, total) } }
+
+priv fn write_zip(fd: std.os.Fd, dest: str, all: Vec<Step>) -> Packed needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let r = Packed {}
+    let z = ZipWriter {}
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    for s in all {
+        let seen = look(s.path, false)?
+        match seen.kind {
+            .Dir => { z.begin("${s.rel}/", 0o040000 | seen.mode, seen.modified, mut out); z.done(mut out); r.dirs += 1 }
+            .Symlink => {
+                let target = std.sys.Fs.read_link(s.path) catch { e => fail of_io(s.path, e) }
+                z.begin(s.rel, 0o120777, seen.modified, mut out)
+                z.add(std.bytes.of_str(target), mut out)
+                z.done(mut out)
+                r.files += 1
+            }
+            .File => {
+                z.begin(s.rel, 0o100000 | seen.mode, seen.modified, mut out)
+                each_part(s.path, seen.len) { b => z.add(b, mut out); flush(fd, dest, mut out, PIECE)? }?
+                z.done(mut out)
+                r.files += 1
+                r.bytes += seen.len
+            }
+            .Other => warn("sal.archive", "${s.path} is no file, folder or link, and is left out"),
+        }
+        flush(fd, dest, mut out, PIECE)?
+        tick(i, all.len(), s.rel)?
+        i += 1
+    }
+    z.finish(mut out)
+    flush(fd, dest, mut out, 0)?
+    r
+}
+
+priv fn no_tar(e: tar.Error) -> Trouble { internal("tar: $e") }
+
+priv fn write_tar(fd: std.os.Fd, dest: str, how: Packing, all: Vec<Step>) -> Packed needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let r = Packed {}
+    let w = tar.Writer.with_options(tar.Options.raw())
+    let pk = Packer.of(how)
+    let out = std.bytes.Bytes.new()
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    for s in all {
+        let seen = look(s.path, false)?
+        let base = tar.Header { path: s.rel.clone(), mode: seen.mode, uid: seen.uid.to_u64(), gid: seen.gid.to_u64(), mtime: seen.modified }
+        match seen.kind {
+            .Dir => { w.write_entry(tar.Header { kind: .Directory, ..base }, [], mut raw) catch { e => fail no_tar(e) }; r.dirs += 1 }
+            .Symlink => {
+                let target = std.sys.Fs.read_link(s.path) catch { e => fail of_io(s.path, e) }
+                w.write_entry(tar.Header { kind: .Symlink, link: target, ..base }, [], mut raw) catch { e => fail no_tar(e) }
+                r.files += 1
+            }
+            .File => {
+                w.begin_entry(tar.Header { size: seen.len, ..base }, mut raw) catch { e => fail no_tar(e) }
+                each_part(s.path, seen.len) { b =>
+                    w.write_data(b, mut raw) catch { e => fail no_tar(e) }
+                    pk.add(raw, mut out)
+                    raw.clear()
+                    flush(fd, dest, mut out, PIECE)?
+                }?
+                w.end_entry(mut raw) catch { e => fail no_tar(e) }
+                r.files += 1
+                r.bytes += seen.len
+            }
+            .Other => warn("sal.archive", "${s.path} is no file, folder or link, and is left out"),
+        }
+        pk.add(raw, mut out)
+        raw.clear()
+        flush(fd, dest, mut out, PIECE)?
+        tick(i, all.len(), s.rel)?
+        i += 1
+    }
+    w.finish(mut raw) catch { e => fail no_tar(e) }
+    pk.add(raw, mut out)
+    pk.finish(mut out)
+    flush(fd, dest, mut out, 0)?
+    r
+}
+
+priv fn escapes(name: str) -> Trouble { invalid("refused entry $name (escapes the destination)") }
+
+/// The place of a name below the folder, without its first `strip` folders. None: nothing is left of it.
+pub fn safe_name(name: str, strip: u64) -> Option<str> fails { Trouble } {
+    if name.starts_with("/") { fail escapes(name) }
+    let parts: Vec<str> = []
+    let skipped: u64 = 0
+    for p in name.split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { fail escapes(name) }
+        if skipped < strip { skipped += 1 } else { parts.push(p.clone()) }
+    }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, "/")) }
+}
+
+/// Whether a link at `rel` that points to `target` stays below the folder, by its text alone.
+pub fn link_stays(rel: str, target: str) -> bool {
+    if target.starts_with("/") { return false }
+    let depth: i64 = rel.split("/").len().to_i64() - 1
+    for p in target.split("/") {
+        if p == "" || p == "." { continue }
+        depth += if p == ".." { -1 } else { 1 }
+        if depth < 0 { return false }
+    }
+    true
+}
+
+/// The folder that an archive is unpacked in. Links are made at the very end, so nothing can be written through them.
+priv struct Unpacking { priv dest: str, priv root: str, priv policy: Policy, priv over: bool, priv links: Vec<(str, str)> = [], priv r: Packed = Packed {} }
+
+priv fn Unpacking.stays(x: Unpacking, path: str) -> bool needs { std.sys.Fs } { let real = leads_to(path); is_under(real, x.root) && x.policy.admits(real, .Write) }
+priv fn Unpacking.may(x: Unpacking, path: str, rel: str) needs { std.sys.Fs } fails { Trouble } {
+    let real = leads_to(path)
+    if !is_under(real, x.root) { fail escapes(rel) }
+    x.policy.judge(real, .Write)?
+}
+priv fn Unpacking.folder(x: Unpacking, rel: str) needs { Disk, std.sys.Fs } fails { Trouble } { let at = below(x.dest, rel); x.may(at, rel)?; make_dirs(at)? }
+
+/// Makes room for a new file, and says where.
+priv fn Unpacking.slot(x: Unpacking, rel: str) -> str needs { Disk, std.sys.Fs } fails { Trouble } {
+    let up = folder_of(rel)
+    if up != "" { x.folder(up)? } else { x.may(x.dest, rel)? }
+    let at = below(x.dest, rel)
+    if (try Disk.look(at, false)) is .Ok(s) {
+        if !x.over { fail trouble(.AlreadyExists, "$at already exists (set overwrite)") }
+        if s.kind is .Dir { fail conflict("$at is a directory") }
+        std.sys.Fs.remove(at) catch { e => fail of_io(at, e) }
+    }
+    at
+}
+
+priv fn Unpacking.link(mut x: Unpacking, rel: str, target: str) fails { Trouble } {
+    if !link_stays(rel, target) { fail invalid("refused link $rel -> $target (points outside the destination)") }
+    x.links.push((rel.clone(), target.clone()))
+}
+
+priv fn Unpacking.hard_link(mut x: Unpacking, rel: str, from: str) needs { Disk, std.sys.Fs } fails { Trouble } {
+    let src = below(x.dest, from)
+    let good = x.stays(src) && (if (try Disk.look(src, false)) is .Ok(s) { s.kind is .File } else { false })
+    if !good { fail invalid("refused hard link $rel -> $from (not a file inside the destination)") }
+    let at = x.slot(rel)?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(src), std.path.OsPath.from_str(at)) catch { e => fail of_io(at, e) }
+    x.r.files += 1
+}
+
+priv fn Unpacking.finish(mut x: Unpacking) needs { Disk, std.sys.Fs } fails { Trouble } {
+    let made: Vec<(str, str)> = []
+    let done = try {
+        for (rel, target) in x.links {
+            let at = x.slot(rel)?
+            std.sys.Fs.symlink(target, at) catch { e => fail of_io(at, e) }
+            made.push((rel.clone(), at))
+        }
+        // Each of them stays inside by its own text; together they could still lead out.
+        for (rel, at) in made { if !x.stays(at) { fail invalid("refused link $rel (leads outside the destination through other links)") } }
+    }
+    if done is .Err(_) { for (_, at) in made { let _ = try std.sys.Fs.remove(at) } }
+    done?
+    x.r.files += made.len()
+}
+
+/// Rights and time of a file that is written.
+priv fn settle(at: str, mode: Option<u32>, modified: Option<i64>) needs { Disk, std.sys.Fs } {
+    if mode is .Some(m) { let _ = try Disk.set_mode(at, m & 0o7777) }
+    if modified is .Some(t) { let _ = try std.sys.Fs.set_times(at, .Omit, .At { value: std.time.Timestamp { ns: t * 1000000000 } }) }
+}
+
+pub fn unpack(p: Policy, src: str, format: Format, dest: str, strip: u64, over: bool) -> Packed needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    make_dirs(dest)?
+    let x = Unpacking { dest: dest.clone(), root: leads_to(dest), policy: p.clone(), over }
+    if format == .Zip { unpack_zip(src, strip, mut x)? } else { unpack_tar(src, format, strip, mut x)? }
+    x.finish()?
+    x.r
+}
+
+priv fn open_zip(src: str) -> (std.os.Fd, Vec<ZipEntry>) needs { Disk, std.sys.Fs } fails { Trouble } {
+    let size = look(src, true)?.len
+    let fd = std.sys.Fs.open(src, .Read) catch { e => fail of_io(src, e) }
+    let all = zip_entries(fd, size) catch { c => { std.sys.Fs.close_quiet(fd); fail invalid("not a zip archive: ${c.why}") } }
+    (fd, all)
+}
+
+priv fn unpack_zip(src: str, strip: u64, mut x: Unpacking) needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let (fd, all) = open_zip(src)?
+    defer std.sys.Fs.close_quiet(fd)
+    let i: u64 = 0
+    for e in all {
+        go_on()?
+        let .Some(rel) = safe_name(e.path, strip)? else { continue }
+        if e.is_dir() { x.folder(rel)?; x.r.dirs += 1; continue }
+        if e.is_link() {
+            if e.size > 4096 { fail invalid("refused link $rel: its target is too long") }
+            let target = std.bytes.Bytes.new()
+            zip_read(fd, e) { b => target.push_bytes(b) } catch { c => fail invalid("corrupt archive: ${c.why}") }
+            x.link(rel, std.text.from_utf8_lossy(target))?
+            continue
+        }
+        let at = x.slot(rel)?
+        let to = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .CreateNew, 0o666) catch { y => fail of_io(at, y) }
+        let done = try { put_zip(fd, e, to, at)? }
+        std.sys.Fs.close_quiet(to)
+        done?
+        settle(at, if e.mode == 0 { .None } else { .Some(e.mode) }, .None)
+        x.r.files += 1
+        x.r.bytes += e.size
+        tick(i, all.len(), rel)?
+        i += 1
+    }
+}
+
+priv fn put_zip(fd: std.os.Fd, e: ZipEntry, to: std.os.Fd, at: str) needs { Report, std.sys.Fs } fails { Trouble } {
+    let bad: Option<Trouble> = .None
+    zip_read(fd, e) { b => if bad is .None { if Report.is_cancelled() { bad = .Some(cancelled()) } else { std.sys.Fs.write_all(to, b) catch { y => bad = .Some(of_io(at, y)) } } } } catch { c => fail invalid("corrupt archive: ${c.why}") }
+    if bad is .Some(t) { fail t }
+}
+
+/// A tar file that is read, whatever it is packed with.
+priv struct TarSource { priv filter: TarFilter = TarFilter {}, priv entries: u64 = 0, priv u: Unpacker, priv reader: tar.Reader, priv at: u64 = 0, priv over: bool = false, priv rest: std.bytes.Bytes = std.bytes.Bytes.new(), priv from: u64 = 0 }
+
+priv fn broken(why: str) -> Trouble { invalid("corrupt archive: $why") }
+
+/// Gives the reader more to read.
+priv fn TarSource.more(mut t: TarSource, fd: std.os.Fd, src: str) needs { std.sys.Fs } fails { Trouble } {
+    let out: Vec<u8> = []
+    while out.is_empty() {
+        if t.over {
+            let end = t.u.finish(mut out) catch { c => fail broken(c.why) }
+            if end && out.is_empty() { t.filter.rest(mut out); t.reader.push(out); t.reader.finish(); return }
+            continue
+        }
+        if t.from >= t.rest.len() {
+            // First what is still waiting inside, then new input.
+            let _ = t.u.add([], mut out) catch { c => fail broken(c.why) }
+            if !out.is_empty() { break }
+            t.rest.clear()
+            t.from = 0
+            let n = std.sys.Fs.read_at(fd, t.at, 262144, mut t.rest) catch { e => fail of_io(src, e) }
+            if n == 0 { t.over = true; continue }
+            t.at += n
+        }
+        t.from += t.u.add(t.rest.view_of()[t.from..t.rest.len()], mut out) catch { c => fail broken(c.why) }
+    }
+    let clean: Vec<u8> = []
+    t.filter.pass(out, mut clean)
+    t.reader.push(clean)
+}
+
+/// The entry that came last is a pipe or a device.
+priv fn TarSource.is_odd(t: TarSource) -> bool { t.entries > 0 && t.filter.is_odd(t.entries - 1) }
+
+/// The next step that says something.
+priv fn TarSource.next(mut t: TarSource, fd: std.os.Fd, src: str) -> tar.Step needs { std.sys.Fs } fails { Trouble } {
+    while true {
+        let s = t.reader.next() catch { e => fail broken("$e") }
+        if s is .NeedMore { t.more(fd, src)?; continue }
+        if s is .Entry { .. } { t.entries += 1 }
+        return s
+    }
+    .End
+}
+
+priv fn TarSource.open(format: Format) -> TarSource { TarSource { u: Unpacker.of(format.packing()), reader: tar.Reader.with_options(tar.Options.raw()) } }
+
+priv fn unpack_tar(src: str, format: Format, strip: u64, mut x: Unpacking) needs { Report, Disk, std.sys.Fs } fails { Trouble } {
+    let fd = std.sys.Fs.open(src, .Read) catch { e => fail of_io(src, e) }
+    defer std.sys.Fs.close_quiet(fd)
+    let t = TarSource.open(format)
+    let i: u64 = 0
+    while true {
+        go_on()?
+        let h = match t.next(fd, src)? { .Entry { header } => header, .End => break, _ => continue }
+        let .Some(rel) = safe_name(h.path, strip)? else { continue }
+        if t.is_odd() { warn("sal.archive", "$rel is a pipe or a device, and is left out"); continue }
+        match h.kind {
+            .Directory => { x.folder(rel)?; x.r.dirs += 1 }
+            .Symlink => x.link(rel, h.link)?,
+            .Hardlink => { let from = safe_name(h.link, strip)? ?? fail escapes(rel); x.hard_link(rel, from)? }
+            .Regular => {
+                let at = x.slot(rel)?
+                let to = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .CreateNew, 0o666) catch { e => fail of_io(at, e) }
+                let done = try { put_tar(mut t, fd, src, to, at)? }
+                std.sys.Fs.close_quiet(to)
+                x.r.bytes += done?
+                settle(at, .Some(h.mode), .Some(h.mtime))
+                x.r.files += 1
+            }
+        }
+        tick(i, 0, rel)?
+        i += 1
+    }
+}
+
+priv fn put_tar(mut t: TarSource, fd: std.os.Fd, src: str, to: std.os.Fd, dest: str) -> u64 needs { Report, std.sys.Fs } fails { Trouble } {
+    let n: u64 = 0
+    while true {
+        match t.next(fd, src)? {
+            .Data { at, len } => { std.sys.Fs.write_all(to, t.reader.buffer()[at..at + len]) catch { e => fail of_io(dest, e) }; n += len; go_on()? }
+            _ => break,
+        }
+    }
+    n
+}
+
+pub fn members(src: str, format: Format, limit: u64) -> Vec<Member> needs { Disk, std.sys.Fs } fails { Trouble } {
+    let out: Vec<Member> = []
+    if format == .Zip {
+        let (fd, all) = open_zip(src)?
+        std.sys.Fs.close_quiet(fd)
+        for e in all {
+            if out.len() >= limit { break }
+            out.push(Member { path: e.path.clone(), kind: if e.is_dir() { .Dir } else if e.is_link() { .Symlink } else { .File }, size: e.size, mode: e.mode & 0o7777 })
+        }
+        return out
+    }
+    let fd = std.sys.Fs.open(src, .Read) catch { e => fail of_io(src, e) }
+    defer std.sys.Fs.close_quiet(fd)
+    let t = TarSource.open(format)
+    while out.len() < limit {
+        match t.next(fd, src)? {
+            .Entry { header } => out.push(Member { path: header.path.clone(), kind: if t.is_odd() { .Other } else { match header.kind { .Regular => .File, .Directory => .Dir, .Symlink => .Symlink, .Hardlink => .Other } }, size: header.size, mode: header.mode & 0o7777, modified: .Some(header.mtime) }),
+            .End => break,
+            _ => (),
+        }
+    }
+    out
+}

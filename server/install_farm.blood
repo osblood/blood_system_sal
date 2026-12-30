@@ -1,0 +1,105 @@
+/// The build farm: which builds it has of a repo. It is another Hero, and only hero_router reaches it: its socket is asked.
+namespace sal.install
+
+/// A repo without its owner is tried with these, in this order.
+priv const OWNERS: Vec<str> = ["lhumina_code", "geomind_code"]
+priv const FARM: str = "HERO_BUILD_FARM"
+pub const BUILD_POOL: str = "hero_builds"
+
+pub fn channel_of(given: Option<str>) -> str { let c = (given.clone() ?? "").trim().clone(); if c == "" { "development" } else { c } }
+
+priv fn without_git(repo: str) -> str { let r = repo.trim().clone(); while r.ends_with(".git") { r = r[0..r.len() - 4].clone() }; r }
+pub fn bare(repo: str) -> str { let parts = without_git(repo).split("/"); parts[parts.len() - 1].clone() }
+
+/// The repos that a name can mean.
+pub fn candidates(repo: str) -> Vec<str> { let r = without_git(repo); if r.contains("/") { [r] } else { ["$o/$r" for o in OWNERS] } }
+
+/// What runs on this machine, the best first: a static program before one that needs the libraries of the system.
+pub fn platforms() -> Vec<str> { match std.os.host_cpu() { .Aarch64 => ["linux-musl-arm64", "linux-arm64"], _ => ["linux-musl-x86_64", "linux-x86_64"] } }
+
+/// The router key of the first orchestrator in the setting.
+pub fn first_key(setting: str) -> str fails { machine.Trouble } {
+    let first = ""
+    for part in setting.split(",") {
+        let k = part.trim().clone()
+        if k == "" { continue }
+        let hex = k.len() == 64
+        for b in std.bytes.of_str(k) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { hex = false } }
+        if !hex { fail unreachable("$FARM: `$k` is not a 64-hex router key") }
+        if first == "" { first = k.lower() }
+    }
+    if first == "" { fail unreachable("$FARM is not set: this machine knows no build farm") }
+    first
+}
+
+pub fn unreachable(message: str) -> machine.Trouble { machine.trouble(.DependencyUnavailable, message) }
+
+/// hero_router on its socket, for what it hands on over HTTP.
+pub fn router() -> sal.container.Conn needs { machine.Places, std.sys.Clock } { sal.container.Conn { socket: "${machine.Places.all().sockets}/local/hero_router/rpc.sock", until: sal.container.clock_ms() + 120000 } }
+
+priv const LOOKUP: str = "hero_build_master build.build_lookup on the farm"
+
+@derive(std.Json) priv struct Query { priv repo: str = "", priv commit: str = "", priv branch: str = "", priv base: str = "", priv profile: str = "", priv platform: str = "", priv drop: str = "", priv tag: str = "" }
+
+/// One build, with what we want to know of it.
+@derive(std.Json) pub struct FarmReport { pub platform: str = "", pub drop: str = "" }
+@derive(std.Json) pub struct FarmRequest { pub repo: str = "", pub commit: str = "", pub profile: str = "" }
+@derive(std.Json) pub struct FarmBuild { pub sid: str = "", pub request: FarmRequest = FarmRequest {}, pub tags: Vec<str> = [], pub install_reports: Vec<FarmReport> = [] }
+
+/// The builds in an answer. One that cannot be read counts as none.
+pub fn builds_in(answer: str) -> Vec<FarmBuild> fails { machine.Trouble } {
+    let v = std.json.Value.parse(answer) catch { _ => fail unreachable("$LOOKUP: bad answer") }
+    if v.get_view("error") is .Some(e) { if e.get_view("message") is .Some(m) { fail unreachable("$LOOKUP: ${m.as_str() ?? "no reason"}") } }
+    let .Some(all) = v.get_view("result") else { fail unreachable("$LOOKUP: bad answer") }
+    let out: Vec<FarmBuild> = []
+    if all.to_owned() is .List { items } { for n in 0..items.len() { let i = items[n].clone(); let b: Option<FarmBuild> = try std.json.decode<FarmBuild>(std.json.encode(i)); if b is .Some(x) { out.push(x) } } }
+    out
+}
+
+priv fn look_up(repo: str, tag: str) -> Vec<FarmBuild> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let key = first_key(setting(FARM)?)?
+    let ask = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"build_lookup\",\"params\":{\"req\":${std.json.encode(Query { repo: repo.clone(), tag: tag.clone() })}}}"
+    let a = router().collect("POST", "/$key/hero_build_master/api/build/rpc", [("Content-Type", "application/json")], .Json(ask)) catch { t => fail unreachable("$LOOKUP: ${t.message}") }
+    let text = std.text.from_utf8_lossy(a.body.view_of())
+    if a.status != 200 { fail unreachable("$LOOKUP: HTTP ${a.status}: ${machine.cut(text.trim(), 200)}") }
+    builds_in(text)?
+}
+
+/// One build for one platform.
+@derive(std.Eq, std.Show)
+pub struct Offer { pub sid: str, pub repo: str, pub commit: str, pub platform: str, pub report: str }
+
+priv fn report_for(b: FarmBuild, platform: str) -> str { for r in b.install_reports { if r.platform == platform && r.drop.trim() != "" { return r.drop.trim().clone() } }; "" }
+
+/// Of the builds that hold the tag, the one that serves each platform: the first release build, else the first at all.
+pub fn serving(all: Vec<FarmBuild>, repo: str, tag: str, wanted: Vec<str>) -> Vec<Offer> {
+    let holding = [b.clone() for b in all if b.request.repo == repo && holds(b.tags, tag)]
+    let out: Vec<Offer> = []
+    for p in wanted {
+        let best: Option<Offer> = .None
+        let is_release = false
+        for b in holding {
+            let drop = report_for(b, p)
+            if drop == "" || is_release || (best is .Some(_) && b.request.profile != "release") { continue }
+            is_release = b.request.profile == "release"
+            best = .Some(Offer { sid: b.sid.clone(), repo: b.request.repo.clone(), commit: b.request.commit.clone(), platform: p.clone(), report: drop })
+        }
+        if best is .Some(o) { out.push(o.clone()) }
+    }
+    out
+}
+priv fn holds(tags: Vec<str>, tag: str) -> bool { for t in tags { if t.ends_with(tag) { return true } }; false }
+
+/// The builds of `owner/repo` that the farm serves on the channel for this machine, the best platform first.
+pub fn offers(repo: str, channel: str) -> Vec<Offer> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let tag = "latest-$channel"
+    serving(look_up(repo, tag)?, repo, tag, platforms())
+}
+
+pub fn latest(repo: str, channel: str) -> Vec<ReleaseBuild> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    for name in candidates(repo) {
+        let all = offers(name, channel)?
+        if !all.is_empty() { return [ReleaseBuild { repo: name.clone(), commit: o.commit.clone(), platform: o.platform.clone(), report: o.report.clone(), sid: o.sid.clone() } for o in all] }
+    }
+    []
+}

@@ -1,0 +1,80 @@
+/// What there is: the accounts and groups of the machine, the Hero users with their limits, and whether this host is ready
+/// for them.
+namespace sal.user
+
+/// All accounts or groups, also those of a directory service: `getent` asks where the system itself asks.
+priv fn database(name: str) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { provide { machine.Report.Quiet } { probe_text(["getent", name.clone()]) } }
+
+pub fn all_os_users() -> Vec<OsUser> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { os_users(database("passwd"), groups_in(database("group"))) }
+pub fn all_os_groups() -> Vec<OsGroup> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { os_groups(database("passwd"), groups_in(database("group"))) }
+
+pub fn myself() -> OsUser needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let uid = std.os.current_euid() ?? 0
+    for u in all_os_users() { if u.uid == uid { return u.clone() } }
+    fail machine.missing("uid $uid has no passwd entry")
+}
+
+/// The account as the system knows it.
+pub fn account_named(name: str) -> Option<Account> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let .Some(o) = probe(["getent", "passwd", name.clone()]) else { fail machine.internal("cannot look up the account $name") }
+    let all = accounts_in(o.stdout())
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+pub fn exists(name: str) -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { probe_ok(["id", name.clone()]) }
+
+/// Before an account is changed or removed: it must be a Hero user, and not ourselves. One that is not there is fine.
+pub fn refuse_unmanaged(name: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let .Some(a) = account_named(name)? else { return }
+    let why = untouchable(a, std.os.current_euid() ?? 0)
+    if why != "" { fail machine.trouble(.Forbidden, "refusing to change account $name: $why") }
+}
+
+priv const MYCELIUM: Vec<str> = ["MYCELIUM_BRIDGE", "MYCELIUM_IPV6_ADDRESS"]
+
+priv fn info_of(a: Account) -> HeroUserInfo needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } {
+    let said = settings_of(a.home, MYCELIUM)
+    let (bridge, address) = (said[0].clone(), said[1].clone())
+    let live = bridge != "" && probe_ok(show_link(bridge))
+    let issues: Vec<str> = []
+    if bridge != "" && !live { issues.push("bridge $bridge is down") }
+    if address != "" && !(live && probe_text(ip(["addr", "show", "dev", bridge.clone()])).contains(address)) { issues.push("mycelium address $address is not live") }
+    HeroUserInfo {
+        name: a.name.clone(), uid: a.uid, home: a.home.clone(), memory_limit: limit_now(a.name, "memory.max"), cpu_limit: limit_now(a.name, "cpu.max"),
+        netns: if bridge == "" { .None } else { .Some(netns_of(a.name)) }, mycelium_addr: if address == "" { .None } else { .Some(address.clone()) },
+        healthy: issues.is_empty(), issues,
+    }
+}
+
+priv const PASSWD: str = "/etc/passwd"
+pub fn passwd() -> str needs { std.sys.Fs } fails { machine.Trouble } { std.sys.Fs.read_text(PASSWD) catch { _ => fail machine.internal("read $PASSWD: it cannot be read") } }
+
+pub fn hero_users() -> Vec<HeroUserInfo> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } fails { machine.Trouble } {
+    let out: Vec<HeroUserInfo> = []
+    for a in people_in(passwd()?) { out.push(info_of(a)) }
+    out
+}
+
+pub fn hero_user(name: str) -> HeroUserInfo needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } fails { machine.Trouble } {
+    for u in hero_users()? { if u.name == name { return u.clone() } }
+    fail machine.missing("no Hero user $name")
+}
+
+priv fn forwards_ipv6() -> bool needs { std.sys.Fs } { read_word("/proc/sys/net/ipv6/conf/all/forwarding") == "1" }
+
+pub fn host_report() -> HostReport needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let all: Vec<(str, bool)> = [("cgroup v2 active", has_cgroup_v2()), ("/etc/hero exists", is_there("/etc/hero")), ("driver account exists", exists("driver")), ("IPv6 forwarding enabled", forwards_ipv6())]
+    let r = HostReport { ok: true }
+    for (what, ok) in all { r.checks.push(what.clone()); if !ok { r.problems.push(what.clone()); r.ok = false } }
+    r
+}
+
+/// Makes this machine ready for Hero users. What is there already stays.
+pub fn prepare_host() -> HostReport needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if !has_cgroup_v2() { fail machine.internal("cgroup v2 is not active on this host") }
+    must("mkdir /etc/hero", make_folder("/etc/hero"))?
+    if !forwards_ipv6() {
+        must("sysctl ipv6 forwarding", sysctl("net.ipv6.conf.all.forwarding=1"))?
+        write_as_root("/etc/sysctl.d/99-hero-ipv6-forward.conf", "net.ipv6.conf.all.forwarding = 1\n")?
+    }
+    host_report()
+}

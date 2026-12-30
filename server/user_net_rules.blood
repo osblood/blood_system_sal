@@ -1,0 +1,142 @@
+/// The network of one Hero user, as text: the names, the addresses, the commands, and what `ip` answers.
+///
+/// ```text
+/// server:  br-<user> (gateway <prefix>fe/64) ── vh-<user> ══ eth0 (<prefix>1/64) in the namespace hero-<user>
+/// ra:      the network card of the host ── a macvlan with an address of its own, as eth0 in hero-<user>
+/// ```
+namespace sal.user
+
+/// The kernel takes 15 letters for a device.
+priv fn short(prefix: str, name: str) -> str { "$prefix${name[0..std.num.min(name.len(), 12)]}" }
+pub fn bridge_of(name: str) -> str { short("br-", name) }
+pub fn veth_of(name: str) -> str { short("vh-", name) }
+pub fn macvlan_of(name: str) -> str { short("mv-", name) }
+pub fn netns_of(name: str) -> str { "hero-$name" }
+
+/// The resolver of the host listens on an address that a namespace does not have.
+pub const RESOLVERS: str = "nameserver 1.1.1.1\nnameserver 8.8.8.8\n"
+pub fn netns_folder(ns: str) -> str { "/etc/netns/$ns" }
+
+pub fn ip(args: Vec<str>) -> Vec<str> { let out: Vec<str> = ["ip"]; out.append_cloned(args); out }
+/// The same command inside the namespace.
+pub fn inside(ns: str, argv: Vec<str>) -> Vec<str> { let out: Vec<str> = ["ip", "netns", "exec", ns.clone()]; out.append_cloned(argv); out }
+pub fn add_netns(ns: str) -> Vec<str> { ip(["netns", "add", ns.clone()]) }
+pub fn delete_netns(ns: str) -> Vec<str> { ip(["netns", "del", ns.clone()]) }
+pub fn show_link(device: str) -> Vec<str> { ip(["link", "show", device.clone()]) }
+pub fn delete_link(device: str) -> Vec<str> { ip(["link", "delete", device.clone()]) }
+pub fn link_up(device: str) -> Vec<str> { ip(["link", "set", device.clone(), "up"]) }
+pub fn add_veth(veth: str, ns: str) -> Vec<str> { ip(["link", "add", veth.clone(), "type", "veth", "peer", "name", "eth0", "netns", ns.clone()]) }
+pub fn put_on_bridge(veth: str, bridge: str) -> Vec<str> { ip(["link", "set", veth.clone(), "master", bridge.clone()]) }
+pub fn add_macvlan(device: str, uplink: str, mac: str) -> Vec<str> { ip(["link", "add", "link", uplink.clone(), "name", device.clone(), "address", mac.clone(), "type", "macvlan", "mode", "bridge"]) }
+pub fn move_link(device: str, ns: str) -> Vec<str> { ip(["link", "set", device.clone(), "netns", ns.clone()]) }
+pub fn rename_link(device: str, name: str) -> Vec<str> { ip(["link", "set", device.clone(), "name", name.clone()]) }
+pub fn add_ipv6(address: str, device: str) -> Vec<str> { ip(["-6", "addr", "add", address.clone(), "dev", device.clone()]) }
+pub fn route_ipv6(gateway: str) -> Vec<str> { ip(["-6", "route", "add", "default", "via", gateway.clone()]) }
+pub fn add_ipv4(address: str, device: str) -> Vec<str> { ip(["addr", "add", "$address/30", "dev", device.clone()]) }
+pub fn route_ipv4(gateway: str) -> Vec<str> { ip(["route", "add", "default", "via", gateway.clone()]) }
+
+/// `act`: `-C` looks for the rule, `-A` adds it, `-D` removes it.
+pub fn masquerade(act: str, net: str) -> Vec<str> { ["iptables", "-t", "nat", act.clone(), "POSTROUTING", "-s", net.clone(), "!", "-d", net.clone(), "-j", "MASQUERADE"] }
+/// `way`: `-i` what comes from the bridge, `-o` what goes to it. A firewall that forwards nothing would stop both.
+pub fn forward(act: str, way: str, bridge: str) -> Vec<str> { ["iptables", act.clone(), "FORWARD", way.clone(), bridge.clone(), "-j", "ACCEPT"] }
+
+/// The way out to IPv4: a net of four addresses for each user.
+pub struct Egress { pub net: str, pub host: str, pub user: str }
+
+/// The part of `prefix` that is the number of the user: `573:6d31:fcf:3f8c:<slot>::`.
+pub fn egress_of(prefix: str) -> Egress fails { machine.Trouble } {
+    let parts = prefix.split(":")
+    let base = (if parts.len() > 4 { number_from_hex(parts[4]) } else { 0 }) * 4
+    if base >= 65536 { fail machine.internal("mycelium slot of $prefix is too large for the IPv4 egress range") }
+    let (a, b) = (base / 256, base % 256)
+    Egress { net: "10.231.$a.$b/30", host: "10.231.$a.${b + 1}", user: "10.231.$a.${b + 2}" }
+}
+
+/// The net of a user back from what `ip addr` shows of the bridge: for the undoing no prefix is needed.
+pub fn egress_on(shown: str) -> Option<str> {
+    for w in std.text.split_whitespace(shown) {
+        if !w.starts_with("10.231.") || !w.ends_with("/30") { continue }
+        let address = w[0..w.len() - 3].clone()
+        let dot = address.rfind(".") catch { _ => return .None }
+        let .Some(last) = whole(address[dot + 1..address.len()].clone()) else { return .None }
+        return if last == 0 { .None } else { .Some("${address[0..dot]}.${last - 1}/30") }
+    }
+    .None
+}
+
+/// 0 when it is no such number.
+pub fn number_from_hex(s: str) -> u64 { std.num.parse_u64_radix(s, 16) catch { _ => 0 } }
+
+/// `400:abc:def` of `400:abc:def::/48`.
+pub fn prefix_of(subnet: str) -> str { subnet.split("::")[0].clone() }
+/// The number of a user in an address of this node, and 0 for any other.
+pub fn slot_in(prefix: str, address: str) -> u64 { if address.starts_with("$prefix:") { number_from_hex(address[prefix.len() + 1..address.len()].clone().split(":")[0]) } else { 0 } }
+/// The first number that nobody has.
+pub fn free_slot(taken: Vec<u64>) -> u64 { let n: u64 = 1; while taken.contains(n) { n += 1 }; n }
+pub fn slot_prefix(prefix: str, slot: u64) -> str { "$prefix:${hex_of(slot)}::" }
+
+/// The address behind a word in what `ip` shows, without its length.
+pub fn address_after(word: str, shown: str) -> Option<str> {
+    let w = std.text.split_whitespace(shown)
+    for i in 0..w.len() { if w[i] == word { return if i + 1 < w.len() { .Some(w[i + 1].split("/")[0].clone()) } else { .None } } }
+    .None
+}
+
+/// All addresses in what `ip -6 addr` shows.
+pub fn addresses_in(shown: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in shown.lines() { if l.trim().starts_with("inet6 ") && address_after("inet6", l) is .Some(a) { out.push(a) } }
+    out
+}
+
+pub fn has_netns(shown: str, ns: str) -> bool {
+    for l in shown.lines() { let w = std.text.split_whitespace(l); if !w.is_empty() && w[0] == ns { return true } }
+    false
+}
+
+/// On which bridge a device is, out of the JSON of `ip`.
+pub fn master_in(shown: str) -> str {
+    let c = std.json.Cursor.new(std.bytes.of_str(shown))
+    let m: Option<str> = .None
+    try { m = c.index(0)?.opt_str("master")? } catch { _ => () }
+    m ?? ""
+}
+
+/// An address that is always the same for one user on one machine: of a hash, for two machines on one network can have a user
+/// of the same name. The bits of the first byte say that no maker gave it out, and that it is for one receiver.
+pub fn mac_of(host: str, name: str) -> str {
+    let h = std.hash.blake3(std.bytes.of_str(if host == "" { name.clone() } else { "$host\0$name" }))
+    let first: Vec<u8> = [(h[0] & 0xfc) | 2]
+    let out = ""
+    std.enc.push_hex(mut out, first, 1)
+    for i in 1..6 { let b: Vec<u8> = [h[i]]; out.push(":"); std.enc.push_hex(mut out, b, 1) }
+    out
+}
+
+/// The first half of an address, as its shortest text. It is read and not cut: `2a02:1810::5` has no four parts.
+pub fn net_of(address: str) -> str {
+    let a = std.sys.Ipv6Addr.parse(address) catch { _ => return "$address::" }
+    std.sys.Ipv6Addr { hi: a.hi, lo: 0 }.text()
+}
+
+/// The nets of 64 bits that `ip -6 route` shows.
+pub fn nets_in(routes: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in routes.lines() { let w = std.text.split_whitespace(l); if !w.is_empty() && w[0].ends_with("/64") { out.push(net_of(w[0][0..w[0].len() - 3].clone())) } }
+    out
+}
+
+/// The net that a router of the network gives to `device`: seen at a mark on its address, or, for not every kernel writes
+/// that, at the route that came with it.
+pub fn announced_net(device: str, addresses: str, routes: str) -> str fails { machine.Trouble } {
+    let nets = nets_in(routes)
+    let (any, by_route): (bool, Option<str>) = (false, .None)
+    for l in addresses.lines() {
+        let .Some(a) = address_after("inet6", l) else { continue }
+        any = true
+        if l.contains("proto kernel_ra") { return net_of(a) }
+        if by_route is .None && nets.contains(net_of(a)) { by_route = .Some(net_of(a)) }
+    }
+    if !any { fail machine.internal("interface '$device' has no global IPv6 address — this host's network does not deliver an SLAAC/RA prefix on this interface. Use --mycelium-mode=server (a local mycelium daemon) instead.") }
+    by_route ?? fail machine.internal("interface '$device' has a global IPv6 address but it was not assigned by Router Advertisement (no 'proto kernel_ra' address found) — this host's network does not advertise a mycelium prefix by RA. Use --mycelium-mode=server instead.")
+}

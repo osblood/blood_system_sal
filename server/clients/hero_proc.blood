@@ -1,0 +1,648 @@
+/// The calls to hero_proc that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace sal.hero_proc
+
+/// plan=read-only; yolo=auto-approve
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiApproval {
+    Plan,
+    Yolo,
+}
+
+/// chat=no tools; agent=tool loop in dir
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum AiMode {
+    Chat,
+    Agent,
+}
+
+/// extra settings when interpreter is "ai" (herox)
+@derive(rpcbin.Wire, std.Json)
+pub struct AiOptions {
+    /// herox --agent
+    pub persona: std.Option<str> = .None,
+    /// herox --aiconfig; ?=hero_agent default
+    pub aiconfig: std.Option<str> = .None,
+    /// ?=chat
+    pub mode: std.Option<AiMode> = .None,
+    /// agent only; ?=plan
+    pub approval: std.Option<AiApproval> = .None,
+}
+
+/// after=ordering; requires=must succeed
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum DepType {
+    After,
+    Requires,
+}
+
+/// embedded in Job, Service.processes, Schedule.job
+@derive(rpcbin.Wire, std.Json)
+pub struct ExecSpec {
+    /// unique within run/service
+    pub name: str = "",
+    /// body, argv (exec), or prompt (ai); unused by ssh_copy/ssh_tunnel
+    pub script: str = "",
+    pub interpreter: Interpreter,
+    /// ""=server default (ssh: login dir)
+    pub dir: str = "",
+    /// outranks stored secrets
+    pub env: std.Map<str, str> = std.Map.new(),
+    pub args: std.Option<std.Map<str, str>> = .None,
+    /// outranked by stored secrets
+    pub env_defaults: std.Option<std.Map<str, str>> = .None,
+    /// ms; 0=∞
+    pub timeout_ms: u64 = 0,
+    /// within run
+    pub depends_on: std.Vec<JobDep> = [],
+    pub tags: std.Vec<str> = [],
+    pub description: str = "",
+    /// ="SIGTERM"
+    pub stop_signal: str = "",
+    /// ms before SIGKILL, =10000
+    pub stop_timeout_ms: u64 = 0,
+    /// ?=no retries
+    pub retry_policy: std.Option<RetryPolicy> = .None,
+    /// local only
+    pub health_checks: std.Vec<HealthCheck> = [],
+    /// local only
+    pub kill_other: std.Option<KillOther> = .None,
+    /// 0 debug..5 error, =5
+    pub log_level_max: u8 = 0,
+    pub tty: bool = false,
+    /// true=service process; false=one-shot
+    pub is_process: bool = false,
+    /// local only: 1 active per name
+    pub singleton: bool = false,
+    /// ?=local
+    pub target: std.Option<ExecTarget> = .None,
+    /// ssh target only
+    pub ssh_copy: std.Option<SshCopy> = .None,
+    /// ssh target only
+    pub ssh_tunnel: std.Option<SshTunnel> = .None,
+    /// interpreter="ai" only
+    pub ai: std.Option<AiOptions> = .None,
+}
+
+/// only fields for selected kind apply
+@derive(rpcbin.Wire, std.Json)
+pub struct ExecTarget {
+    pub kind: ExecTargetKind,
+    /// router: node name in mycelium.remote_list
+    pub node: std.Option<str> = .None,
+    /// ssh host
+    pub host: std.Option<str> = .None,
+    /// ssh; ?=22
+    pub port: std.Option<u16> = .None,
+    /// ssh; ?="root"
+    pub user: std.Option<str> = .None,
+    /// ssh key name; ?=default key
+    pub ssh_key: std.Option<str> = .None,
+}
+
+/// where a process runs: local, via ssh, or on a remote node through the router
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ExecTargetKind {
+    Local,
+    Ssh,
+    Router,
+}
+
+/// health probe of a running process; set one of tcp_port, http_url, openrpc_socket, openrpc_http_url
+@derive(rpcbin.Wire, std.Json)
+pub struct HealthCheck {
+    /// 0=unused
+    pub tcp_port: u16 = 0,
+    /// ""=unused
+    pub http_url: str = "",
+    /// 0=any <500
+    pub expect_status: u16 = 0,
+    /// unix path; ""=unused
+    pub openrpc_socket: str = "",
+    /// ""=unused
+    pub openrpc_http_url: str = "",
+    /// ?=server defaults
+    pub health_check_policy: std.Option<HealthCheckPolicy> = .None,
+}
+
+/// timing of a health check
+@derive(rpcbin.Wire, std.Json)
+pub struct HealthCheckPolicy {
+    /// ms, =10000
+    pub interval_ms: u64 = 0,
+    /// ms, =5000
+    pub timeout_ms: u64 = 0,
+    /// consecutive failures, =3
+    pub retries: u32 = 0,
+    /// ms grace, =0
+    pub start_period_ms: u64 = 0,
+}
+
+/// interpreters run script via -c; exec=argv split whitespace; ai=herox prompt turn
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Interpreter {
+    Bash,
+    Sh,
+    Python3,
+    Bun,
+    Node,
+    Nushell,
+    Exec,
+    Ai,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Job {
+    pub name: str = "",
+    pub description: str = "",
+    /// "local" | "ssh:<user>@<host>:<port>" | "router:<node>"
+    pub target: str = "",
+    /// router target remote job sid
+    pub remote_sid: std.Option<str> = .None,
+    pub status: Status,
+    /// 1-based
+    pub attempt: u32 = 0,
+    /// ?=not started
+    pub started_at: std.Option<rpcbin.Time> = .None,
+    /// ?=unfinished
+    pub finished_at: std.Option<rpcbin.Time> = .None,
+    /// ?=not exited
+    pub exit_code: std.Option<i32> = .None,
+    /// ""=none
+    pub error: str = "",
+    pub tags: std.Vec<str> = [],
+    /// OS pid of the live process; ?=none yet or exited
+    pub pid: std.Option<u32> = .None,
+    /// ?=not service job
+    pub service_sid: std.Option<str> = .None,
+    /// ?=not run job (exclusive with service_sid)
+    pub run_sid: std.Option<str> = .None,
+    /// read-only, derived
+    pub owner: std.Option<JobOwner> = .None,
+    /// service jobs only; read-only
+    pub generation: std.Option<u32> = .None,
+    /// X-Hero-User; read-only
+    pub submitter: std.Option<str> = .None,
+    /// ?=ASAP; stays pending until reached
+    pub run_at: std.Option<rpcbin.Time> = .None,
+    pub is_process: bool = false,
+    pub tty: bool = false,
+    pub archived: bool = false,
+    /// current phase; ""=unreported
+    pub step: str = "",
+    /// 0=unreported
+    pub steps_done: u32 = 0,
+    /// 0=unreported (spinner)
+    pub steps_total: u32 = 0,
+    /// ms total (user+sys) after exit; ?=running/unmeasured
+    pub cpu_time_ms: std.Option<i64> = .None,
+    /// KB peak after exit; ?=running/unmeasured
+    pub max_rss_kb: std.Option<u64> = .None,
+    /// total runs for this job name; read-only
+    pub run_count: u64 = 0,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// one dependency edge of a job inside a run
+@derive(rpcbin.Wire, std.Json)
+pub struct JobDep {
+    /// sibling job name in run, or job sid
+    pub job: str = "",
+    pub dep_type: DepType,
+}
+
+/// a job together with its live stats and spec
+@derive(rpcbin.Wire, std.Json)
+pub struct JobInfo {
+    pub job: Job,
+    pub stat: JobStats,
+    pub spec: ExecSpec,
+}
+
+/// one captured log line of a job
+@derive(rpcbin.Wire, std.Json)
+pub struct JobLogLine {
+    /// epoch ms (sub-second merge ordering)
+    pub timestamp_ms: u64 = 0,
+    pub stream: JobLogStream,
+    /// text without trailing newline
+    pub line: str = "",
+}
+
+/// which output stream a log line came from
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum JobLogStream {
+    Stdout,
+    Stderr,
+}
+
+/// input of job_logs
+@derive(rpcbin.Wire, std.Json)
+pub struct JobLogsArgs {
+    pub sid: str,
+    /// ?=0 = server default
+    pub lines: std.Option<i32> = .None,
+}
+
+/// what created the job: standalone=job_create, run=part of a run, service=a service process
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum JobOwner {
+    Standalone,
+    Run,
+    Service,
+}
+
+/// live resource sample while running
+@derive(rpcbin.Wire, std.Json)
+pub struct JobStats {
+    /// the job these samples belong to
+    pub job_sid: str,
+    pub cpu_percent: f32 = 0.0,
+    /// RSS bytes
+    pub memory_bytes: u64 = 0,
+    /// s
+    pub uptime_secs: u64 = 0,
+    pub stats_samples: u64 = 0,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// evicted before start
+@derive(rpcbin.Wire, std.Json)
+pub struct KillOther {
+    /// * wildcard patterns
+    pub process_filters: std.Vec<str> = [],
+    /// TCP ports
+    pub port: std.Vec<u16> = [],
+    /// unix paths
+    pub socket: std.Vec<str> = [],
+}
+
+/// automatic restart/retry behaviour for a failing process
+@derive(rpcbin.Wire, std.Json)
+pub struct RetryPolicy {
+    /// min 1 (incl. first)
+    pub max_attempts: u32 = 0,
+    /// ms, =1000
+    pub delay_ms: u64 = 0,
+    /// 2x/attempt
+    pub backoff: bool = false,
+    /// ms cap when backoff=true
+    pub max_delay_ms: std.Option<u64> = .None,
+    /// ms healthy before stable, =30000
+    pub stability_period_ms: u64 = 0,
+    /// ms, =30000
+    pub start_timeout_ms: u64 = 0,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Run {
+    /// ""=auto
+    pub name: str = "",
+    /// DEPRECATED, always None (non-empty refused)
+    pub service_sid: std.Option<str> = .None,
+    /// ?=not started
+    pub started_at: std.Option<rpcbin.Time> = .None,
+    /// ?=running
+    pub finished_at: std.Option<rpcbin.Time> = .None,
+    pub status: Status,
+    /// job sids in dispatch order
+    pub job_sequence: std.Vec<str> = [],
+    /// prerequisite run sids
+    pub dependencies: std.Vec<str> = [],
+    pub archived: bool = false,
+    pub tags: std.Vec<str> = [],
+    /// 0=∞, else 1..100
+    pub max_concurrency: u32 = 0,
+    pub cleanup_on_success: bool = false,
+    pub archive_on_finish: bool = false,
+    /// X-Hero-User; read-only
+    pub submitter: std.Option<str> = .None,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// service_set merges: omitted optional field=keep stored; []=clear
+@derive(rpcbin.Wire, std.Json)
+pub struct Service {
+    /// unique key
+    pub name: str = "",
+    pub description: str = "",
+    pub status: ServiceWantedStatus,
+    pub restart: ServiceRestartPolicy,
+    pub class: ServiceClass,
+    /// failure logs error + prefixes status error
+    pub critical: bool = false,
+    /// target must be local
+    pub processes: std.Vec<ExecSpec> = [],
+    /// hard deps (must run first)
+    pub dependency_names: std.Vec<str> = [],
+    /// soft ordering only
+    pub after: std.Option<std.Vec<str>> = .None,
+    /// started detached after; failures ignored
+    pub wants: std.Option<std.Vec<str>> = .None,
+    /// stopped before start; first up wins at boot
+    pub conflicts: std.Option<std.Vec<str>> = .None,
+    pub probes: std.Vec<ServiceProbe> = [],
+    /// at most 1 honoured
+    pub sources: std.Option<std.Vec<ServiceSource>> = .None,
+    pub sockets: std.Vec<str> = [],
+    pub ipv6_ports: std.Vec<u16> = [],
+    pub ipv4_ports: std.Vec<u16> = [],
+    /// block dependents until probes pass
+    pub require_ready: bool = false,
+    /// ?=false; opt-in for service_restart_handover (<socket>.next)
+    pub handover: std.Option<bool> = .None,
+    pub tags: std.Vec<str> = [],
+    /// secret keys delivered to env; missing key fails spawn
+    pub secrets: std.Option<std.Vec<str>> = .None,
+    pub sleep: std.Option<ServiceSleep> = .None,
+    /// Given by the server: empty makes a new row.
+    pub sid: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub created_at: std.Option<str> = .None,
+    /// Seconds since 1970. Set by the server.
+    pub updated_at: std.Option<str> = .None,
+}
+
+/// user=normal service; system=core, skipped by bulk start/stop/restart operations
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceClass {
+    User,
+    System,
+}
+
+/// endpoint by kind: tcp=host:port | http=url or http+unix://.../x.sock/path | open_rpc_socket=path | open_rpc_http=url
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceProbe {
+    pub kind: ServiceProbeKind,
+    pub endpoint: str = "",
+    /// ms, =5000
+    pub interval_ms: u64 = 0,
+    /// ms, =1000
+    pub timeout_ms: u64 = 0,
+    pub consecutive_failures_to_red: u32 = 0,
+    /// ms grace; ?=keep stored (=15000 new)
+    pub start_period_ms: std.Option<u64> = .None,
+    /// http only; ?=keep stored; 0=any <500 (mismatch kills)
+    pub expect_status: std.Option<u16> = .None,
+}
+
+/// tcp=port connect, http=GET, open_rpc_socket=rpc over unix socket, open_rpc_http=rpc over http
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceProbeKind {
+    Tcp,
+    Http,
+    OpenRpcSocket,
+    OpenRpcHttp,
+}
+
+/// never=no restarts; always/on-failure defer to process retry_policy
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceRestartPolicy {
+    Always,
+    @rpcbin.Wire(word: "on-failure") @std.Json(rename: "on-failure") OnFailure,
+    Never,
+}
+
+/// never_sleep wins over idle_sleep_secs
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceSleep {
+    pub never_sleep: bool = false,
+    /// s; ?=stay awake unless never_sleep
+    pub idle_sleep_secs: std.Option<u64> = .None,
+}
+
+/// tracked upstream record only (never auto-fetches)
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceSource {
+    pub kind: ServiceSourceKind,
+    /// "owner/repo"
+    pub repo: str = "",
+    /// release tag
+    pub tag: str = "",
+    /// ""=single asset or <service>_server
+    pub asset: str = "",
+    /// branch/tag/sha
+    pub git_ref: str = "",
+    /// ""=whole tree
+    pub subpath: str = "",
+    pub url: str,
+    /// abs local path
+    pub path: str,
+    /// "sha256:<hex>"
+    pub digest: str = "",
+    /// ""=$PATH_ROOT/bin/<asset|basename>
+    pub dest: str = "",
+}
+
+/// fields by kind: forge_release=repo,tag,asset | git=repo,git_ref,subpath | url=url,digest | local_path=path
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceSourceKind {
+    ForgeRelease,
+    Git,
+    Url,
+    LocalPath,
+}
+
+/// ignore=unmanaged; spec=def-only
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ServiceWantedStatus {
+    Start,
+    Stop,
+    Ignore,
+    Spec,
+}
+
+/// SFTP copy; replaces script on ssh target
+@derive(rpcbin.Wire, std.Json)
+pub struct SshCopy {
+    pub direction: SshCopyDirection,
+    pub local_path: str,
+    /// rel=from login dir
+    pub remote_path: str,
+    pub recursive: bool = false,
+}
+
+/// upload=local to remote, download=remote to local
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SshCopyDirection {
+    Upload,
+    Download,
+}
+
+/// held port forward; replaces script on ssh target
+@derive(rpcbin.Wire, std.Json)
+pub struct SshTunnel {
+    pub direction: SshTunnelDirection,
+    pub bind_host: str = "",
+    pub bind_port: u16 = 0,
+    pub dest_host: str = "",
+    pub dest_port: u16 = 0,
+    /// local only: unix listen (bind_port=0)
+    pub bind_socket: std.Option<str> = .None,
+    /// local only: remote unix dest (dest_port=0)
+    pub dest_socket: std.Option<str> = .None,
+    /// HTTP GET path; 3 fails reconnect
+    pub health_path: std.Option<str> = .None,
+}
+
+/// local=ssh -L; remote=ssh -R
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SshTunnelDirection {
+    Local,
+    Remote,
+}
+
+/// blocked=resource conflict; inactive=def-only/idle; unsupervised=service-only external socket up
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Status {
+    Pending,
+    WaitingDeps,
+    Blocked,
+    Starting,
+    Running,
+    Retrying,
+    Stopping,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Inactive,
+    Unsupervised,
+}
+
+/// input of ssh_copy: SFTP file or directory transfer
+@derive(rpcbin.Wire, std.Json)
+pub struct SshCopyArgs {
+    pub host: str = "",
+    pub port: std.Option<u16> = .None,
+    /// ?="root"
+    pub user: std.Option<str> = .None,
+    /// ?=default key
+    pub ssh_key: std.Option<str> = .None,
+    /// ?="ssh_copy"
+    pub name: std.Option<str> = .None,
+    pub mode: SshCopyMode,
+    pub local_path: str,
+    /// rel=from login dir
+    pub remote_path: str,
+    /// ?=false
+    pub recursive: std.Option<bool> = .None,
+}
+
+/// upload=local to remote, download=remote to local
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SshCopyMode {
+    Upload,
+    Download,
+}
+
+/// input of ssh_exec: run a script on a remote host
+@derive(rpcbin.Wire, std.Json)
+pub struct SshExecArgs {
+    pub host: str = "",
+    pub port: std.Option<u16> = .None,
+    /// ?="root"
+    pub user: std.Option<str> = .None,
+    /// ?=default key
+    pub ssh_key: std.Option<str> = .None,
+    /// ?="ssh_exec"
+    pub name: std.Option<str> = .None,
+    pub script: str = "",
+    /// bash (default) | sh | python3 | bun | node | nushell | exec (script=argv line, quotes group; ssh_run for a typed argv)
+    pub interpreter: std.Option<str> = .None,
+    /// ?=login dir
+    pub dir: std.Option<str> = .None,
+    pub env: std.Option<std.Map<str, str>> = .None,
+    pub tty: std.Option<bool> = .None,
+    /// ms; ?=0 = ∞
+    pub timeout_ms: std.Option<u64> = .None,
+}
+
+/// live resource rollup of host plus managed runs (cached about 5s)
+@derive(rpcbin.Wire, std.Json)
+pub struct Performance {
+    /// bytes
+    pub memory_total_bytes: u64 = 0,
+    /// bytes
+    pub memory_used_bytes: u64 = 0,
+    pub cpu_percent: f32 = 0.0,
+    pub managed_cpu_percent: f32 = 0.0,
+    /// bytes
+    pub managed_memory_bytes: u64 = 0,
+    /// bytes
+    pub network_rx_bytes: u64 = 0,
+    /// bytes
+    pub network_tx_bytes: u64 = 0,
+    /// active runs + live services
+    pub runs: std.Vec<PerformanceRun> = [],
+}
+
+/// live 5s-cached pid-stats rollup
+@derive(rpcbin.Wire, std.Json)
+pub struct PerformanceRun {
+    pub name: std.Option<str> = .None,
+    /// set for live service; ?=run
+    pub service_sid: std.Option<str> = .None,
+    pub status: Status,
+    pub started_at: rpcbin.Time,
+    /// ?=running
+    pub finished_at: std.Option<rpcbin.Time> = .None,
+    pub pid: std.Option<u32> = .None,
+    /// bytes
+    pub memory_bytes: u64 = 0,
+    /// 0.0..100.0/core
+    pub cpu_percent: f32 = 0.0,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "system")
+pub shareable service SystemCalls {
+    fn performance() -> Performance fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "ssh")
+pub shareable service SshCalls {
+    fn ssh_exec(req: SshExecArgs) -> str fails { rpcbin.Fault }
+    fn ssh_copy(req: SshCopyArgs) -> str fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "jobs")
+pub shareable service JobsCalls {
+    fn job_info(sid: str) -> JobInfo fails { rpcbin.Fault }
+    fn job_logs(req: JobLogsArgs) -> std.Vec<JobLogLine> fails { rpcbin.Fault }
+    fn job_stop(sid: str) -> bool fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_proc`: a test holds ours against it.
+pub const IDS: [(str, str, str); 6] = [("system", "performance", "105caef27464d045"), ("ssh", "ssh_exec", "9d7a9a8807b173a8"), ("ssh", "ssh_copy", "8298a1d83f7ec884"), ("jobs", "job_info", "a6bf8ee1ee1b75f8"), ("jobs", "job_logs", "d5b61cf858972334"), ("jobs", "job_stop", "06c73a27c6223812")]

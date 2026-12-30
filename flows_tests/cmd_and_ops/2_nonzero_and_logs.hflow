@@ -1,0 +1,20 @@
+# Run a command that exits non-zero (7) and verify op_get + op_logs capture it.
+flow sal_test_cmd_nonzero_and_logs "Verify non-zero exit code and op_logs"
+on_failure fail_fast
+
+exec_op = blood_system_sal.cmd.cmd_exec(req={args=['-c', 'echo sal-log-line; exit 7'], program='sh'})
+waited = sal_test_wait_op(op_id=exec_op.op_id)
+res = blood_system_sal.cmd.cmd_exec_result(op_id=exec_op.op_id)
+    after waited
+    expect !res.?success.orValue(true) && res.?exit_code.orValue(0) == 7
+
+info = blood_system_sal.op.op_get(op_id=exec_op.op_id)
+    after res
+    expect info.state == 'succeeded'
+
+logs = blood_system_sal.op.op_logs(req={limit=100u, op_id=exec_op.op_id})
+    after info
+    expect logs.?complete.orValue(false)
+
+output exit_code = res.?exit_code.orValue(0)
+output log_lines = size(logs.?lines.orValue([]))

@@ -1,0 +1,125 @@
+/// Large files (git-lfs): in the commits lies only a pointer, and the content is kept in a store of its own.
+namespace sal.git
+
+pub fn is_pointer(text: str) -> bool { text.len() < 1024 && text.starts_with("version https://git-lfs.github.com/spec/v1\n") && text.contains("\noid sha256:") && text.contains("\nsize ") && text.ends_with("\n") }
+/// The name of the content and its size, as a pointer gives them.
+pub fn pointer_of(text: str) -> Option<(str, u64)> {
+    if !is_pointer(text) { return .None }
+    let (id, size): (str, u64) = ("", 0)
+    for l in text.split("\n") { if l.starts_with("oid sha256:") { id = l[11..l.len()].clone() } else if l.starts_with("size ") { size = number(l[5..l.len()]) ?? 0 } }
+    if id.len() != 64 { .None } else { .Some((id, size)) }
+}
+
+/// Whether the repository has rules for large files at all.
+pub fn Repo.has_large(r: Repo) -> bool needs { Tools } fails { machine.Trouble } {
+    if r.bare { return r.run(["grep", "--quiet", "-e", "lfs", "HEAD", "--", ".gitattributes"])?.is_good() }
+    (std.sys.Fs.read_text("${r.root}/.gitattributes") ?? "").contains("lfs")
+}
+priv fn Repo.store_has(r: Repo, id: str, size: u64) -> bool needs { std.sys.Fs } { let s = std.sys.Fs.lstat("${r.common}/lfs/objects/${id[0..2]}/${id[2..4]}/$id") catch { _ => return false }; s.len == size }
+
+/// Files with the rule for large files, among these.
+priv fn Repo.under_rule(r: Repo, paths: Vec<str>) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    if paths.is_empty() { return [] }
+    let p = r.feed(["check-attr", "-z", "--stdin", "filter"], zeros(paths), Map.new())?.good()?.parts()
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i + 2 < p.len() { if p[i + 2] == "lfs" { out.push(p[i].clone()) }; i += 3 }
+    out
+}
+
+/// Files of which only the pointer lies in the folder.
+pub fn Repo.pointers(r: Repo) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    if r.bare || !r.has_large()? { return [] }
+    let out: Vec<str> = []
+    for e in r.index()? {
+        if e.stage != 0 || (e.mode != 0o100644 && e.mode != 0o100755) { continue }
+        let s = std.sys.Fs.lstat("${r.root}/${e.path}") catch { _ => continue }
+        if s.len >= 1024 || s.len == 0 { continue }
+        if raw_file("${r.root}/${e.path}") is .Some(d) && pointer_of(std.text.from_utf8_lossy(d.view_of())) is .Some((_, size)) && size > 0 && hash_of(d) == e.id { out.push(e.path.clone()) }
+    }
+    r.under_rule(out)?
+}
+
+/// Puts the content in place of pointers, and fetches first what is not here yet.
+pub fn Repo.fill_large(r: Repo) needs { Tools } fails { machine.Trouble } {
+    let open = r.pointers()?
+    if open.is_empty() { return }
+    r.place_large(open)?
+    if r.pointers()?.is_empty() { return }
+    r.need_large_remote("origin")?
+    access_of(r, "origin")?.go(r.to_run(["lfs", "fetch", "origin"]))?.must()?
+    r.place_large(open)?
+}
+priv fn Repo.place_large(r: Repo, paths: Vec<str>) needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["lfs", "checkout", "--"]
+    for p in paths { args.push(p.clone()) }
+    r.run(args)?.must()?
+}
+priv fn Repo.need_large_remote(r: Repo, name: str) needs { Tools } fails { machine.Trouble } { if !(r.remotes()?.any { m => m.name == name }) { fail machine.invalid("no such remote: '$name'") } }
+
+pub fn Repo.large_pull(r: Repo, q: GitLfsPullReq) -> GitLfsPullReport needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let out = GitLfsPullReport {}
+    if !r.has_large()? { return out }
+    let rev = some(q.rev)
+    let tree = r.object_of("${rev ?? "HEAD"}^{tree}")?
+    if tree is .None && rev is .Some(x) { fail failed("revspec '$x' not found") }
+    if tree is .Some(t) {
+        let away = r.away(t)?
+        if !away.is_empty() {
+            let remote = some(q.remote) ?? { let all = r.remotes()?; if all.is_empty() { fail machine.invalid("lfs: repository has no remote to fetch objects from") }; if (all.any { m => m.name == "origin" }) { "origin" } else { all[0].name.clone() } }
+            r.need_large_remote(remote)?
+            let _ = access_of(r, remote)?.go(r.to_run(["lfs", "fetch", remote.clone(), rev ?? "HEAD"]))?
+            let left = r.away(t)?
+            out.fetched = (away.len() - left.len()).to_u32()
+            let url = r.url_of(remote)?
+            out.missing = if is_local(url) { ["lfs: object $id not found in ${cut_end(cut_front(url, "file://"), "/")}/" for id in left] } else { left.clone() }
+        }
+    }
+    if q.fetch_only ?? false { return out }
+    let wanted = [cut_end(p, "/") for p in list(q.paths)]
+    let open = [p.clone() for p in r.pointers()? if wanted.is_empty() || within_any(p, wanted)]
+    if !open.is_empty() { r.place_large(open)? }
+    let left = [p.clone() for p in r.pointers()? if open.contains(p)]
+    out.left = left.len().to_u32()
+    out.checked_out = (open.len() - left.len()).to_u32()
+    if (q.verify ?? false) && out.missing.is_empty() { r.large_verify()? }
+    out
+}
+/// The content that a tree names and that is not in the store.
+priv fn Repo.away(r: Repo, tree: str) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<str> = []
+    for (_, text) in r.small_files(tree)? { if pointer_of(text) is .Some((id, size)) && size > 0 && !r.store_has(id, size) && !out.contains(id) { out.push(id) } }
+    out
+}
+/// The files of a tree that are small enough to be a pointer.
+priv fn Repo.small_files(r: Repo, tree: str) -> Vec<(str, str)> needs { Tools } fails { machine.Trouble } {
+    let (names, ids): (Vec<str>, Vec<str>) = ([], [])
+    for l in parts_of(r.ask(["ls-tree", "-r", "-l", "-z", "--full-tree", tree.clone()])?) {
+        let two = l.splitn("\t", 2)
+        let f = [x.clone() for x in two[0].split(" ") if x != ""]
+        if two.len() == 2 && f.len() == 4 && f[1] == "blob" && f[0] != "120000" && (number(f[3]) ?? 1024) < 1024 { names.push(two[1].clone()); ids.push(f[2].clone()) }
+    }
+    let out: Vec<(str, str)> = []
+    for o in r.objects(ids)? { out.push((names[out.len()].clone(), std.text.from_utf8_lossy(o.2.view_of()))) }
+    out
+}
+
+pub fn Repo.large_verify(r: Repo) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    if !r.has_large()? { return }
+    let open = r.pointers()?
+    if !open.is_empty() { fail failed("${open.len()} LFS file(s) in ${r.root}/ are pointer files, not content:\n  ${std.text.join(open.slice(0, std.num.min(open.len(), 5)), "\n  ")}\nFix: `lab repo pull` (or GitRepo::lfs_pull) in that repo, then retry.") }
+    let tree = r.object_of("HEAD^{tree}")? ?? { return }
+    let small: Map<str, str> = Map.new()
+    for (p, text) in r.small_files(tree)? { small.insert(p.clone(), text.clone()) }
+    let files = [e.clone() for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", tree])?) if e.kind == "blob" && e.mode != 0o120000]
+    let ruled = r.under_rule([e.path.clone() for e in files])?
+    let bad: Vec<str> = []
+    for e in files {
+        let text = small.lookup(e.path) ?? "large"
+        if is_pointer(text) { continue }
+        if text.starts_with("version https://git-lfs") { bad.push("${e.path} (malformed pointer)") } else if text != "" && ruled.contains(e.path) { bad.push("${e.path} (raw blob, should be in LFS)") }
+    }
+    if !bad.is_empty() { fail failed("LFS pointer check (fsck --pointers) failed in ${r.root}/: files that belong in LFS are committed as raw blobs or as broken pointers:\n  ${std.text.join(bad.slice(0, std.num.min(bad.len(), 10)), "\n  ")}") }
+}

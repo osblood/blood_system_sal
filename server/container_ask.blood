@@ -1,0 +1,39 @@
+/// The reads of an engine, and the small changes that need no operation.
+namespace sal.container
+
+priv fn filters(all: Vec<(str, str)>) -> str {
+    let o = Obj {}
+    for (k, v) in all { if v != "" { o.put(k, "[${std.json.encode(v)}]") } }
+    let t = o.done()
+    if t == "{}" { "" } else { "&filters=${query(t)}" }
+}
+
+pub fn Conn.info(c: Conn) -> EngineInfo needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { info_of(c.get("/version", "engine version")?, c.get("/info", "engine info")?, c.socket) }
+pub fn Conn.list(c: Conn, all: bool, name: str, label: str) -> Vec<ContainerSummary> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { each_of(c.get("/containers/json?all=$all${filters([("name", name.clone()), ("label", label.clone())])}", "container list")?, "", summary_of) }
+pub fn Conn.look(c: Conn, id: str) -> std.json.Value needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { c.get("/containers/${seg(id, "container")?}/json", "container inspect")? }
+pub fn Conn.detail(c: Conn, id: str) -> ContainerDetail needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { detail_of(c.look(id)?) }
+
+pub fn Conn.stats(c: Conn, id: str) -> ContainerStats needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let i = c.look(id)?
+    if !(yes(i, "State.Running") ?? false) { fail machine.conflict("container ${bare(text(i, "Name"))} is not running") }
+    let v = c.get("/containers/${seg(id, "container")?}/stats?stream=false", "container stats")?
+    stats_of(i, v, if no_limit(v) { number(c.get("/info", "engine info")?, "MemTotal") } else { 0 })
+}
+
+pub fn Conn.logs(c: Conn, id: str, tail: Option<u32>, since: Option<i64>, timestamps: bool) -> ContainerLogs needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let tty = yes(c.look(id)?, "Config.Tty") ?? false
+    let path = "/containers/${seg(id, "container")?}/logs?stdout=true&stderr=true&timestamps=$timestamps"
+    if tail is .Some(n) { path.push("&tail=$n") }
+    if since is .Some(s) { path.push("&since=$s") }
+    let (out, err, frames) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), Frames {})
+    c.stream("GET", path, [], Body.None, "container logs") { part =>
+        if tty { out.push_bytes(part) } else { frames.feed(part) { s, b => if s == 2 { err.push_bytes(b) } else { out.push_bytes(b) } } }
+    }?
+    ContainerLogs { stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
+}
+
+pub fn Conn.images(c: Conn, all: bool, name: str) -> Vec<ImageSummary> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { each_of(c.get("/images/json?all=$all${filters([("reference", name.clone())])}", "image list")?, "", image_of) }
+pub fn Conn.look_image(c: Conn, image: str) -> std.json.Value needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { c.get("/images/${seg(image, "image")?}/json", "image inspect")? }
+pub fn Conn.volumes(c: Conn) -> Vec<VolumeInfo> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { each_of(c.get("/volumes", "volume list")?, "Volumes", volume_of) }
+pub fn Conn.networks(c: Conn) -> Vec<NetworkInfo> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { each_of(c.get("/networks", "network list")?, "", network_of) }
+

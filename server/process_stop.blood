@@ -1,0 +1,115 @@
+/// Signals to processes, and what may never get one: process 1, this service, and hero_proc, which holds up all others.
+namespace sal.process
+
+pub const MOST_PID: u32 = 2147483647
+
+priv fn last_name(path: str) -> str { let at = path.rfind("/") catch { _ => return path.clone() }; path[at + 1..path.len()].clone() }
+
+/// hero_proc, in Rust or in Blood. As a client it has no `--server`, and is a program as any other.
+pub fn is_hero_proc(p: ProcessInfo) -> bool {
+    let names: Vec<str> = []
+    if p.exe is .Some(e) { names.push(last_name(e)) }
+    if !p.cmd.is_empty() { names.push(last_name(p.cmd[0])) }
+    if names.contains("hero_proc_server") { return true }
+    (names.contains("hero_proc") || names.contains("hproc")) && p.cmd.len() > 1 && p.cmd.slice(1, p.cmd.len()).contains("--server")
+}
+
+/// Why this one gets no signal.
+pub fn protected(all: Vec<ProcessInfo>, me: u32, pid: u32) -> Option<str> {
+    if pid <= 1 { return .Some("pid 1 / pid 0") }
+    if pid > MOST_PID { return .Some("not a process id") }
+    if pid == me { return .Some("the SAL itself") }
+    for p in all { if p.pid == pid && is_hero_proc(p) { return .Some("the hero_proc supervisor") } }
+    .None
+}
+
+/// All or none: one that is protected stops it for all.
+pub fn check_targets(all: Vec<ProcessInfo>, targets: Vec<u32>) fails { machine.Trouble } {
+    for t in targets { if protected(all, std.os.current_pid(), t) is .Some(why) { fail machine.trouble(.Forbidden, "signalling $t ($why) is refused") } }
+}
+
+/// 0, or the number of what went wrong.
+priv fn send(pid: u32, number: i32) -> i32 needs { std.sys.Process } { try { std.sys.Process.kill(pid.to_u64(), number)?; 0 } catch { std.os.Errno { code } => code } }
+priv const NOBODY: i32 = 3
+priv const NOT_OURS: i32 = 1
+
+pub fn signal(pid: u32, number: i32, tree: bool) -> Vec<u32> needs { std.sys.Fs, std.sys.Process } fails { machine.Trouble } {
+    let all = infos()
+    let targets = targets_in(all, pid, tree)
+    check_targets(all, targets)?
+    let done: Vec<u32> = []
+    for t in targets {
+        match send(t, number) {
+            0 => done.push(t),
+            NOBODY => (),
+            NOT_OURS => fail machine.trouble(.Forbidden, "not permitted to signal $t"),
+            n => fail machine.internal("signal $t: ${std.os.Errno { code: n }.message()}"),
+        }
+    }
+    if done.is_empty() { fail machine.missing("no process $pid") }
+    done
+}
+
+/// Who it is: its number and when it began. "": it is gone, or ended and only not yet noted by its parent.
+priv fn alive(pid: u32) -> str needs { std.sys.Fs, std.sys.Process } {
+    let stat = text_at("/proc/$pid/stat")
+    if split_stat(stat) is .Some((_, f)) { return if state_of(f[0]) is .Zombie { "" } else { f[19].clone() } }
+    // Of others we may not even be allowed to read that.
+    if send(pid, 0) == NOT_OURS { "?" } else { "" }
+}
+
+priv fn nap(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+pub fn kill(pids: Vec<u32>, tree: bool, grace_ms: u64) -> KillResult needs { machine.Report, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { machine.Trouble } {
+    let all = infos()
+    let targets: Vec<u32> = []
+    for p in pids { for t in targets_in(all, p, tree) { if !targets.contains(t) { targets.push(t) } } }
+    check_targets(all, targets)?
+    let r = KillResult {}
+    let live: Vec<(u32, str)> = []
+    for t in targets {
+        let who = alive(t)
+        if who == "" { r.already_gone.push(t); continue }
+        let _ = send(t, machine.SIGTERM)
+        live.push((t, who))
+    }
+    machine.info("process.kill", "SIGTERM sent to ${[t for (t, _) in live]}")
+    let until = std.sys.Clock.now() / 1000000 + grace_ms
+    while std.sys.Clock.now() / 1000000 < until {
+        let any = false
+        for (t, who) in live { if alive(t) == who { any = true } }
+        if !any { break }
+        nap(50)
+    }
+    for (t, who) in live {
+        // Another one that has its number by now is left alone.
+        if alive(t) == who {
+            let _ = send(t, machine.SIGKILL)
+            for _ in 0..20 { if alive(t) != who { break }; nap(50) }
+            if alive(t) == who { r.survived.push(t); machine.warn("process.kill", "$t survived SIGKILL"); continue }
+            machine.info("process.kill", "$t needed SIGKILL")
+        }
+        r.killed.push(t)
+    }
+    r
+}
+
+/// Whether it ended in that time.
+pub fn wait_exit(pid: u32, ms: u64) -> bool needs { machine.Report, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { machine.Trouble } {
+    let who = alive(pid)
+    let until = std.sys.Clock.now() / 1000000 + ms
+    while who != "" && alive(pid) == who {
+        if std.sys.Clock.now() / 1000000 >= until { return false }
+        machine.go_on()?
+        nap(100)
+    }
+    true
+}
+
+/// The processes with such a name, without this one.
+pub fn named(pattern: str) -> Vec<u32> needs { std.sys.Fs } fails { machine.Trouble } {
+    let me = std.os.current_pid()
+    let out = [p.pid for p in chosen(infos(), ProcessFilter { name_regex: .Some(pattern.clone()), limit: .Some(10000) })? if p.pid != me]
+    if out.is_empty() { fail machine.missing("no matching process") }
+    out
+}

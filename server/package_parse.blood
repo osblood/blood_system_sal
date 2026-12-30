@@ -1,0 +1,89 @@
+/// What the package managers print, as entries. Text in, entries out.
+namespace sal.package
+
+@derive(std.Eq, std.Show)
+pub struct Entry { pub name: str, pub version: Option<str> = .None, pub description: Option<str> = .None }
+
+priv fn some(s: str) -> Option<str> { let t = s.trim(); if t == "" { .None } else { .Some(t.clone()) } }
+
+/// A line in two at the first `mark`. Without one, all of it is the first part.
+priv fn halves(line: str, mark: str) -> (str, str) {
+    let at: Option<u64> = try line.find(mark)
+    match at { .Some(i) => (line[0..i].clone(), line[i + mark.len()..line.len()].clone()), .None => (line.clone(), "") }
+}
+
+/// Lines of name, version, state and summary. Installed is the second letter of the state: the first is only what is wanted.
+/// `n` is not there, and of `c` only its settings are left.
+pub fn dpkg_in(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for l in std.text.lines(text) {
+        let f = l.split("\t")
+        if f.len() < 3 || f[2].len() < 2 { continue }
+        let state = f[2].byte(1)
+        if state == 'n' || state == 'c' { continue }
+        out.push(Entry { name: f[0].clone(), version: some(f[1]), description: if f.len() > 3 { some(std.text.join(f.slice(3, f.len()), "\t")) } else { .None } })
+    }
+    out
+}
+
+/// `apt-cache search`: "name - summary".
+pub fn apt_search_in(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for l in std.text.lines(text) { let (n, d) = halves(l, " - "); if n.trim() != "" { out.push(Entry { name: n.trim().clone(), description: some(d) }) } }
+    out
+}
+
+/// `apt-cache policy`: the version that each package would get.
+pub fn apt_policy_in(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let name = ""
+    for l in std.text.lines(text) {
+        if !l.starts_with(" ") && l.ends_with(":") { name = l[0..l.len() - 1].clone(); continue }
+        let t = l.trim()
+        if name == "" || !t.starts_with("Candidate:") { continue }
+        let v = t["Candidate:".len()..t.len()].trim().clone()
+        if v != "" && v != "(none)" { out.insert(name.clone(), v) }
+    }
+    out
+}
+
+/// `name-version-rN - summary`: the last two parts of the name are the version.
+pub fn apk_in(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for l in std.text.lines(text) {
+        let (whole, d) = halves(l, " - ")
+        let pv = whole.trim().clone()
+        if pv == "" { continue }
+        let parts = pv.split("-")
+        let n = parts.len()
+        let has_version = n >= 3 && parts[n - 1].starts_with("r")
+        out.push(Entry { name: if has_version { std.text.join(parts.slice(0, n - 2), "-") } else { pv }, version: if has_version { .Some("${parts[n - 2]}-${parts[n - 1]}") } else { .None }, description: some(d) })
+    }
+    out
+}
+
+/// `pacman -Qs` and `-Ss`: "repo/name version ...", and below it a line with the summary.
+pub fn pacman_in(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for l in std.text.lines(text) {
+        if l.starts_with(" ") || l.starts_with("\t") {
+            if !out.is_empty() && out[out.len() - 1].description is .None { out[out.len() - 1].description = some(l) }
+            continue
+        }
+        let f = std.text.split_whitespace(l)
+        if f.is_empty() { continue }
+        let path = f[0].split("/")
+        out.push(Entry { name: path[path.len() - 1].clone(), version: if f.len() > 1 { .Some(f[1].clone()) } else { .None } })
+    }
+    out
+}
+
+/// `brew list --versions`: "name v1 v2", and the last is the newest.
+pub fn brew_in(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for l in std.text.lines(text) { let f = std.text.split_whitespace(l); if !f.is_empty() { out.push(Entry { name: f[0].clone(), version: if f.len() > 1 { .Some(f[f.len() - 1].clone()) } else { .None } }) } }
+    out
+}
+
+/// `brew search`: names only, with headings between them.
+pub fn brew_search_in(text: str) -> Vec<Entry> { [Entry { name: l.trim().clone() } for l in std.text.lines(text) if l.trim() != "" && !l.starts_with("==>")] }

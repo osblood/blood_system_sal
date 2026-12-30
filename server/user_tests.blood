@@ -1,0 +1,167 @@
+namespace sal.user
+
+priv const ROWS: str = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\ntemplate:x:1200:999::/home/template:/bin/bash\nsysops:x:120:120::/home/sysops:/bin/bash\nlegacy:x:1001:1001::/home/legacy:/home/legacy/hero/bin/nu\nmigrated:x:1002:1002::/home/migrated:/bin/bash\nplainuser:x:1003:1003::/home/plainuser:/bin/bash\nnobody:x:65534:65534::/nonexistent:/usr/sbin/nologin\n# remark\nshort:x:1\nbad:x:n:1::/home/bad:/bin/sh\n"
+
+priv fn row(name: str) -> Account { for a in accounts_in(ROWS) { if a.name == name { return a.clone() } }; Account { name: "", uid: 0, gid: 0, home: "", shell: "" } }
+priv fn joined(argv: Vec<str>) -> str { std.text.join(argv, " ") }
+
+test "accounts: a row, and what is none" {
+    assert [a.name.clone() for a in accounts_in(ROWS)] == ["root", "daemon", "template", "sysops", "legacy", "migrated", "plainuser", "nobody"]
+    assert row("legacy") == Account { name: "legacy", uid: 1001, gid: 1001, home: "/home/legacy", shell: "/home/legacy/hero/bin/nu" }
+    assert [a.name.clone() for a in people_in(ROWS)] == ["template", "legacy", "migrated", "plainuser"]
+}
+
+test "accounts: a Hero user is known by its folder or its old shell, and nobody else is one" {
+    let found: Vec<str> = []
+    for a in accounts_in(ROWS) { if is_hero(a, a.name == "migrated") { found.push(a.name.clone()) } }
+    assert found == ["legacy", "migrated"]
+    // Also with such a folder: a system account, a reserved one, and one that lives elsewhere.
+    for name in ["root", "daemon", "sysops", "template", "nobody"] { assert !is_hero(row(name), true) }
+    for home in ["/root", "/home", "/home/", "/home//x", "/var/lib/x"] { assert !is_hero(Account { home: home.clone(), ..row("migrated") }, true) }
+}
+
+test "accounts: what may never be changed" {
+    assert untouchable(row("migrated"), 1000) == ""
+    assert untouchable(row("migrated"), 1002) == "the account the SAL runs as"
+    assert untouchable(row("root"), 1000) == "a reserved account"
+    assert untouchable(row("template"), 1000) == "a reserved account"
+    assert untouchable(row("sysops"), 1000) == "a system account (uid below 1000)"
+    assert untouchable(row("nobody"), 1000) == "not a Hero account (home is not /home/<name>)"
+    assert untouchable(Account { home: "/home/other", ..row("migrated") }, 1000) == "not a Hero account (home is not /home/<name>)"
+}
+
+test "accounts: on this machine we refuse ourselves and the system" {
+    provide { std.sys.Host, std.sys.ProcSys, machine.Places.At(places()), machine.Report.Quiet } {
+        for name in ["root", "daemon", myself()?.name] {
+            let r = try refuse_unmanaged(name)
+            assert r is .Err(_)
+            if r is .Err(t) { assert t.code == machine.Code.Forbidden }
+        }
+        assert (try refuse_unmanaged("test_no_such_account")) is .Ok(_)
+    }
+}
+priv fn places() -> machine.Where { machine.Where { home: "/", root: "/", code: "/", var: "/", build: "/", cfg: "/", bin: "/", sockets: "/", path: "/usr/sbin:/usr/bin:/sbin:/bin", env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"], own: "/none" } }
+
+test "accounts: groups and lists" {
+    let groups = groups_in("root:x:0:\nteam:x:50:migrated,legacy\nmigrated:x:1002:\nteam:x:51:\nalpha:x:50:\n")
+    assert groups.len() == 4
+    assert os_user(row("migrated"), groups).groups == ["migrated", "team"]
+    let all = os_groups(ROWS, groups)
+    assert [g.name.clone() for g in all] == ["root", "alpha", "team", "migrated"]
+    assert all[0].members == ["root"]
+    assert all[2].members == ["legacy", "migrated"]
+    let users = os_users("b:x:5:5::/b:/s\na:x:5:5::/a:/s\nc:x:1:1::/c:/s\nb:x:9:9::/x:/s\n", [])
+    assert [u.name.clone() for u in users] == ["c", "a", "b"]
+}
+
+test "names, and how a wrong one is shown" {
+    for good in ["a", "_x", "test_a-1", "abcdefghijklmnopqrstuvwxyzabcdef"] { assert (try check_name(good)) is .Ok(_) }
+    for wrong in ["", "1a", "-a", "A", "a.b", "a/b", "..", "a b", "é", "abcdefghijklmnopqrstuvwxyzabcdefg", "a\nroot"] { assert (try check_name(wrong)) is .Err(_) }
+    assert quoted("a\"b\\\n\t\0\x1b é") == "\"a\\\"b\\\\\\n\\t\\0\\u{1b} é\""
+    if (try check_name("X\"")) is .Err(t) { assert t.message == "invalid user name \"X\\\"\": lowercase letters, digits, '_' and '-', starting with a letter" }
+}
+
+test "limits: sizes" {
+    let sizes: Vec<(str, u64)> = [("2G", 2147483648), ("512m", 536870912), (" 1024K ", 1048576), ("4096b", 4096), ("4096", 4096), ("+5k", 5120), ("0", 0), ("18446744073709551615", std.u64.MAX)]
+    for (text, n) in sizes { assert size_of(text)? == n }
+    for wrong in ["", " ", "g", "xG", "1.5G", "-1", "99999999999G", "18446744073709551616", "2 G", "5é"] { assert (try size_of(wrong)) is .Err(_) }
+}
+
+test "limits: a part of a processor" {
+    assert quota_of("200%")? == "200%"
+    assert quota_of(" 050% ")? == "50%"
+    for wrong in ["100%\nMemoryMax=infinity", "abc", "200", "%", "0%", "1.5%", "-5%", "+5%", "12345678%"] { assert (try quota_of(wrong)) is .Err(_) }
+    assert (try check_limits(.Some(""), .Some(""))) is .Ok(_)
+    if (try check_limits(.Some("8X"), .None)) is .Err(t) { assert t.text() == "invalid_input: memory: cannot parse size '8X': use forms like 2G, 512M, 1024K, or a bare byte count" } else { assert false }
+    if (try check_limits(.None, .Some("8"))) is .Err(t) { assert t.text() == "invalid_input: cpu: cpu quota \"8\" is not a whole percentage like \"200%\"" } else { assert false }
+}
+
+test "limits: the files" {
+    assert memory_file(1005) == "/etc/systemd/system/user-1005.slice.d/memory.conf"
+    assert cpu_file(1005) == "/etc/systemd/system/user-1005.slice.d/cpu.conf"
+    assert cgroup_of(1005) == "/sys/fs/cgroup/user.slice/user-1005.slice"
+    assert memory_text(4096) == "# Auto-generated by `lab user create --memory` — do not edit by hand.\n[Slice]\nMemoryMax=4096\n"
+    assert cpu_text("50%") == "# Auto-generated by `lab user create --cpu` — do not edit by hand.\n[Slice]\nCPUQuota=50%\n"
+    assert joined(remove_empty(slice_folder(5))) == "rmdir --ignore-fail-on-non-empty /etc/systemd/system/user-5.slice.d"
+    assert joined(reload_units()) == "systemctl daemon-reload"
+}
+
+test "login shells" {
+    assert shell_fault("/bin/bash", true) == ""
+    assert shell_fault("/home/a/hero/bin/nu", true) == "legacy nushell login shell"
+    assert shell_fault("/bin/bash", false) == "login shell missing or not executable"
+    assert shell_fault("  ", true) == "no login shell set"
+}
+
+test "passwords: one line, and evenly drawn" {
+    assert password_line("alice", "p w")? == "alice:p w"
+    for wrong in ["pw\nroot:x", "pw\r", "a:b"] { assert (try password_line("alice", wrong)) is .Err(_) }
+    assert (try password_line("alice\nroot", "pw")) is .Err(_)
+    assert letters_of([0, 61, 62, 247, 248, 255, 26], 9) == "a9a9A"
+    assert letters_of([1, 1, 1], 2) == "bb"
+    provide { std.sys.Random.Live } {
+        let one = new_password()?
+        assert one.len() == 32
+        assert one != new_password()?
+    }
+}
+
+test "commands: an account is made and removed" {
+    assert joined(add_account("test_a")) == "useradd --create-home --home-dir /home/test_a --shell /bin/bash test_a"
+    assert joined(set_shell("test_a")) == "usermod --shell /bin/bash test_a"
+    assert joined(own_home("test_a")) == "chown -R -P test_a:test_a /home/test_a"
+    assert joined(remove_account("test_a")) == "userdel test_a"
+    assert joined(end_processes("test_a")) == "killall -u test_a"
+    assert joined(linger("test_a", true)) == "loginctl enable-linger test_a"
+    assert joined(linger("test_a", false)) == "loginctl disable-linger test_a"
+    assert joined(can_run("/bin/bash")) == "test -x /bin/bash"
+    assert joined(make_folder("/etc/hero")) == "mkdir -p /etc/hero"
+    assert joined(set_mode("0440", sudo_file("test_a"))) == "chmod 0440 /etc/sudoers.d/test_a"
+    assert joined(remove_file("/x")) == "rm -f /x"
+    assert joined(remove_tree(home_of("test_a"))) == "rm -rf /home/test_a"
+    assert joined(write_file("/x", false)) == "tee /x"
+    assert joined(write_file("/x", true)) == "tee -a /x"
+    assert sudo_rule("test_a") == "test_a ALL=(ALL) NOPASSWD: ALL\n"
+    assert sudo_files("a") == ["/etc/sudoers.d/a", "/etc/sudoers.d/ns-a", "/etc/sudoers.d/10-a"]
+}
+
+test "commands: as root, as ourselves and as the account" {
+    assert joined(rooted(["id"], true)) == "id"
+    assert joined(rooted(["id"], false)) == "sudo -n id"
+    assert joined(as_person("test_a", "1005", "1006", ["tee", "x"], true)) == "setpriv --reuid=1005 --regid=1006 --init-groups -- tee x"
+    assert joined(as_person("test_a", "", "", ["tee", "x"], false)) == "sudo -n -u test_a -- tee x"
+}
+
+test "the files of a shell" {
+    let text = profile(net_variables(UserNet { netns: "hero-a", bridge: "br-a", prefix: "4:5::", gateway: "4:5::fe", address: "4:5::1", mode: "server" }))
+    assert text == "# Hero environment - auto-generated by lab user create\n\n# Source hero init.sh if one exists (written by --core / lab init).\n# Bare accounts have none, and that's fine — nothing here depends on it.\n[ -f ~/hero/cfg/init.sh ] && source ~/hero/cfg/init.sh\n\nexport PATH=\"$$HOME/hero/bin:$$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\nexport EDITOR='mcedit'\nexport MYCELIUM_BRIDGE=\"br-a\"\nexport MYCELIUM_IP=\"4:5::1\"\nexport MYCELIUM_NETNS=\"hero-a\"\nexport MYCELIUM_MODE=\"server\"\n"
+}
+
+test "ssh keys" {
+    assert make_key("test_a") == ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test_a@hero", "-f", "/home/test_a/.ssh/id_ed25519"]
+    assert keys_address("https://forge.example//", "test_a") == "https://forge.example/test_a.keys"
+    assert joined(fetch_keys("https://f/a.keys")) == "curl -q -g -fsSL --proto =http,https --max-time 15 -- https://f/a.keys"
+    assert keys_in("ssh-ed25519 A x\n\n<html>\n  ecdsa-sha2 B\nsk-ssh C\nrsa D\n") == ["ssh-ed25519 A x", "ecdsa-sha2 B", "sk-ssh C"]
+    assert given_keys([" ssh-a 1 ", "", "ssh-b 2\n\nssh-c 3"]) == ["ssh-a 1", "ssh-b 2", "ssh-c 3"]
+    assert count_keys("# mine\n\nssh-a 1\n  # not\n ssh-b 2\n") == 2
+    assert has_key("ssh-a 1\n ssh-b 2 \n", "ssh-b 2\n")
+    assert !has_key("ssh-a 12\n", "ssh-a 1")
+}
+
+test "the calls to others have the ids that those services know" {
+    let node = NodeCalls.Rpc.methods("mycelium")
+    let network = NetworkCalls.Rpc.methods("mycelium")
+    let secrets = SecretCalls.Rpc.methods("hero_router")
+    let known: Vec<(str, str)> = [
+        ("info_get", "35fecd0cabe95881"), ("config_get", "581bba7f94e635f6"), ("status_get", "ea582528a47554db"), ("bridges_list", "a44fa74bbc6bb984"), ("bridge_ensure", "68c020a26f33bd22"),
+        ("bridge_delete", "69273d5dd48e39e1"), ("addresses_list", "e69050d45ac3ec7b"), ("address_add", "b5182c77d03c8ec7"), ("secret_get_by_key", "06c4034e09851800"),
+    ]
+    let seen: u64 = 0
+    for list in [node, network, secrets] { for m in list { for (name, id) in known { if m.full.ends_with("/$name") { assert rpcbin.hex(m.id.view_of()) == id; seen += 1 } } } }
+    assert seen == known.len()
+}
+
+test "the settings of a daemon" {
+    assert has_tunnel("{\"path\":\"x\",\"config\":{\"no_tun\":false,\"tun_name\":\"my0\"}}")
+    for no in ["{\"config\":{\"no_tun\":true}}", "{\"config\":{}}", "{}", "", "x"] { assert !has_tunnel(no) }
+}

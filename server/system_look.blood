@@ -1,0 +1,261 @@
+/// One look at the machine: what /proc and /sys say now, and against the look before it what is used.
+namespace sal.system
+
+/// The ticks of one processor: those in which it worked, and all.
+@derive(Copy, std.Eq, std.Show)
+pub struct Ticks { pub busy: u64 = 0, pub all: u64 = 0 }
+
+/// The first is of all processors together, then each. What a guest gets is in the time of its user already.
+pub fn ticks_in(stat: str) -> Vec<Ticks> {
+    let out: Vec<Ticks> = []
+    for l in std.text.lines(stat) {
+        if !l.starts_with("cpu") { break }
+        let f = words(l)
+        let t = Ticks {}
+        for i in 1..std.num.min(f.len(), 9) { let n = whole(f[i]); t.all += n; if i != 4 && i != 5 { t.busy += n } }
+        out.push(t)
+    }
+    out
+}
+
+/// Between two looks, 0 to 100.
+pub fn busy_percent(old: Ticks, now: Ticks) -> f32 {
+    if now.all <= old.all || now.busy <= old.busy { return 0.0 }
+    std.f32.min((now.busy - old.busy).to_f32() * 100.0 / (now.all - old.all).to_f32(), 100.0)
+}
+
+/// What /proc/<pid>/stat says that we need.
+pub struct ProcessLine { pub name: str, pub parent: u32, pub is_kernel: bool, pub ticks: u64, pub began: u64, pub memory: u64 }
+
+/// A thread of the kernel has this mark.
+priv const KERNEL_THREAD: u64 = 0x200000
+priv const TICKS: u64 = 100
+priv const PAGE: u64 = 4096
+
+pub fn process_in(line: str) -> Option<ProcessLine> {
+    // The name can hold blanks and brackets: what counts is behind the last one.
+    let from = line.find("(") catch { _ => return .None }
+    let to = line.rfind(")") catch { _ => return .None }
+    if to <= from { return .None }
+    let f = words(line[to + 1..line.len()].clone())
+    if f.len() < 22 { return .None }
+    .Some(ProcessLine { name: line[from + 1..to].clone(), parent: whole(f[1]).to_u32(), is_kernel: whole(f[6]) & KERNEL_THREAD != 0, ticks: whole(f[11]) + whole(f[12]), began: whole(f[19]), memory: whole(f[21]) * PAGE })
+}
+
+/// The bytes that a process got from the disk, and gave to it, in /proc/<pid>/io.
+pub fn disk_in(io: str) -> (u64, u64) {
+    let (read, written) = (0u64, 0u64)
+    for l in std.text.lines(io) {
+        if l.starts_with("read_bytes: ") { read = whole(l[12..l.len()].clone()) }
+        if l.starts_with("write_bytes: ") { written = whole(l[13..l.len()].clone()) }
+    }
+    (read, written)
+}
+
+pub struct Seen { pub pid: u32, pub line: ProcessLine, pub cpu: f32 = 0.0, pub read: u64 = 0, pub written: u64 = 0 }
+@derive(Copy) priv struct Before { began: u64, ticks: u64, read: u64, written: u64 }
+
+/// Bytes in and out of one network interface since it is there, in /proc/net/dev.
+pub struct Traffic { pub name: str, pub came: u64, pub went: u64 }
+pub fn traffic_in(table: str) -> Vec<Traffic> {
+    let out: Vec<Traffic> = []
+    for l in std.text.lines(table) {
+        let at = l.find(":") catch { _ => continue }
+        let (name, f) = (l[0..at].trim().clone(), words(l[at + 1..l.len()].clone()))
+        if f.len() < 9 || name == "lo" || name == "lo0" { continue }
+        out.push(Traffic { name, came: whole(f[0]), went: whole(f[8]) })
+    }
+    out
+}
+
+/// What is kept from one look to the next.
+pub struct Looker {
+    priv ticks: Vec<Ticks>, priv processes: Map<u32, Before> = Map.new(), priv traffic: Map<str, (u64, u64)> = Map.new(), priv at_ms: u64 = 0, priv looks: u64 = 0,
+    priv hottest: Map<str, f32> = Map.new(), priv temps: Vec<Temperature> = [], priv power: Option<Battery> = .None, priv cards: Map<str, str> = Map.new(),
+    priv facts: SystemInfo, priv passwd: str, priv me: str,
+}
+
+pub fn Looker.new() -> Looker needs { std.sys.Fs, machine.Places } {
+    let f = facts() ?? SystemInfo { os: .Linux, boot_time: rpcbin.Time { secs: 0 } }
+    Looker { ticks: ticks_in(text_of("/proc/stat")), facts: f, passwd: text_of("/etc/passwd"), me: uids_in(text_of("/proc/self/status")).0 }
+}
+
+priv fn grown(now: u64, old: u64) -> u64 { if now > old { now - old } else { 0 } }
+
+/// Every process with what it used since the last look, and the ticks of all processors.
+fn Looker.processes(mut k: Looker, ticks: Vec<Ticks>) -> Vec<Seen> needs { std.sys.Fs } {
+    let out: Vec<Seen> = []
+    let next: Map<u32, Before> = Map.new()
+    let count = std.num.max(ticks.len(), 2) - 1
+    let passed = if ticks.is_empty() || k.ticks.is_empty() { 0 } else { grown(ticks[0].all, k.ticks[0].all) }
+    let of_one = std.f32.max(passed.to_f32() / count.to_f32(), 0.01)
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let pid = std.num.parse_u32(e.name) catch { _ => continue }
+        let .Some(line) = process_in(text_of("/proc/$pid/stat")) else { continue }
+        // What belongs to others does not show this: then it is 0.
+        let (read, written) = if line.is_kernel { (0u64, 0u64) } else { disk_in(text_of("/proc/$pid/io")) }
+        let old = Before { began: line.began, ticks: line.ticks, read: 0, written: 0 }
+        if k.processes.lookup(pid) is .Some(b) && b.began == line.began { old = b }
+        next.insert(pid, Before { began: line.began, ticks: line.ticks, read, written })
+        let cpu = std.f32.min(grown(line.ticks, old.ticks).to_f32() * 100.0 / of_one, count.to_f32() * 100.0)
+        out.push(Seen { pid, cpu, read: grown(read, old.read), written: grown(written, old.written), line })
+    }
+    k.processes = next
+    out
+}
+
+/// The run that a process belongs to: its own, or that of who started it.
+pub fn owner_of(pid: u32, parents: Map<u32, u32>, runs: HeroRuns) -> Option<Owner> {
+    let at = pid
+    for _ in 0..64 {
+        if runs.pids.lookup(at) is .Some(o) { return .Some(o) }
+        let up = parents.lookup(at) ?? 0
+        if up == at || up <= 1 { return .None }
+        at = up
+    }
+    .None
+}
+
+/// The arguments as one line of at most 120 characters. The value of a flag that names a secret is not shown.
+pub fn shown_command(args: Vec<str>, name: str) -> str {
+    let (out, hide): (Vec<str>, bool) = ([], false)
+    for a in args {
+        if hide { out.push("***"); hide = false; continue }
+        if a.starts_with("-") {
+            let flag = a.clone()
+            while flag.starts_with("-") { flag = flag[1..flag.len()].clone() }
+            let at: Option<u64> = try flag.find("=")
+            if at is .Some(i) {
+                if is_secret_name(flag[0..i]) { out.push("${a[0..a.find("=") ?? a.len()]}=***"); continue }
+            } else if is_secret_name(flag) { hide = true }
+        }
+        out.push(a.clone())
+    }
+    let s = if out.is_empty() { name.clone() } else { std.text.join(out, " ") }
+    if std.text.char_count(s) <= 120 { return s }
+    let (short, n) = ("", 0u64)
+    for c in s.chars() { if n == 119 { break }; short.push_char(c); n += 1 }
+    "$short…"
+}
+
+/// Programs here come with the system.
+priv const SYSTEM_PLACES: Vec<str> = ["/System/", "/usr/", "/sbin/", "/bin/", "/Library/Apple/"]
+/// Of the system, or of somebody else: a person should not stop it. `exe` is "" when we may not see it.
+pub fn is_of_system(uid: str, me: str, exe: str) -> bool {
+    if uid != "" && uid != me { return true }
+    for p in SYSTEM_PLACES { if exe.starts_with(p) { return true } }
+    exe == ""
+}
+
+/// How many processes a list of the heaviest has.
+priv const HEAVIEST: u64 = 12
+
+/// The first ones of a sorted list, with all that a person wants to know of them.
+fn Looker.heaviest(k: Looker, all: Vec<Seen>, parents: Map<u32, u32>, runs: HeroRuns, ms: u64) -> Vec<TopProcess> needs { std.sys.Fs } {
+    let out: Vec<TopProcess> = []
+    for i in 0..std.num.min(all.len(), HEAVIEST) {
+        let p = all[i].clone()
+        let dir = "/proc/${p.pid}"
+        let uid = uids_in(text_of("$dir/status")).0
+        let owner = user_in(k.passwd, uid)
+        let args = [a.clone() for a in text_of("$dir/cmdline").split("\0")]
+        if !args.is_empty() && args[args.len() - 1] == "" { args.truncate(args.len() - 1) }
+        let run = owner_of(p.pid, parents, runs)
+        out.push(TopProcess {
+            pid: p.pid, name: p.line.name.clone(), cmd: shown_command(args, p.line.name), user: if uid == "" || owner == uid { .None } else { .Some(owner) },
+            cpu_percent: p.cpu, rss_bytes: p.line.memory, disk_read_rate: per_second(p.read, ms), disk_write_rate: per_second(p.written, ms),
+            started_at: rpcbin.Time { secs: k.facts.boot_time.secs + (p.line.began / TICKS).to_i64() },
+            hero: if run is .Some(o) { .Some(o.name.clone()) } else { .None }, hero_service: if run is .Some(o) { o.is_service } else { false },
+            system: is_of_system(uid, k.me, std.sys.Fs.read_link("$dir/exe") ?? ""),
+        })
+    }
+    out
+}
+
+/// 0 at the first look: there is nothing to compare with.
+priv fn per_second(bytes: u64, ms: u64) -> u64 { if ms == 0 { 0 } else { (bytes.to_f64() * 1000.0 / ms.to_f64()).to_u64() } }
+
+/// The interfaces that carried something, the busiest first, and the sum over all.
+pub fn network_of(now: Vec<Traffic>, old: Map<str, (u64, u64)>, ms: u64) -> NetNow {
+    let out = NetNow {}
+    for t in now {
+        let (came, went) = old.lookup(t.name) ?? (t.came, t.went)
+        let i = NetIface { name: t.name.clone(), rx_rate: per_second(grown(t.came, came), ms), tx_rate: per_second(grown(t.went, went), ms), rx_total: t.came, tx_total: t.went }
+        out.rx_rate += i.rx_rate
+        out.tx_rate += i.tx_rate
+        if i.rx_rate + i.tx_rate > 0 || i.rx_total + i.tx_total > 1048576 { out.interfaces.push(i) }
+    }
+    out.interfaces.sort_by { a, b => let by = (b.rx_rate + b.tx_rate).cmp(a.rx_rate + a.tx_rate); if by == std.Ordering.Equal { (b.rx_total + b.tx_total).cmp(a.rx_total + a.tx_total) } else { by } }
+    out.interfaces.truncate(8)
+    out
+}
+
+/// `some avg10=0.00 avg60=...`: the share of the last ten seconds in which work stood still for want of memory.
+priv fn stalled(text: str, kind: str) -> Option<f64> {
+    for l in std.text.lines(text) {
+        if !l.starts_with(kind) { continue }
+        for w in words(l) { if w.starts_with("avg10=") { let n: Option<f64> = try std.num.parse_f64(w[6..w.len()]); return n } }
+        return .None
+    }
+    .None
+}
+
+/// Where the kernel does not say it, the free share tells.
+pub fn pressure_of(text: str, available: u64, total: u64) -> MemoryPressure {
+    if stalled(text, "some") is .Some(some) {
+        if (stalled(text, "full") ?? 0.0) > 10.0 || some > 40.0 { return .Critical }
+        return if some > 10.0 { .Warning } else { .Normal }
+    }
+    let free = available.to_f64() / std.num.max(total, 1).to_f64()
+    if free < 0.05 { .Critical } else if free < 0.10 { .Warning } else { .Normal }
+}
+
+pub fn memory_of(info: str, pressure: str) -> MemoryNow {
+    let (total, available, swap) = (memory_field(info, "MemTotal"), memory_field(info, "MemAvailable"), memory_field(info, "SwapTotal"))
+    MemoryNow {
+        total, available, used: grown(total, available), free: memory_field(info, "MemFree"), app: memory_field(info, "AnonPages"), wired: memory_field(info, "Unevictable") + memory_field(info, "KernelStack") + memory_field(info, "PageTables"), compressed: memory_field(info, "Zswap"),
+        cached: grown(memory_field(info, "Cached") + memory_field(info, "Buffers") + memory_field(info, "SReclaimable"), memory_field(info, "Shmem")), swap_total: swap, swap_used: grown(swap, memory_field(info, "SwapFree")), pressure: pressure_of(pressure, available, total),
+    }
+}
+
+/// All at once. `attention` comes later: it needs the looks before this one.
+pub fn Looker.look(mut k: Looker, runs: HeroRuns, now: i64, at_ms: u64) -> SystemNow needs { machine.VolumeSys, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let ms = if k.looks == 0 { 0 } else { std.num.max(grown(at_ms, k.at_ms), 1) }
+    k.looks += 1
+    k.at_ms = at_ms
+    let ticks = ticks_in(text_of("/proc/stat"))
+    let used: Vec<f32> = [busy_percent(if i < k.ticks.len() { k.ticks[i] } else { ticks[i] }, ticks[i]) for i in 0..ticks.len()]
+    let seen = k.processes(ticks)
+    let parents: Map<u32, u32> = Map.new()
+    for p in seen { parents.insert(p.pid, p.line.parent) }
+    let all = [p.clone() for p in seen if !p.line.is_kernel]
+    let (read, written) = (0u64, 0u64)
+    for p in all { read += p.read; written += p.written }
+    all.sort_by { a, b => b.cpu.cmp(a.cpu) }
+    let top_cpu = k.heaviest(all, parents, runs, ms)
+    all.sort_by { a, b => b.line.memory.cmp(a.line.memory) }
+    let top_memory = k.heaviest(all, parents, runs, ms)
+    let traffic = traffic_in(text_of("/proc/net/dev"))
+    let network = network_of(traffic, k.traffic, ms)
+    k.traffic = Map.new()
+    for t in traffic { k.traffic.insert(t.name.clone(), (t.came, t.went)) }
+    k.ticks = ticks
+    if k.looks % 5 == 1 { k.temps = temperatures(sensors(), mut k.hottest) }
+    if k.looks % 15 == 1 { k.power = battery() }
+    let gpu = card(mut k.cards)
+    if gpu is .None { gpu = nvidia() }
+    let missing: Vec<str> = []
+    if k.temps.is_empty() { missing.push("temperatures") }
+    if gpu is .None { missing.push("gpu") }
+    if k.power is .None { missing.push("battery") }
+    let loads = [std.num.parse_f32(w) ?? 0.0 for w in words(text_of("/proc/loadavg"))]
+    for _ in loads.len()..3 { loads.push(0.0) }
+    let up = text_of("/proc/uptime").split(".")[0]
+    SystemNow {
+        at: rpcbin.Time { secs: now }, uptime_ms: whole(up) * 1000, hostname: k.facts.hostname.clone(), cpu_model: k.facts.cpu_model.clone(), cpu_cores: k.facts.cpu_cores, cpu_threads: if used.is_empty() { 0 } else { (used.len() - 1).to_u32() },
+        cpu_percent: if used.is_empty() { 0.0 } else { used[0] }, cores: if used.is_empty() { [] } else { used.slice(1, used.len()) }, load1: loads[0], load5: loads[1], load15: loads[2],
+        memory: memory_of(text_of("/proc/meminfo"), text_of("/proc/pressure/memory")), network, disk_read_rate: per_second(read, ms), disk_write_rate: per_second(written, ms),
+        volumes: volumes_of(disks_now(), machine.Places.all()), processes: all.len().to_u32(), top_cpu, top_memory, services: runs.services.clone(),
+        sensors: Sensors { temperatures: k.temps.clone(), gpu, battery: k.power.clone(), missing }, sample_every_ms: EVERY_MS, history_ms: KEPT_S * 1000,
+    }
+}

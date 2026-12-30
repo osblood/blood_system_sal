@@ -1,0 +1,33 @@
+/// The mycelium node of this machine: at its socket when it has one, else at its address for programs.
+namespace sal.net
+
+priv const ADMIN: str = "http://127.0.0.1:8989/api/v1/admin"
+
+@derive(std.Json) priv struct Admin { nodeSubnet: Option<str> = .None, nodePubkey: Option<str> = .None }
+@derive(std.Json) priv struct Endpoint { proto: str = "", socketAddr: str = "" }
+@derive(std.Json) priv struct PeerSeen { endpoint: Endpoint = Endpoint {}, connectionState: str = "" }
+
+priv fn read_admin(path: str) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let a = provide { machine.Report.Quiet } { machine.web_ask(machine.Ask { url: "$ADMIN$path", timeout_ms: 3000 })? }
+    if a.status != 200 { fail machine.trouble(.DependencyUnavailable, "HTTP ${a.status}") }
+    std.text.from_utf8_lossy(a.body)
+}
+
+pub fn peers_in(json: str) -> Vec<str> fails { std.json.Bad } { ["${p.endpoint.proto}://${p.endpoint.socketAddr} ${p.connectionState}".trim().clone() for p in std.json.decode<Vec<PeerSeen>>(json)?] }
+
+/// The address that a node has in its subnet.
+pub fn address_in(subnet: str) -> str { let a = subnet.split("/")[0].clone(); if a.ends_with("::") { "${a}1" } else { a } }
+
+pub fn mycelium_peers() -> Vec<str> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let text = read_admin("/peers") catch { t => fail machine.trouble(.DependencyUnavailable, "mycelium not reachable: ${t.message}") }
+    peers_in(text) catch { e => fail machine.trouble(.DependencyUnavailable, "mycelium answer: $e") }
+}
+
+pub fn mycelium_status() -> MyceliumStatus needs { machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } {
+    let at_socket: Option<sal.user.NodeInfo> = try { with_timeout(std.time.millis(3000)) { .Some(sal.user.node_info("")?) } } catch { _ => .None }
+    let peers = (mycelium_peers() ?? []).len().to_u32()
+    if at_socket is .Some(n) { return MyceliumStatus { up: true, address: .Some(n.node_ip.clone()), pubkey: .Some(n.node_pubkey.clone()), peers, subnet: .Some(n.node_subnet.clone()) } }
+    let text = read_admin("") catch { _ => return MyceliumStatus {} }
+    let a = std.json.decode<Admin>(text) catch { _ => return MyceliumStatus {} }
+    MyceliumStatus { up: true, address: if a.nodeSubnet is .Some(s) { .Some(address_in(s)) } else { .None }, pubkey: a.nodePubkey.clone(), peers, subnet: a.nodeSubnet.clone() }
+}

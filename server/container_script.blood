@@ -1,0 +1,270 @@
+/// The script that finds an engine or sets one up, the same here and on another host, where it goes over SSH. What it is told
+/// stands in front of it: one word out of three for each, and nothing that a caller wrote.
+///
+/// It prints `SOCKET=<path>`, `ENGINE=docker|podman` and `INSTALLED=0|1`; `CONFIGURE=ok` or `CONFIGURE=failed:<what>` when it
+/// set up Podman; `GROUP=added` or `GROUP=failed` when it put the user in the group `docker`. It ends with 3 when this is not
+/// Linux, 4 when there is no engine and none may be installed, 5 when there is no package manager that it knows.
+namespace sal.container
+
+pub fn deploy_script(engine: EngineChoice, install: bool, group: bool) -> str {
+    "set -eu\nWANT=${if engine is .Podman { "podman" } else { "docker" }}\nINSTALL=${if install { "1" } else { "0" }}\nGROUP=${if group { "1" } else { "0" }}\n$SCRIPT"
+}
+
+priv const SCRIPT: str = r##"# A socket counts when an engine answers on it: a dead engine leaves its
+# socket file behind, and that is no engine.
+answers() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -m 3 --unix-socket "$1" http://x/_ping 2>/dev/null | grep -q OK
+  else
+    [ -S "$1" ]
+  fi
+}
+# Rootless Podman (a non-root deploy) listens in the user's runtime dir. With no
+# login session there is no /run/user/UID (systemd-logind makes it), so the
+# runtime dir is under the user's Hero tree, and hero_proc runs the socket.
+if [ "$(id -u)" != 0 ] && [ ! -d "/run/user/$(id -u)" ]; then
+  mkdir -p "$HOME/hero/var/run/podman" && chmod 700 "$HOME/hero/var/run" "$HOME/hero/var/run/podman"
+  export XDG_RUNTIME_DIR="$HOME/hero/var/run"
+fi
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+find_sock() {
+  for s in /var/run/docker.sock /run/podman/podman.sock "$XDG_RUNTIME_DIR/podman/podman.sock"; do
+    if [ -S "$s" ] && answers "$s"; then echo "$s"; return 0; fi
+  done
+  return 1
+}
+kind_of() { case "$1" in *podman*) echo podman;; *) echo docker;; esac; }
+SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo -n"
+ME=$(id -un)
+# Podman for a non-root deploy runs rootless, as that user: a rootful socket
+# is root's and the SAL, running as the user, could not open it.
+ROOTLESS=0; [ "$WANT" = podman ] && [ "$(id -u)" != 0 ] && ROOTLESS=1
+# Rootless Podman maps container uids onto the user's subordinate ids; a user
+# made without them cannot run a container ("no subuid ranges found").
+ensure_subids() {
+  for f in /etc/subuid /etc/subgid; do
+    $SUDO touch "$f" 2>/dev/null || true
+    grep -q "^$ME:" "$f" 2>/dev/null && continue
+    START=$(awk -F: 'BEGIN { m = 100000 } { e = $2 + $3; if (e > m) m = e } END { print m }' "$f")
+    if [ "$f" = /etc/subuid ]; then OPT=--add-subuids; else OPT=--add-subgids; fi
+    $SUDO usermod "$OPT" "$START-$((START + 65535))" "$ME" || echo "could not add $f range for $ME" >&2
+  done
+  podman system migrate >/dev/null 2>&1 || true
+}
+# The rootless API socket as a systemd user unit, kept across logout and
+# reboot by lingering (without it the user manager, and the socket, stop
+# when the SSH session ends).
+start_rootless() {
+  $SUDO loginctl enable-linger "$ME" || echo "could not enable lingering for $ME" >&2
+  i=0
+  until [ -S "$XDG_RUNTIME_DIR/bus" ]; do
+    i=$((i+1)); [ "$i" -le 15 ] || break
+    sleep 1
+  done
+  systemctl --user enable --now podman.socket
+  podman_keep_up_reload
+  # Containers made with restart=always (every Hero) start again at boot.
+  [ "$WANT" = podman ] && { systemctl --user enable podman-restart.service || true; }
+}
+# podman.service (`podman system service`) exits after 5 s idle by default; a
+# burst of calls then re-activates it past podman.socket's trigger limit and
+# the socket fails for good (trigger-limit-hit: "connection refused" from then
+# on). A drop-in keeps the API service up once started: the distro's own
+# ExecStart with --time=0. Rootful in /etc/systemd/system, rootless in the
+# user's ~/.config/systemd/user; the unit file is found without a bus, so the
+# drop-in is in place before the user manager first starts.
+if [ "$ROOTLESS" = 1 ]; then
+  KEEPUP_SC="systemctl --user"; KEEPUP_W=""
+  KEEPUP_D="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/podman.service.d"
+  KEEPUP_UNITS="/etc/systemd/user/podman.service /usr/lib/systemd/user/podman.service /lib/systemd/user/podman.service"
+else
+  KEEPUP_SC="$SUDO systemctl"; KEEPUP_W="$SUDO"
+  KEEPUP_D=/etc/systemd/system/podman.service.d
+  KEEPUP_UNITS="/etc/systemd/system/podman.service /usr/lib/systemd/system/podman.service /lib/systemd/system/podman.service"
+fi
+podman_keep_up() {
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || return 0
+  FRAG=$($KEEPUP_SC show -p FragmentPath --value podman.service 2>/dev/null) || FRAG=""
+  if [ -z "$FRAG" ] || [ ! -f "$FRAG" ]; then
+    FRAG=""; for U in $KEEPUP_UNITS; do if [ -f "$U" ]; then FRAG=$U; break; fi; done
+  fi
+  [ -n "$FRAG" ] || return 0
+  BASE=$(sed -n 's/^ExecStart=\(..*\)$/\1/p' "$FRAG" | tail -1 | sed -E 's/ (--time[= ]|-t )[0-9]+//g')
+  [ -n "$BASE" ] || { echo "podman.service: no ExecStart in $FRAG" >&2; return 1; }
+  KEEPUP_WANT=$(printf '[Service]\nExecStart=\nExecStart=%s --time=0\n' "$BASE")
+  if [ "$(cat "$KEEPUP_D/hero.conf" 2>/dev/null)" = "$KEEPUP_WANT" ]; then
+    echo "podman.service: kept up by $KEEPUP_D/hero.conf (as it was)" >&2
+  else
+    $KEEPUP_W mkdir -p "$KEEPUP_D" && printf '%s\n' "$KEEPUP_WANT" | $KEEPUP_W tee "$KEEPUP_D/hero.conf" >/dev/null || return 1
+    echo "podman.service: kept up by $KEEPUP_D/hero.conf (written)" >&2
+    podman_keep_up_reload
+  fi
+  # A socket that already tripped its trigger limit stays failed until reset.
+  if [ "$($KEEPUP_SC is-failed podman.socket 2>/dev/null)" = failed ]; then
+    $KEEPUP_SC reset-failed podman.socket podman.service 2>/dev/null || true
+    $KEEPUP_SC start podman.socket 2>/dev/null || true
+    echo "podman.socket: was failed (trigger limit), reset and started" >&2
+  fi
+  return 0
+}
+# Make systemd read the drop-in; a running API service restarts into it
+# (KillMode=process: its containers keep running). Quiet when there is no bus
+# yet: the manager reads the drop-in when it starts.
+podman_keep_up_reload() {
+  [ -f "$KEEPUP_D/hero.conf" ] || return 0
+  $KEEPUP_SC daemon-reload 2>/dev/null || return 0
+  $KEEPUP_SC try-restart podman.service 2>/dev/null || true
+}
+# What Podman needs to behave like Docker for the SAL. Best effort and
+# idempotent: a box where sudo is refused keeps working, minus these.
+podman_setup() {
+  # Docker speaks plain HTTP to a registry on 127.0.0.0/8; Podman wants
+  # HTTPS unless told otherwise (image_push / image_pull to localhost:<port>).
+  D=/etc/containers/registries.conf.d
+  F=$D/50-hero-loopback.conf
+  CONF=""
+  if [ ! -f "$F" ]; then
+    if ! { $SUDO mkdir -p "$D" 2>/dev/null &&
+      printf '%s\n' '# hero_system_sal engine_deploy: loopback registries speak plain HTTP, as Docker assumes.' \
+        '[[registry]]' 'location = "localhost"' 'insecure = true' '' \
+        '[[registry]]' 'location = "127.0.0.1"' 'insecure = true' \
+        | $SUDO tee "$F" >/dev/null; }; then
+      echo "could not write $F" >&2; CONF="$CONF could not write $F;"
+    fi
+  fi
+  # Ubuntu's AppArmor profile for pasta (rootless Podman's network helper)
+  # does not let podman stop it, so removing a container fails with
+  # "rootless netns: kill network process: permission denied".
+  P=/etc/apparmor.d/usr.bin.pasta
+  if [ -f "$P" ] && ! grep -q 'peer=podman' "$P" && command -v apparmor_parser >/dev/null 2>&1; then
+    if ! { $SUDO sed -i 's|^\( *\)include <abstractions/pasta>$|&\n\1signal (receive) set=(term, kill) peer=podman,  # hero_system_sal engine_deploy|' "$P" &&
+      $SUDO apparmor_parser -r "$P"; }; then
+      echo "could not patch $P" >&2; CONF="$CONF could not patch $P;"
+    fi
+  fi
+  podman_keep_up || CONF="$CONF could not keep podman.service up ($KEEPUP_D/hero.conf);"
+  # Best effort: the deploy goes on, the step says what was not done.
+  if [ -n "$CONF" ]; then echo "CONFIGURE=failed:$CONF"; else echo "CONFIGURE=ok"; fi
+  return 0
+}
+# A non-root user who may not open Docker's socket joins the `docker` group.
+# The new group holds for the next login, and the SAL's tunnel is one: the
+# deploy's verify step, made through that tunnel, is the check. (This
+# session cannot test it: sg is refused where it is not setuid.)
+join_docker_group() {
+  if $SUDO usermod -aG docker "$ME"; then echo "GROUP=added"; else echo "GROUP=failed"; return 1; fi
+}
+if [ "$GROUP" = 1 ] && [ "$(id -u)" != 0 ] && [ "$WANT" != podman ] &&
+   [ -S /var/run/docker.sock ] && command -v curl >/dev/null 2>&1 &&
+   ! answers /var/run/docker.sock && ! id -nG | tr ' ' '\n' | grep -qx docker; then
+  if join_docker_group; then
+    echo "SOCKET=/var/run/docker.sock"; echo "ENGINE=docker"; echo "INSTALLED=0"; exit 0
+  fi
+fi
+if S=$(find_sock); then
+  [ "$(kind_of "$S")" = podman ] && podman_setup
+  echo "SOCKET=$S"; echo "ENGINE=$(kind_of "$S")"; echo "INSTALLED=0"; exit 0
+fi
+# Installed but not started as this user (podman is there, no socket yet):
+# start it rather than reinstall.
+if [ "$ROOTLESS" = 1 ] && command -v podman >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  ensure_subids; podman_setup; start_rootless || true
+  i=0
+  until S=$(find_sock); do
+    i=$((i+1)); [ "$i" -le 15 ] || break
+    sleep 1
+  done
+  if S=$(find_sock); then
+    echo "SOCKET=$S"; echo "ENGINE=podman"; echo "INSTALLED=0"; exit 0
+  fi
+fi
+[ "$(uname -s)" = Linux ] || { echo "not a Linux host: install an engine by hand" >&2; exit 3; }
+[ "$INSTALL" = 1 ] || { echo "no container engine found and install is off" >&2; exit 4; }
+PKG=docker
+[ "$WANT" = podman ] && PKG=podman
+echo "installing $PKG"
+# Installs are supported on Ubuntu 24.04 (noble) and 26.04 (resolute) only. An engine
+# already there is still found and used on any host.
+. /etc/os-release 2>/dev/null
+case "$ID:$VERSION_CODENAME" in
+  ubuntu:noble|ubuntu:resolute) ;;
+  *) echo "install is supported on Ubuntu 24.04 (noble) and 26.04 (resolute) only; this host is $PRETTY_NAME" >&2; exit 6 ;;
+esac
+# With podman come its rootless helpers: newuidmap / newgidmap (uidmap,
+# shadow) and pasta (passt), which some distributions only recommend.
+if command -v apt-get >/dev/null 2>&1; then
+  EXTRA=""
+  [ "$PKG" = docker ] && PKG=docker.io
+  [ "$PKG" = podman ] && EXTRA="uidmap passt"
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -y
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$PKG" $EXTRA
+elif command -v dnf >/dev/null 2>&1; then
+  EXTRA=""
+  [ "$PKG" = docker ] && PKG=moby-engine
+  [ "$PKG" = podman ] && EXTRA="shadow-utils passt"
+  $SUDO dnf install -y "$PKG" $EXTRA
+elif command -v apk >/dev/null 2>&1; then
+  EXTRA=""
+  [ "$PKG" = podman ] && EXTRA="shadow-uidmap passt"
+  $SUDO apk add --no-cache "$PKG" $EXTRA
+elif command -v pacman >/dev/null 2>&1; then
+  EXTRA=""
+  [ "$PKG" = podman ] && EXTRA="passt"
+  $SUDO pacman -Sy --noconfirm "$PKG" $EXTRA
+elif command -v zypper >/dev/null 2>&1; then
+  EXTRA=""
+  [ "$PKG" = podman ] && EXTRA="passt"
+  $SUDO zypper --non-interactive install "$PKG" $EXTRA
+else
+  echo "no supported package manager (apt, dnf, apk, pacman, zypper)" >&2; exit 5
+fi
+if [ "$WANT" = podman ]; then UNIT=podman.socket; else UNIT=docker; fi
+# Configure before the engine first starts: it reads these at start.
+[ "$WANT" = podman ] && podman_setup
+[ "$ROOTLESS" = 1 ] && ensure_subids
+if [ "$ROOTLESS" = 1 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  start_rootless
+elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  $SUDO systemctl enable --now "$UNIT"
+  # Containers made with restart=always (every Hero) start again at boot:
+  # without this unit a host restart leaves every Hero exited.
+  [ "$WANT" = podman ] && { $SUDO systemctl enable podman-restart.service || true; }
+elif command -v rc-update >/dev/null 2>&1; then
+  if [ "$WANT" = podman ]; then
+    $SUDO rc-update add podman default || true; $SUDO service podman start || true
+  else
+    $SUDO rc-update add docker default; $SUDO service docker start
+  fi
+elif HP=$(command -v hero_proc 2>/dev/null || ls "$HOME/hero/bin/hero_proc" /hero/bin/hero_proc 2>/dev/null | head -1) && [ -n "$HP" ]; then
+  # A Hero box with no init system (hero_os: busybox init, hero_proc supervises
+  # everything): the engine's daemon becomes a hero_proc service, kept running.
+  if [ "$WANT" = podman ]; then
+    PS=/run/podman/podman.sock; [ "$ROOTLESS" = 1 ] && PS="$XDG_RUNTIME_DIR/podman/podman.sock"
+    SVC=podman_engine; EXEC="$(command -v podman) system service --time=0 unix://$PS"
+    [ "$ROOTLESS" = 1 ] && EXEC="env XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR $EXEC"
+  else
+    SVC=docker_engine; EXEC="$(command -v dockerd)"
+  fi
+  # Nothing on such a box mounts the cgroup filesystem, and the engine cannot
+  # run a container without it ("Devices cgroup isn't mounted").
+  if ! awk '$2 == "/sys/fs/cgroup"' /proc/mounts | grep -q .; then
+    $SUDO mkdir -p /sys/fs/cgroup && $SUDO mount -t cgroup2 none /sys/fs/cgroup || echo "could not mount cgroup2 at /sys/fs/cgroup" >&2
+  fi
+  "$HP" service add "$SVC" --description "container engine ($WANT), from hero_system_sal engine_deploy" >/dev/null 2>&1 || true
+  "$HP" service add-job "$SVC" main --exec "$EXEC" --process --restart always --timeout-ms 0 >/dev/null 2>&1 || true
+  # restart, not start: a service already there may be retrying a daemon that
+  # failed before the cgroup mount above
+  "$HP" service restart "$SVC" >/dev/null 2>&1 || "$HP" service start "$SVC"
+else
+  $SUDO service "$WANT" start || true
+fi
+i=0
+until S=$(find_sock); do
+  i=$((i+1)); [ "$i" -le 30 ] || { echo "engine installed but no socket appeared" >&2; exit 6; }
+  sleep 1
+done
+if [ "$GROUP" = 1 ] && [ "$(id -u)" != 0 ] && [ "$WANT" != podman ]; then
+  join_docker_group || true
+fi
+echo "SOCKET=$S"; echo "ENGINE=$(kind_of "$S")"; echo "INSTALLED=1"
+"##

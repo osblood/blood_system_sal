@@ -1,0 +1,150 @@
+/// What the samples mean: which disk is nearly full, what a person should look at, and the last hour as a line to draw.
+namespace sal.system
+
+/// How often the machine is looked at, and how long the samples are kept.
+pub const EVERY_MS: u64 = 2000
+pub const KEPT_S: u64 = 3600
+priv const GIB: u64 = 1073741824
+
+/// A disk of some size is also short of room when a small number of bytes is left.
+pub fn level_of(total: u64, available: u64) -> SpaceLevel {
+    let share = available.to_f64() / std.num.max(total, 1).to_f64()
+    if share < 0.05 || (available < 10 * GIB && total >= 64 * GIB) { .Critical } else if share < 0.15 || (available < 25 * GIB && total >= 128 * GIB) { .Low } else { .Ok }
+}
+
+pub fn lies_in(path: str, dir: str) -> bool { path == dir || dir == "/" || path.starts_with("$dir/") }
+
+/// The mount that holds a path: the deepest one.
+priv fn holder(disks: Vec<DiskInfo>, path: str) -> str {
+    let best = ""
+    for d in disks { if lies_in(path, d.mount) && d.mount.len() > best.len() { best = d.mount.clone() } }
+    best
+}
+
+/// One row for each store: what is mounted twice shares its room. What holds the home or the Hero comes first.
+pub fn volumes_of(disks: Vec<DiskInfo>, w: machine.Where) -> Vec<Volume> {
+    let (home, hero) = (holder(disks, w.home), holder(disks, w.root))
+    let out: Vec<Volume> = []
+    for d in disks {
+        if d.total == 0 || (d.total < GIB && !d.removable) { continue }
+        let holds: Vec<str> = []
+        if d.mount == home { holds.push("home") }
+        if d.mount == hero { holds.push("hero") }
+        let same: Option<u64> = .None
+        for i in 0..out.len() { let v = out[i].clone(); if same is .None && v.name == d.device && v.total == d.total && std.num.max(v.available, d.available) - std.num.min(v.available, d.available) < 268435456 { same = .Some(i) } }
+        if same is .Some(i) { for h in holds { if !out[i].holds.contains(h) { out[i].holds.push(h.clone()) } }; continue }
+        let used = d.total - std.num.min(d.available, d.total)
+        out.push(Volume { mount: d.mount.clone(), name: d.device.clone(), fs: d.fs.clone(), total: d.total, used, available: d.available, percent: (used.to_f64() / d.total.to_f64() * 100.0).to_f32(), level: level_of(d.total, d.available), holds, removable: d.removable })
+    }
+    out.sort_by { a, b => if a.holds.is_empty() != b.holds.is_empty() { if b.holds.is_empty() { std.Ordering.Less } else { std.Ordering.Greater } } else { b.total.cmp(a.total) } }
+    out
+}
+
+/// As people read the size of a disk: 1 GB is 10⁹.
+priv fn gb(b: u64) -> str {
+    let v = b.to_f64() / 1000000000.0
+    if v >= 100.0 { "${std.text.fmt_f64_fixed(v, 0)} GB" } else if v >= 1.0 { "${std.text.fmt_f64_fixed(v, 1)} GB" } else { "${std.text.fmt_f64_fixed(v * 1000.0, 0)} MB" }
+}
+/// As people read memory: 1 GB is 2³⁰.
+priv fn gib(b: u64) -> str { "${std.text.fmt_f64_fixed(b.to_f64() / 1073741824.0, 1)} GB" }
+priv fn round(x: f32) -> str { std.text.fmt_f64_fixed(x.to_f64(), 0) }
+
+priv fn say(mut out: Vec<Attention>, level: str, about: str, text: str) {
+    for a in out { if a.text == text { return } }
+    out.push(Attention { level: level.clone(), about: about.clone(), text: text.clone() })
+}
+
+priv fn about_disks(mut out: Vec<Attention>, n: SystemNow, past: Vec<SystemSample>) {
+    for v in n.volumes {
+        let name = if v.name == "" { v.mount.clone() } else { v.name.clone() }
+        match v.level {
+            .Critical => say(mut out, "critical", "disk", "$name is almost full: ${gb(v.available)} left of ${gb(v.total)} (${round(v.percent)}% used).")
+            .Low => say(mut out, "warning", "disk", "$name is getting full: ${gb(v.available)} left of ${gb(v.total)}.")
+            .Ok => ()
+        }
+    }
+    let recent = [s.clone() for s in past if n.at.secs - s.at.secs <= 600 && s.home_available > 0]
+    if recent.is_empty() { return }
+    let (a, b) = (recent[0].clone(), recent[recent.len() - 1].clone())
+    if a.home_available > b.home_available + 2000000000 {
+        say(mut out, "warning", "disk", "Free space fell by ${gb(a.home_available - b.home_available)} in the last ${std.num.max((b.at.secs - a.at.secs) / 60, 1)} minutes.")
+    }
+}
+
+priv fn about_memory(mut out: Vec<Attention>, m: MemoryNow) {
+    match m.pressure {
+        .Critical => say(mut out, "critical", "memory", "Memory is under heavy pressure: ${gib(m.used)} of ${gib(m.total)} in use, apps are being slowed.")
+        .Warning => say(mut out, "warning", "memory", "Memory is tight: ${gib(m.used)} of ${gib(m.total)} in use, the system is compressing and swapping to keep up.")
+        _ => ()
+    }
+    if m.swap_total > 0 && m.swap_used * 10 > m.swap_total * 8 { say(mut out, "warning", "swap", "Swap is nearly used up: ${gib(m.swap_used)} of ${gib(m.swap_total)}.") }
+}
+
+priv fn about_work(mut out: Vec<Attention>, n: SystemNow, past: Vec<SystemSample>) {
+    let minute = [s.cpu_percent.to_f64() for s in past if n.at.secs - s.at.secs <= 60]
+    if minute.len() >= 5 {
+        let sum = 0.0
+        for x in minute { sum += x }
+        let mean = sum / minute.len().to_f64()
+        let who = if n.top_cpu.is_empty() { "" } else { ", most of it ${n.top_cpu[0].hero.clone() ?? n.top_cpu[0].name.clone()} (${round(n.top_cpu[0].cpu_percent)}%)" }
+        if mean >= 85.0 { say(mut out, "warning", "cpu", "The CPU has been busy: ${std.text.fmt_f64_fixed(mean, 0)}% over the last minute$who.") }
+    }
+    if n.cpu_threads > 0 && n.load1.to_f64() > n.cpu_threads.to_f64() * 1.5 { say(mut out, "warning", "load", "More work is waiting than the cores can take: load ${std.text.fmt_f64_fixed(n.load1.to_f64(), 1)} on ${n.cpu_threads} threads.") }
+}
+
+/// What is worth a look now, the most serious first.
+pub fn attention_of(n: SystemNow, past: Vec<SystemSample>) -> Vec<Attention> {
+    let out: Vec<Attention> = []
+    about_disks(mut out, n, past)
+    about_memory(mut out, n.memory)
+    about_work(mut out, n, past)
+    for t in n.sensors.temperatures { if t.critical is .Some(c) && t.celsius >= c { say(mut out, "critical", "temperature", "${t.label} is at ${round(t.celsius)} °C, at its critical mark.") } }
+    if n.sensors.battery is .Some(b) && !b.on_ac && b.percent < 15.0 { say(mut out, "warning", "battery", "The battery is at ${round(b.percent)}%.") }
+    let first = [a.clone() for a in out if a.level == "critical"]
+    for a in out { if a.level != "critical" { first.push(a.clone()) } }
+    first
+}
+
+pub fn sample_of(n: SystemNow) -> SystemSample {
+    let home: u64 = 0
+    for v in n.volumes { if v.holds.contains("home") { home = v.available; break } }
+    SystemSample {
+        at: n.at, cpu_percent: n.cpu_percent, cores: n.cores.clone(), load1: n.load1, mem_used: n.memory.used, mem_cached: n.memory.cached, mem_compressed: n.memory.compressed, swap_used: n.memory.swap_used,
+        rx_rate: n.network.rx_rate, tx_rate: n.network.tx_rate, disk_read_rate: n.disk_read_rate, disk_write_rate: n.disk_write_rate, home_available: home, gpu_percent: if n.sensors.gpu is .Some(g) { .Some(g.percent) } else { .None },
+    }
+}
+
+priv fn mean_f32(xs: Vec<f32>) -> f32 { let sum = 0.0; for x in xs { sum += x.to_f64() }; (sum / std.num.max(xs.len(), 1).to_f64()).to_f32() }
+priv fn mean_u64(xs: Vec<u64>) -> u64 { let sum = 0.0; for x in xs { sum += x.to_f64() }; (sum / std.num.max(xs.len(), 1).to_f64()).to_u64() }
+
+/// Neighbours as one point, dated by the last of them.
+priv fn merged(g: Vec<SystemSample>) -> SystemSample {
+    let last = g[g.len() - 1].clone()
+    let gpu: Vec<f32> = []
+    for x in g { if x.gpu_percent is .Some(p) { gpu.push(p) } }
+    SystemSample {
+        at: last.at, cpu_percent: mean_f32([x.cpu_percent for x in g]), cores: [mean_f32([if i < x.cores.len() { x.cores[i] } else { 0.0 } for x in g]) for i in 0..last.cores.len()],
+        load1: mean_f32([x.load1 for x in g]), mem_used: mean_u64([x.mem_used for x in g]), mem_cached: mean_u64([x.mem_cached for x in g]), mem_compressed: mean_u64([x.mem_compressed for x in g]),
+        swap_used: mean_u64([x.swap_used for x in g]), rx_rate: mean_u64([x.rx_rate for x in g]), tx_rate: mean_u64([x.tx_rate for x in g]), disk_read_rate: mean_u64([x.disk_read_rate for x in g]),
+        disk_write_rate: mean_u64([x.disk_write_rate for x in g]), home_available: last.home_available, gpu_percent: if gpu.is_empty() { .None } else { .Some(mean_f32(gpu)) },
+    }
+}
+
+/// At most so many points.
+pub fn thinned(all: Vec<SystemSample>, points: u64) -> Vec<SystemSample> {
+    if all.len() <= points { return all.clone() }
+    let each = (all.len() + points - 1) / points
+    let out: Vec<SystemSample> = []
+    let at: u64 = 0
+    while at < all.len() { out.push(merged(all.slice(at, std.num.min(at + each, all.len())))); at += each }
+    out
+}
+
+/// The room on the disk of the home so long ago: of the sample nearest to that. None when the samples do not go back so far.
+pub fn home_room_ago(past: Vec<SystemSample>, now: i64, secs: i64) -> Option<u64> {
+    let at = now - secs
+    if past.is_empty() || past[0].at.secs > at + 120 { return .None }
+    let (best, far) = (past[0].home_available, std.i64.MAX)
+    for s in past { let d = (s.at.secs - at).abs(); if d < far { far = d; best = s.home_available } }
+    if best == 0 { .None } else { .Some(best) }
+}

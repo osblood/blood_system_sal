@@ -1,9 +1,16 @@
 /// The operations of `process`: what a worker does for each of them.
 namespace sal.process
 
-pub enum ProcessWork { Nothing }
+pub enum ProcessWork {
+    /// `pid`, or all with a name that fits when it runs: a number that somebody else got while this waited is not hit.
+    Kill { pid: Option<u32>, name: str, tree: bool, grace_ms: u64 },
+    WaitExit { pid: u32, ms: u64 },
+}
 
 /// Does it, and gives the result as JSON.
-pub fn do_process(w: ProcessWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+pub fn do_process(w: ProcessWork) -> str needs { machine.Report, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { machine.Trouble } {
+    match w {
+        .Kill { pid, name, tree, grace_ms } => std.json.encode(kill(if pid is .Some(p) { [p].to_vec() } else { named(name)? }, tree, grace_ms)?),
+        .WaitExit { pid, ms } => std.json.encode(wait_exit(pid, ms)?),
+    }
 }

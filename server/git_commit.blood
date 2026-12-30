@@ -1,0 +1,191 @@
+/// Commits: built in memory first, so that a caller can sign the text, and written then.
+namespace sal.git
+
+/// Lines without blanks at the end, one empty line between parts, and none around.
+pub fn tidy_message(m: str) -> str {
+    let out = ""
+    let gap = false
+    for l in m.split("\n") {
+        let t = l.trim_end()
+        if t == "" { gap = out != ""; continue }
+        if gap { out.push("\n"); gap = false }
+        out.push("$t\n")
+    }
+    out
+}
+
+/// The commits that a merge in progress brings, as its file names them.
+pub fn Repo.merge_heads(r: Repo) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    if !exists("${r.git_dir}/MERGE_HEAD") { return [] }
+    let bytes = std.sys.Fs.read("${r.git_dir}/MERGE_HEAD") catch { e => fail failed("MERGE_HEAD cannot be read: ${io_words(e)}") }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        let id = l.trim()
+        if id == "" { continue }
+        full_id(id) catch { _ => fail failed("MERGE_HEAD holds a line that is not a commit id: ${std.json.encode(id)}") }
+        if r.commit_of(id)? is .None { fail failed("MERGE_HEAD names $id, which is not a commit here: object not found - no match for id ($id); class=Odb (9); code=NotFound (-3)") }
+        out.push(id)
+    }
+    out
+}
+/// Only those that HEAD does not have.
+priv fn Repo.merging(r: Repo, head: Option<str>) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<str> = []
+    for id in r.merge_heads()? { if head is .Some(h) && (h == id || r.is_ancestor(id, h)?) { continue }; out.push(id.clone()) }
+    out
+}
+priv const MERGE_FILES: Vec<str> = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"]
+priv fn Repo.forget_merge(r: Repo) needs { std.sys.Fs } { for f in MERGE_FILES { let _ = try std.sys.Fs.remove("${r.git_dir}/$f") } }
+
+/// The files that a caller names, each by its own name: what lies in a folder, and what the last commit had there.
+priv fn Repo.each_file(r: Repo, asked: Vec<str>, env: Map<str, str>, head: Option<str>) -> Vec<str> needs { Tools } fails { machine.Trouble } {
+    let out: Vec<str> = []
+    for p in r.rels(asked) {
+        let dir = "${r.root}/$p"
+        let on_disk = is_dir(dir)
+        let tracked: Vec<GitTreeEntry> = if head is .Some(h) && (p == "" || r.tree_at(h, p)? is .Some(_)) { r.tree_list(h, p, true)? } else { [] }
+        if (on_disk && p != "" && exists("$dir/.git")) || (!on_disk && tracked.is_empty()) { out.push(p.clone()); continue }
+        if on_disk { for f in r.run_with(["ls-files", "--others", "--exclude-standard", "-z", "--", if p == "" { "." } else { p.clone() }], env)?.good()?.parts() { if !f.ends_with("/") { out.push(f.clone()) } } }
+        for e in tracked { if e.kind == "blob" { out.push(e.path.clone()) } }
+    }
+    by_folder(mut out)
+    out.dedup()
+    let index = [e.path.clone() for e in r.index()?]
+    let kept: Vec<str> = []
+    for f in out { if is_there("${r.root}/$f") || index.contains(f) || (head is .Some(h) && r.entry(h, f)? is .Some(_)) { kept.push(f.clone()) } }
+    kept
+}
+/// `a/b` goes before `a.b`: names are compared part by part.
+pub fn by_folder(mut v: Vec<str>) { v.sort_by { a, b => std.text.cmp(a.replace("/", "\0"), b.replace("/", "\0")) } }
+
+/// None: there is nothing to commit.
+pub fn Repo.commit_build(r: Repo, q: GitCommitReq) -> Option<GitCommitDraft> needs { Tools } fails { machine.Trouble } {
+    let rewrite: Vec<(str, Vec<u8>)> = []
+    for f in q.rewrite ?? [] { rewrite.push((cut_front(f.path, "/"), decoded(f.path, f.base64)?)) }
+    let s = scope_of(q.r#scope)?
+    r.need_tree()?
+    let head = r.head_commit()?
+    let stage = q.stage ?? GitStage.Index
+    let amend = q.amend ?? false
+    r.with_index(true) { env =>
+        let paths: Vec<str> = []
+        if stage is .Only {
+            r.run_with(["read-tree", "--reset", r.base()?], env)?.must()?
+            paths = r.each_file(list(q.paths), env, head)?
+            r.take_in(paths, env)?
+        } else if stage is .All || stage is .Tracked { paths = r.stage(list(q.paths), stage is .All, stage is .Tracked, s, env)? }
+        for (path, content) in rewrite {
+            if !s.keeps(path) { continue }
+            let mode: u32 = 0o100644
+            for e in index_of(r.run_with(["ls-files", "--stage", "-t", "-z", "--", path.clone()], env)?.text()) { if e.path == path && e.stage == 0 { mode = e.mode } }
+            let id = r.feed(["hash-object", "-w", "--stdin"], content, Map.new())?.good()?.text().trim()
+            r.index_info([info_line(mode, id, 0, path)], env)?
+            if !paths.contains(path) { paths.push(path.clone()) }
+        }
+        let others = if !amend && head is .Some(_) { r.merging(head)? } else { [] }
+        if !amend && head is .Some(_) && others.is_empty() { r.forget_merge() }
+        let torn = !r.run_with(["ls-files", "--unmerged", "-z"], env)?.good()?.out.is_empty()
+        if !others.is_empty() {
+            if torn || !r.run(["ls-files", "--unmerged", "-z"])?.good()?.out.is_empty() { fail machine.invalid("the merge has unresolved conflicts; resolve them first") }
+            if stage is .Only { for c in names_of(r.ask(["diff", "--cached", "--no-renames", "--name-status", "-z", r.base()?, "--"])?) { if !paths.contains(c.path) { fail machine.invalid("cannot commit a subset of a merge: '${c.path}' changed by the merge is not in paths") } } }
+        } else if torn { fail machine.invalid("unmerged paths in the index; resolve them first") }
+        let tree = r.run_with(["write-tree"], env)?.good()?.text().trim()
+        let same = tree == r.need_tree_of(r.base()?)? || (stage is .Only && paths.is_empty())
+        if same && !amend && others.is_empty() && !(q.allow_empty ?? false) { return .None }
+        let draft = r.draft_commit(q, head, others, tree)?
+        draft.paths = paths
+        let out: Option<GitCommitDraft> = .Some(draft)
+        out
+    }?
+}
+pub fn decoded(what: str, text: str) -> Vec<u8> fails { machine.Trouble } { std.enc.base64_decode_vec(std.bytes.of_str(text.trim()).view_of(), .Standard) catch { _ => fail machine.invalid("$what: not base64 (${not_base64(text.trim())})") } }
+priv fn not_base64(text: str) -> str {
+    let i: u64 = 0
+    for b in std.bytes.of_str(text) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '=') { return "Invalid symbol $b, offset $i." }
+        i += 1
+    }
+    if text.trim_matches("=").len() % 4 == 1 { "Invalid input length: ${text.len()}" } else { "Invalid padding" }
+}
+
+priv fn Repo.draft_commit(r: Repo, q: GitCommitReq, head: Option<str>, others: Vec<str>, tree: str) -> GitCommitDraft needs { Tools } fails { machine.Trouble } {
+    let committer = if q.committer is .Some(c) { timed(c) } else { r.committer(q.fallback)? }
+    let given: Option<GitPerson> = if q.author is .Some(a) { .Some(timed(a)) } else { .None }
+    if q.amend ?? false {
+        let .Some(h) = head.clone() else { fail machine.invalid("nothing to amend: HEAD has no commit") }
+        let old = raw_of(std.text.from_utf8_lossy(r.objects([h])?[0].2.view_of()))
+        let text = commit_text(tree, old.parents, given ?? old.author, committer, if q.message.trim() == "" { old.message.clone() } else { tidy_message(q.message) })
+        return GitCommitDraft { parent: head.clone(), payload: text }
+    }
+    if q.message.trim() == "" { fail machine.invalid("commit message is empty") }
+    let parents: Vec<str> = []
+    if head is .Some(h) { parents.push(h.clone()) }
+    for o in others { parents.push(o.clone()) }
+    let author = given ?? if q.committer is .None { author_beside(committer) } else { committer.clone() }
+    GitCommitDraft { parent: head.clone(), payload: commit_text(tree, parents, author, committer, tidy_message(q.message)), merged: parents.len() > 1 }
+}
+
+/// A commit from a tree that is ready, whose files are put in place when it is written.
+pub fn Repo.draft_of(r: Repo, tree: str, parents: Vec<str>, message: str, author: Option<GitPerson>, committer: Option<GitPerson>) -> GitCommitDraft needs { Tools } fails { machine.Trouble } {
+    let does = if committer is .Some(c) { timed(c) } else { r.committer(author)? }
+    let wrote = if author is .Some(a) { timed(a) } else if committer is .None { author_beside(does) } else { does.clone() }
+    GitCommitDraft { parent: .Some(parents[0].clone()), payload: commit_text(tree, parents, wrote, does, tidy_message(message)), checkout: true }
+}
+
+/// What the log of HEAD says of a commit.
+pub fn commit_words(payload: str, merged: bool) -> str {
+    let two = payload.splitn("\n\n", 2)
+    let parents = two[0].split("\n").count { l => l.starts_with("parent ") }
+    let kind = if parents == 0 { "commit (initial)" } else if merged || parents > 1 { "commit (merge)" } else { "commit" }
+    "$kind: ${if two.len() > 1 { two[1].splitn("\n", 2)[0].clone() } else { "" }}"
+}
+/// The text of a commit with a signature in its head.
+pub fn with_signature(payload: str, field: str, signature: str) -> str {
+    let two = payload.splitn("\n\n", 2)
+    "${two[0]}\n$field ${signature.trim_end().replace("\n", "\n ")}\n\n${if two.len() > 1 { two[1].clone() } else { "" }}"
+}
+
+pub fn Repo.commit_write(r: Repo, d: GitCommitDraft, signature: Option<str>, field: Option<str>, words: Option<str>) -> str needs { Tools } fails { machine.Trouble } {
+    let head = r.head_commit()?
+    if head != d.parent { fail machine.invalid("HEAD moved since the commit was built (${d.parent ?? ""} → ${head ?? ""}); build it again") }
+    let name = some(field) ?? "gpgsig"
+    if name.contains("\n") || name.contains(" ") { fail machine.invalid("invalid header '$name'") }
+    let id = r.write_object("commit", if some(signature) is .Some(s) { with_signature(d.payload, name, s) } else { d.payload.clone() })?
+    if d.checkout { r.switch_to(id, false)? }
+    r.move_head(d.parent, id, some(words) ?? commit_words(d.payload, d.merged))?
+    if d.checkout { r.end_state(); r.fill_large()?; return id }
+    if d.merged { r.forget_merge() }
+    if !d.paths.is_empty() { r.settle(id, d.paths)? }
+    id
+}
+/// The index now has these files as the commit has them.
+priv fn Repo.settle(r: Repo, id: str, paths: Vec<str>) needs { Tools } fails { machine.Trouble } {
+    let there: Map<str, GitTreeEntry> = Map.new()
+    for e in entries_of(r.ask(["ls-tree", "-r", "-z", "--full-tree", id.clone()])?) { there.insert(e.path.clone(), e.clone()) }
+    let lines: Vec<str> = []
+    for p in paths { lines.push("0 $NO_ID\t$p"); if there.lookup(p) is .Some(e) { lines.push(info_line(e.mode, e.id, 0, p)) } }
+    r.index_info(lines, Map.new())?
+    let _ = r.run(["update-index", "-q", "--refresh"])?
+}
+
+/// Moves the branch that is checked out, or HEAD itself when there is none, if it is still at `old`.
+pub fn Repo.move_head(r: Repo, old: Option<str>, id: str, words: str) needs { Tools } fails { machine.Trouble } {
+    if r.head_ref() is .Some(full) && full.starts_with("refs/heads/") { r.update_ref(Move { name: "HEAD", new: id.clone(), old: (old ?? NO_ID).clone() }, words)?.must()?; return }
+    r.set_head(id, "checkout: moving from ${old ?? ""} to ${old ?? id}")?
+}
+
+/// Nothing is in progress any more.
+pub fn Repo.end_state(r: Repo) needs { std.sys.Fs } {
+    for f in ["MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "REVERT_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG"] { let _ = try std.sys.Fs.remove("${r.git_dir}/$f") }
+    for d in ["rebase-merge", "rebase-apply", "sequencer"] { let _ = try std.sys.Fs.remove_tree("${r.git_dir}/$d") }
+}
+
+pub fn Repo.commit_create(r: Repo, q: GitCommitReq) -> GitCommitted needs { Tools } fails { machine.Trouble } {
+    let .Some(d) = r.commit_build(q)? else { return GitCommitted {} }
+    GitCommitted { commit: .Some(r.commit_write(d, .None, .None, .None)?) }
+}
+pub fn write_draft(q: GitCommitWriteReq) -> str needs { Tools } fails { machine.Trouble } {
+    let r = open(q.at)?
+    r.locked(q.lease) { => r.commit_write(q.draft, q.signature, q.header, q.reflog)? }?
+}

@@ -1,0 +1,86 @@
+/// A second container like the first.
+namespace sal.container
+
+/// The image from which a clone of this name is made.
+pub fn clone_image(name: str) -> str { "hero_clone/${name.lower()}:latest" }
+
+/// The folders of the host that a container has, and whether it only reads them: a clone gets them too.
+pub fn bind_sources(v: std.json.Value) -> Vec<(str, bool)> { [(text(m, "Source"), !(yes(m, "RW") ?? true)) for m in binds(v)] }
+priv fn binds(v: std.json.Value) -> Vec<std.json.Value> { [m.clone() for m in each_of(v, "Mounts") { m => m.clone() } if text(m, "Type") == "bind"] }
+
+/// `v` with one member set, or taken away with `.None`.
+pub fn with_member(v: std.json.Value, name: str, to: Option<std.json.Value>) -> std.json.Value {
+    let o = std.json.object()
+    members(v) { k, x => if k != name { o.push(k, x) } }
+    if to is .Some(x) { o.push(name, x) }
+    o.finish()
+}
+priv fn string(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+/// The host picks other ports for the clone.
+priv fn free_ports(host: std.json.Value) -> std.json.Value {
+    let .Some(all) = find(host, "PortBindings") else { return host.clone() }
+    let o = std.json.object()
+    members(all) { port, list =>
+        let one = [with_member(b, "HostPort", .Some(string(""))).encode() for b in each_of(list, "") { b => b.clone() }]
+        o.push(port, if list.is_null() { .Null } else { std.json.Value.parse("[${std.text.join(one, ",")}]") ?? .Null })
+    }
+    with_member(host, "PortBindings", .Some(o.finish()))
+}
+
+/// The networks of a container, without what made them its own: its addresses, and its id and name as other names.
+priv fn endpoints(v: std.json.Value) -> Vec<(str, str)> {
+    let (id, name) = (text(v, "Id"), bare(text(v, "Name")))
+    let mode = text(v, "HostConfig.NetworkMode")
+    // These have the network of another, or none.
+    if mode.starts_with("container:") || mode == "host" || mode == "none" { return [] }
+    let (first, out): (Vec<(str, str)>, Vec<(str, str)>) = ([], [])
+    each_member(v, "NetworkSettings.Networks") { net, ep =>
+        let o = Obj {}
+        o.put("Aliases", strings([a.clone() for a in texts(ep, "Aliases") if a != short(id) && a != name && a != id]))
+        if find(ep, "Links") is .Some(l) { o.put("Links", l.encode()) }
+        if find(ep, "DriverOpts") is .Some(d) { o.put("DriverOpts", d.encode()) }
+        if net == mode { first.push((net.clone(), o.done())) } else { out.push((net.clone(), o.done())) }
+    }
+    first.append_move(move out)
+    first
+}
+
+/// The body that makes the clone, and the networks that it is joined to after that: only one goes into the body.
+pub fn clone_body(v: std.json.Value, image: str, host: str) -> (str, Vec<(str, str)>) fails { machine.Trouble } {
+    let .Some(config) = find(v, "Config") else { fail machine.internal("container inspect: no Config") }
+    let old = std.json.object().finish()
+    if find(config, "Labels") is .Some(l) { old = l.to_owned() }
+    let labels = with_member(old, "org.hero.clone.source", .Some(string(bare(text(v, "Name")))))
+    let body = with_member(with_member(with_member(with_member(config, "MacAddress", .None), "Image", .Some(string(image))), "Hostname", .Some(string(host))), "Labels", .Some(labels))
+    if find(v, "HostConfig") is .Some(h) { body = with_member(body, "HostConfig", .Some(free_ports(h))) }
+    let nets = endpoints(v)
+    if !nets.is_empty() {
+        let (net, ep) = nets[0].clone()
+        nets = nets.slice(1, nets.len())
+        body = with_member(body, "NetworkingConfig", .Some(std.json.Value.parse("{\"EndpointsConfig\":{${std.json.encode(net)}:$ep}}") ?? .Null))
+    }
+    (body.encode(), nets)
+}
+
+pub fn Conn.clone_of(c: Conn, r: ContainerCloneReq) -> ContainerCloneResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = seg(r.name, "container name")?
+    let v = c.look(r.id)?
+    let source = bare(text(v, "Name"))
+    if (try c.look(name)) is .Ok(_) { fail machine.conflict("container $name already exists").hinted("pick another name, or container_remove it first") }
+    let host = if r.hostname is .Some(h) && h.trim() != "" { h.trim() } else { name.clone() }
+    let image = clone_image(name)
+    machine.info(SRC, "committing $source to $image")
+    let _ = c.commit(ContainerCommitReq { id: text(v, "Id"), repo: split_ref(image).0, tag: .Some("latest"), message: .Some("clone of $source"), pause: r.pause })?
+    let (body, nets) = clone_body(v, image, host)?
+    let made = c.json("POST", "/containers/create?name=${query(name)}", Body.Json(body), "container create")?
+    let id = text(made, "Id")
+    machine.info(SRC, "created $name (${short(id)}) from $image, hostname $host")
+    for (net, ep) in nets {
+        c.ask("POST", "/networks/${seg(net, "network")?}/connect", Body.Json("{\"Container\":${std.json.encode(id)},\"EndpointConfig\":$ep}"))?.check("network connect")?
+        machine.info(SRC, "connected $name to $net")
+    }
+    if r.start { let _ = c.switch(id, "start", "")?; machine.info(SRC, "started $name") }
+    let d = c.detail(id)?
+    ContainerCloneResult { id, name: d.summary.name.clone(), hostname: host, image, source, state: d.summary.state, ip_address: d.ip_address.clone(), ports: d.summary.ports.clone(), warnings: texts(made, "Warnings") }
+}

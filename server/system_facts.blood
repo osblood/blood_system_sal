@@ -1,0 +1,196 @@
+/// What this machine is: its system, its processors, its disks, and where the things of a Hero are.
+namespace sal.system
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+/// The words of a line, however many blanks are between them.
+priv fn words(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+priv fn whole(s: str) -> u64 { std.num.parse_u64(s.trim()) catch { _ => 0 } }
+/// The only number in a small file of /sys.
+priv fn number_at(path: str) -> Option<u64> needs { std.sys.Fs } { let n: Option<u64> = try std.num.parse_u64(text_of(path).trim()); n }
+
+/// `NAME="Ubuntu"` in a file of such lines.
+priv fn setting_in(text: str, name: str) -> Option<str> {
+    let start = "$name="
+    let out: Option<str> = .None
+    for l in std.text.lines(text) { if out is .None && l.starts_with(start) { let value = l[start.len()..l.len()].clone(); let bare = value.replace("\"", ""); out = .Some("$bare") } }
+    out
+}
+
+/// The name and the version of the distribution.
+priv fn system_name(release: str, older: str) -> (str, str) {
+    let name = setting_in(release, "NAME") ?? (setting_in(older, "DISTRIB_ID") ?? "")
+    let version = setting_in(release, "VERSION_ID") ?? (setting_in(older, "DISTRIB_RELEASE") ?? "")
+    (name, version)
+}
+
+pub struct Processors { pub model: str = "", pub cores: u32 = 0, pub threads: u32 = 0 }
+
+/// From /proc/cpuinfo. A core is one place in one chip: its threads name the same two numbers.
+pub fn processors_in(info: str) -> Processors {
+    let out = Processors {}
+    let cores: Map<str, bool> = Map.new()
+    for block in info.split("\n\n") {
+        let (core, chip, number) = ("", "", "")
+        for l in std.text.lines(block) {
+            let at = l.find(":") catch { _ => continue }
+            let value = l[at + 1..l.len()].trim()
+            match l[0..at].trim() {
+                "model name" => if out.model == "" { out.model = value.clone() }
+                "core id" => core = value.clone()
+                "physical id" => chip = value.clone()
+                "processor" => number = value.clone()
+                _ => ()
+            }
+        }
+        if number == "" { continue }
+        out.threads += 1
+        cores.insert(if core != "" && chip != "" { "$chip/$core" } else { number }, true)
+    }
+    out.cores = cores.len().to_u32()
+    out
+}
+
+/// A field of /proc/meminfo, in bytes.
+priv fn memory_field(info: str, name: str) -> u64 {
+    let start = "$name:"
+    for l in std.text.lines(info) { if l.starts_with(start) { let w = words(l); return if w.len() > 1 { whole(w[1]) * 1024 } else { 0 } } }
+    0
+}
+
+/// When the box started, in /proc/stat.
+priv fn boot_time_in(stat: str) -> i64 {
+    for l in std.text.lines(stat) { if l.starts_with("btime ") { return whole(l[6..l.len()].clone()).to_i64() } }
+    0
+}
+
+/// What kind of machine it is not: a hint, from what a container or a hypervisor leaves to be seen.
+priv fn virtual_in(is_docker: bool, first_group: str, product: str, processors: str) -> str {
+    if is_docker || first_group.contains("docker") { return "docker" }
+    if first_group.contains("kubepods") { return "kubernetes" }
+    let p = product.trim().lower()
+    let known: Vec<(str, str)> = [("kvm", "kvm"), ("qemu", "qemu"), ("vmware", "vmware"), ("virtualbox", "virtualbox"), ("cloud hypervisor", "cloud-hypervisor")]
+    for (word, name) in known { if p.contains(word) { return name.clone() } }
+    if processors.contains(" hypervisor") { "vm" } else { "none" }
+}
+
+/// Whose number this is, in /etc/passwd; the number itself when nobody has it.
+priv fn user_in(passwd: str, uid: str) -> str {
+    for l in std.text.lines(passwd) { let f = l.split(":"); if f.len() > 2 && f[2] == uid { return f[0].clone() } }
+    uid.clone()
+}
+
+/// The numbers of the real and of the effective user, in /proc/<pid>/status.
+priv fn uids_in(status: str) -> (str, str) {
+    for l in std.text.lines(status) { if l.starts_with("Uid:") { let w = words(l); if w.len() > 2 { return (w[1].clone(), w[2].clone()) } } }
+    ("", "")
+}
+
+pub fn facts() -> SystemInfo needs { std.sys.Fs, machine.Places } fails { machine.Trouble } {
+    let (cpu, mem) = (text_of("/proc/cpuinfo"), text_of("/proc/meminfo"))
+    if cpu == "" || mem == "" { fail machine.trouble(.DependencyUnavailable, "this system's CPU and memory figures cannot be read") }
+    let (os_name, os_version) = system_name(text_of("/etc/os-release"), text_of("/etc/lsb-release"))
+    let p = processors_in(cpu)
+    let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
+    let docker = std.sys.Fs.exists("/.dockerenv") ?? false
+    SystemInfo {
+        hostname: text_of("/proc/sys/kernel/hostname").trim().clone(), os: .Linux, os_name, os_version, kernel: text_of("/proc/sys/kernel/osrelease").trim().clone(),
+        platform: if arch == "aarch64" { "linux-arm64" } else { "linux-amd64" }, arch,
+        cpu_model: p.model.clone(), cpu_cores: p.cores, cpu_threads: p.threads,
+        mem_total: memory_field(mem, "MemTotal"), swap_total: memory_field(mem, "SwapTotal"), boot_time: rpcbin.Time { secs: boot_time_in(text_of("/proc/stat")) },
+        virt: .Some(virtual_in(docker, text_of("/proc/1/cgroup"), text_of("/sys/class/dmi/id/product_name"), cpu)),
+        user: user_in(text_of("/etc/passwd"), uids_in(text_of("/proc/self/status")).1), home: machine.Places.all().home,
+    }
+}
+
+/// One line of /proc/mounts.
+pub struct Mount { pub device: str, pub at: str, pub fs: str }
+
+/// These are no places for files.
+priv const NOT_DISKS: Vec<str> = ["rootfs", "sysfs", "proc", "devtmpfs", "cgroup", "cgroup2", "pstore", "squashfs", "rpc_pipefs", "iso9660", "devpts", "hugetlbfs", "mqueue", "tmpfs", "cifs", "nfs", "nfs4", "autofs"]
+
+/// Blanks and backslashes in a name are written as numbers there.
+priv fn unescape(s: str) -> str { s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\") }
+
+pub fn mounts_in(table: str) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for l in std.text.lines(table) {
+        let f = words(l)
+        if f.len() < 3 || NOT_DISKS.contains(f[2]) || f[0].starts_with("sunrpc") { continue }
+        let (device, at, fs) = (unescape(f[0]), unescape(f[1]), f[2].clone())
+        if at.starts_with("/sys") || at.starts_with("/proc") || (at.starts_with("/run") && !at.starts_with("/run/media")) { continue }
+        let known = false
+        for m in out { if m.device == device && m.at == at && m.fs == fs { known = true } }
+        if !known { out.push(Mount { device, at, fs }) }
+    }
+    out
+}
+
+/// The devices that are plugged in with USB.
+priv fn plugged() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("/dev/disk/by-id") catch { _ => return out } {
+        if !e.name.starts_with("usb-") { continue }
+        // It is a link: `../../sdb1`.
+        let real = std.sys.Fs.read_link("/dev/disk/by-id/${e.name}") catch { _ => continue }
+        out.push("/dev/${std.path.file_name(real) ?? ""}")
+    }
+    out
+}
+
+pub fn disks_now() -> Vec<DiskInfo> needs { machine.VolumeSys, std.sys.Fs, std.os.Libc } {
+    let usb = plugged()
+    let out: Vec<DiskInfo> = []
+    for m in mounts_in(text_of("/proc/mounts")) {
+        let r = machine.room_at(m.at) ?? machine.Room { total: 0, free: 0, available: 0 }
+        out.push(DiskInfo { mount: m.at.clone(), device: m.device.clone(), fs: m.fs.clone(), total: r.total, free: r.free, available: if r.total == 0 { 0 } else { r.available }, removable: usb.contains(m.device) })
+    }
+    out
+}
+
+pub fn hero_paths() -> HeroPaths needs { machine.Places } {
+    let w = machine.Places.all()
+    HeroPaths { logs: "${w.var}/logs", root: w.root, code: w.code, var: w.var, build: w.build, bin: w.bin, sockets: w.sockets, cfg: w.cfg }
+}
+
+/// They mark a secret when they are a whole part of a name (`API_KEY`, `GH_PAT`), and not inside one (`KEYBOARD`).
+priv const SECRET_WORDS: Vec<str> = ["key", "keys", "pat", "dsn", "auth", "pass", "pwd", "cookie", "private", "seed", "mnemonic", "signature"]
+/// They mark one anywhere in a name (`GITHUBTOKEN`, `DBPASSWORD`).
+priv const SECRET_STEMS: Vec<str> = ["token", "secret", "password", "passwd", "credential", "apikey", "privatekey"]
+
+pub fn is_secret_name(name: str) -> bool {
+    let k = name.lower()
+    for s in SECRET_STEMS { if k.contains(s) { return true } }
+    let word = ""
+    for b in std.bytes.of_str(k) {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { word.push_byte(b); continue }
+        if SECRET_WORDS.contains(word) { return true }
+        word = ""
+    }
+    SECRET_WORDS.contains(word)
+}
+
+/// `postgres://user:password@host/db`
+pub fn has_url_password(v: str) -> bool {
+    let at = v.find("://") catch { _ => return false }
+    let rest = v[at + 3..v.len()]
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    let who = rest[0..end]
+    let sign = who.rfind("@") catch { _ => return false }
+    who[0..sign].contains(":")
+}
+
+/// The environment of the service, by name, without its secrets.
+pub fn environment() -> Vec<EnvVar> needs { machine.Places } {
+    let out: Vec<EnvVar> = []
+    for x in machine.Places.all().env {
+        let at = x.find("=") catch { _ => continue }
+        let (key, value) = (x[0..at].clone(), x[at + 1..x.len()].clone())
+        out.push(EnvVar { value: if is_secret_name(key) || has_url_password(value) { "***" } else { value }, key })
+    }
+    out.sort_by_key(|e| e.key.clone())
+    out
+}
+
+/// Whether this service has the rights of root.
+pub fn is_root() -> bool { std.os.current_euid() == .Some(0u32) }

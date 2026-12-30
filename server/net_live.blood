@@ -1,18 +1,36 @@
-/// What the domain `net` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The network: what is there, whether something can be reached, and getting files.
 namespace sal.net
 
-pub layer NetApi.Live: NetApi {
-    fn net_interfaces() -> std.Vec<NetInterface> fails { rpcbin.Fault } { rpcbin.not_made("net_interfaces")? }
-    fn net_routes() -> std.Vec<NetRoute> fails { rpcbin.Fault } { rpcbin.not_made("net_routes")? }
-    fn net_listeners() -> std.Vec<sal.process.SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("net_listeners")? }
-    fn net_port_free(port: u32) -> bool fails { rpcbin.Fault } { rpcbin.not_made("net_port_free")? }
-    fn net_resolve(name: str) -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("net_resolve")? }
-    fn net_tcp_check(req: TcpCheckInput) -> TcpCheck fails { rpcbin.Fault } { rpcbin.not_made("net_tcp_check")? }
-    fn net_http_check(req: HttpCheckInput) -> HttpCheck fails { rpcbin.Fault } { rpcbin.not_made("net_http_check")? }
-    fn net_http_wait(req: HttpWaitInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("net_http_wait")? }
-    fn net_http_wait_result(op_id: str) -> HttpCheck fails { rpcbin.Fault } { rpcbin.not_made("net_http_wait_result")? }
-    fn net_download(req: DownloadInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("net_download")? }
-    fn net_download_result(op_id: str) -> DownloadResult fails { rpcbin.Fault } { rpcbin.not_made("net_download_result")? }
-    fn net_mycelium_status() -> MyceliumStatus fails { rpcbin.Fault } { rpcbin.not_made("net_mycelium_status")? }
-    fn net_mycelium_peers() -> std.Vec<str> fails { rpcbin.Fault } { rpcbin.not_made("net_mycelium_peers")? }
+priv fn port_in(p: u32) -> u16 fails { rpcbin.Fault } { if p > 65535 { fail sal.engine.fault(machine.invalid("bad port $p")) }; p.to_u16() }
+
+pub layer NetApi.Live: NetApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn net_interfaces() -> std.Vec<NetInterface> fails { rpcbin.Fault } {
+        let text = provide { machine.Report.Quiet } { machine.ask("ip", ["-j", "-s", "addr"], 5000) catch { t => fail sal.engine.fault(t) } }
+        interfaces_in(text) catch { t => fail sal.engine.fault(t) }
+    }
+    fn net_routes() -> std.Vec<NetRoute> fails { rpcbin.Fault } { routes() catch { t => fail sal.engine.fault(t) } }
+    fn net_listeners() -> std.Vec<sal.process.SocketInfo> fails { rpcbin.Fault } { sal.process.listeners() }
+    fn net_port_free(port: u32) -> bool fails { rpcbin.Fault } { is_port_free(port_in(port)?) }
+    fn net_resolve(name: str) -> std.Vec<str> fails { rpcbin.Fault } { addresses_of(name) catch { t => fail sal.engine.fault(t) } }
+    fn net_tcp_check(req: TcpCheckInput) -> TcpCheck fails { rpcbin.Fault } { tcp_check(req.host, port_in(req.port)?, std.num.clamp(req.timeout_ms ?? 3000, 10, 120000)) }
+    fn net_http_check(req: HttpCheckInput) -> HttpCheck fails { rpcbin.Fault } { provide { machine.Report.Quiet } { http_check(req) catch { t => fail sal.engine.fault(t) } } }
+    fn net_http_wait(req: HttpWaitInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        sal.engine.submit(sal.engine.Order {
+            kind: "net.net_http_wait", title: "wait for ${machine.shown_url(req.check.url)}", options: req.op.clone(),
+            work: .Net(NetWork.Wait { check: req.check.clone(), total_ms: std.num.min(req.timeout_ms, 86400000), every_ms: std.num.clamp(req.interval_ms ?? 1000, 100, 60000) }),
+        })
+    }
+    fn net_http_wait_result(op_id: str) -> HttpCheck fails { rpcbin.Fault } { sal.engine.result<HttpCheck>(op_id, "net.net_http_wait")? }
+    fn net_download(req: DownloadInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        if !machine.is_web(req.url) { fail sal.engine.fault(machine.invalid("url must be http(s)")) }
+        let dest = sal.engine.path(req.dest, .Write)?
+        if !req.extract && !req.overwrite && machine.is_there(dest) { fail sal.engine.fault(machine.trouble(.AlreadyExists, "$dest already exists (set overwrite)")) }
+        sal.engine.submit(sal.engine.Order {
+            kind: "net.net_download", title: "download ${machine.shown_url(req.url)}", options: req.op.clone(), locks: [sal.engine.Lock { key: "path:$dest", alone: true }],
+            work: .Net(NetWork.Download { req: req.clone(), dest, policy: sal.engine.policy() }),
+        })
+    }
+    fn net_download_result(op_id: str) -> DownloadResult fails { rpcbin.Fault } { sal.engine.result<DownloadResult>(op_id, "net.net_download")? }
+    fn net_mycelium_status() -> MyceliumStatus fails { rpcbin.Fault } { mycelium_status() }
+    fn net_mycelium_peers() -> std.Vec<str> fails { rpcbin.Fault } { mycelium_peers() catch { t => fail sal.engine.fault(t) } }
 }

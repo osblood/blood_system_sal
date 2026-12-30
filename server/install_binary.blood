@@ -1,0 +1,88 @@
+/// A program as it travels: one zstd frame, known by the hash of its bytes. And whether what came out is a whole program,
+/// before it takes the place of one.
+namespace sal.install
+
+/// More than this is no program of ours.
+priv const MOST: u64 = 8589934592
+
+/// The size of what is in a packed file: one frame that says it, has a checksum, and nothing behind it.
+pub fn size_in(packed: [u8]) -> u64 fails { machine.Trouble } {
+    if packed.len() < 4 || packed[0] != 0x28 || packed[1] != 0xb5 || packed[2] != 0x2f || packed[3] != 0xfd { fail machine.internal("not a packed file: it is not a zstd frame") }
+    let (head, end) = std.compress.zstd.scan_frame(packed) catch { _ => fail machine.internal("a broken packed file") }
+    if !head.has_checksum { fail machine.internal("not a packed file: the zstd frame has no checksum") }
+    let .Some(size) = head.content_size else { fail machine.internal("not a packed file: the zstd frame does not name its size") }
+    if end != packed.len() { fail machine.internal("not a packed file: ${packed.len() - end} bytes after the zstd frame") }
+    size
+}
+
+pub fn unpack(packed: Vec<u8>, drop: str) -> Vec<u8> fails { machine.Trouble } {
+    let got = drop_id(packed)
+    if got != drop { fail machine.internal("the packed file hashes to $got, not $drop") }
+    let size = size_in(packed.view_of())?
+    if size > MOST { fail machine.internal("the packed file says it holds $size bytes") }
+    let out = std.compress.zstd.decompress(packed.view_of(), size) catch { _ => fail machine.internal("a broken packed file") }
+    if out.len() != size { fail machine.internal("unpacked ${out.len()} bytes, the packed file names $size") }
+    out
+}
+
+pub fn sha256_of(bytes: [u8]) -> str { rpcbin.hex(std.crypto.sha256(bytes)) }
+
+/// `n` bytes at `at` as a number. 0 when they are not there.
+priv fn number(b: [u8], at: u64, n: u64, big: bool) -> u64 {
+    if at + n > b.len() { return 0 }
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | b[if big { at + i } else { at + n - 1 - i }].to_u64() }
+    v
+}
+priv fn begins(b: [u8], with: [u8]) -> bool { b.len() >= with.len() && b[0..with.len()] == with }
+
+/// What is wrong with a program file, or "". It says in its head how long it must be.
+pub fn flaw_of(b: [u8]) -> str {
+    if b.is_empty() { return "the file is empty" }
+    if begins(b, [0x7f, 'E', 'L', 'F']) { return elf_flaw(b) }
+    if begins(b, [0xfe, 0xed, 0xfa, 0xce]) || begins(b, [0xfe, 0xed, 0xfa, 0xcf]) { return mach_flaw(b, true) }
+    if begins(b, [0xce, 0xfa, 0xed, 0xfe]) || begins(b, [0xcf, 0xfa, 0xed, 0xfe]) { return mach_flaw(b, false) }
+    if begins(b, [0xca, 0xfe, 0xba, 0xbe]) { return fat_flaw(b) }
+    if begins(b, ['#', '!']) || begins(b, ['M', 'Z']) { return "" }
+    "not an executable (no ELF, Mach-O, PE or #! header)"
+}
+
+priv fn elf_flaw(b: [u8]) -> str {
+    if b.len() < 6 || (b[4] != 1 && b[4] != 2) { return "ELF: unknown class" }
+    if b[5] != 1 && b[5] != 2 { return "ELF: unknown byte order" }
+    let (wide, big) = (b[4] == 2, b[5] == 2)
+    if b.len() < (if wide { 64u64 } else { 52u64 }) { return "ELF: header cut short" }
+    let w: u64 = if wide { 8 } else { 4 }
+    let (programs, sections) = (number(b, if wide { 0x20 } else { 0x1c }, w, big), number(b, if wide { 0x28 } else { 0x20 }, w, big))
+    let sizes: u64 = if wide { 0x36 } else { 0x2a }
+    let end = programs + number(b, sizes, 2, big) * number(b, sizes + 2, 2, big)
+    if end > b.len() { return "ELF: program headers end at $end, the file has ${b.len()} bytes (truncated)" }
+    let count = number(b, sizes + 6, 2, big)
+    if sections == 0 || count == 0 { return if has_mark(b[0..std.num.min(b.len(), 4096)]) { "" } else { "ELF: missing section headers" } }
+    let last = sections + number(b, sizes + 4, 2, big) * count
+    if last > b.len() { "ELF: missing section headers: they end at $last, the file has ${b.len()} bytes (truncated)" } else { "" }
+}
+/// A program packed by upx has no table of sections, and names itself.
+priv fn has_mark(b: [u8]) -> bool { let i: u64 = 0; while i + 4 <= b.len() { if b[i] == 'U' && b[i + 1] == 'P' && b[i + 2] == 'X' && b[i + 3] == '!' { return true }; i += 1 }; false }
+
+/// Programs for several processors in one file, with a table of them.
+priv fn fat_flaw(b: [u8]) -> str {
+    let n = number(b, 4, 4, true)
+    if b.len() < 8 { return "universal binary: header cut short" }
+    // A class file of Java begins the same, and has a big number here.
+    if n == 0 || n > 32 { return "universal binary: $n slices" }
+    for i in 0..n {
+        let at = 8 + i * 20
+        if at + 16 > b.len() { return "universal binary: slice table cut short" }
+        let end = number(b, at + 8, 4, true) + number(b, at + 12, 4, true)
+        if end > b.len() { return "universal binary: slice $i ends at $end, the file has ${b.len()} bytes (truncated)" }
+    }
+    ""
+}
+
+priv fn mach_flaw(b: [u8], big: bool) -> str {
+    if b.len() < 24 { return "Mach-O: header cut short" }
+    let wide = b[if big { 3 } else { 0 }] == 0xcf
+    let end = (if wide { 32u64 } else { 28u64 }) + number(b, 20, 4, big)
+    if end > b.len() { "Mach-O: load commands end at $end, the file has ${b.len()} bytes (truncated)" } else { "" }
+}

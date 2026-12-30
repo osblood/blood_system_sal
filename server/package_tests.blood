@@ -1,0 +1,70 @@
+namespace sal.package
+
+test "a name that is more than a name is refused" {
+    for n in ["curl", "g++", "openssl@3", "libc6:i386", "python3.12", "lib_x"] { check_name(n)? }
+    for n in ["nginx-", "-y", "./x.deb", "/srv/x.deb", "pkg=1.2", "extra/pkg", "", ".hidden"] { assert (try check_name(n)) is .Err(_) }
+}
+
+test "dpkg counts what is installed" {
+    let v = dpkg_in("curl\t7.81.0-1ubuntu1.20\tii \tcommand line tool for transferring data\nwget\t1.21.2\trc \tretrieves files\njq\t1.6-2.1ubuntu3\tii \t\nheld\t1.0\thi \ta held package\ngone\t\tun \t\n")
+    assert [e.name.clone() for e in v] == ["curl", "jq", "held"]
+    assert v[0].version == .Some("7.81.0-1ubuntu1.20")
+    assert v[0].description == .Some("command line tool for transferring data")
+    assert v[1].description is .None
+}
+
+test "apt search and policy" {
+    let v = apt_search_in("ripgrep - Recursively searches directories - for a regex pattern\n")
+    assert v[0] == Entry { name: "ripgrep", description: .Some("Recursively searches directories - for a regex pattern") }
+    let m = apt_policy_in("ripgrep:\n  Installed: (none)\n  Candidate: 13.0.0-2ubuntu0.1\n  Version table:\ngone:\n  Installed: (none)\n  Candidate: (none)\n")
+    assert m.lookup("ripgrep") == .Some("13.0.0-2ubuntu0.1")
+    assert !m.contains("gone")
+}
+
+test "apk, pacman and brew" {
+    let a = apk_in("busybox-1.36.1-r29 - Size optimized toolbox\nlibcrypto3-3.3.2-r1\n")
+    assert a[0] == Entry { name: "busybox", version: .Some("1.36.1-r29"), description: .Some("Size optimized toolbox") }
+    assert a[1] == Entry { name: "libcrypto3", version: .Some("3.3.2-r1") }
+    let p = pacman_in("local/bash 5.2.037-1 (base)\n    The GNU Bourne Again shell\nextra/ripgrep 14.1.1-1 [installed]\n    A search tool\n")
+    assert p[0] == Entry { name: "bash", version: .Some("5.2.037-1"), description: .Some("The GNU Bourne Again shell") }
+    assert p[1].name == "ripgrep"
+    assert brew_in("openssl@3 3.3.1 3.3.2\njq 1.7.1\n")[0].version == .Some("3.3.2")
+    assert [e.name.clone() for e in brew_search_in("==> Formulae\njq\n\njqp\n")] == ["jq", "jqp"]
+}
+
+test "a change runs as root, and brew never" {
+    assert as_root(.Apt, change_line(.Apt, .Install, "jq"), false) == ["sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--quiet", "jq"]
+    assert as_root(.Apt, change_line(.Apt, .Upgrade, "jq"), true) == ["apt-get", "install", "--only-upgrade", "-y", "--quiet", "jq"]
+    assert as_root(.Brew, change_line(.Brew, .Remove, "jq"), false) == ["brew", "uninstall", "--quiet", "jq"]
+}
+
+test "systems made from Arch" {
+    assert is_like_arch("NAME=x\nID=manjaro\nID_LIKE=arch\n")
+    assert is_like_arch("ID=\"arch\"\n")
+    assert !is_like_arch("ID=ubuntu\nID_LIKE=debian\n")
+}
+
+test "why a manager failed" {
+    let t = failed("install", 100, "sudo: a password is required\n")
+    assert t.message == "install: Command failed with code 100: sudo: a password is required"
+    assert t.exit_code == .Some(100)
+    assert t.hint == "the SAL needs root or passwordless sudo for apt / apk / pacman changes"
+    assert failed("remove", 1, "no such package").hint == ""
+}
+
+test "an upgrade of everything names what moved" {
+    let was: Vec<Entry> = [Entry { name: "a", version: .Some("1") }, Entry { name: "b", version: .Some("1") }, Entry { name: "gone", version: .Some("1") }]
+    assert moved(was, [Entry { name: "new", version: .Some("1") }, Entry { name: "a", version: .Some("1") }, Entry { name: "b", version: .Some("2") }]) == ["b", "new"]
+}
+
+test "the script for another host" {
+    let s = remote_script(.Remove, ["jq", "g++"], true)
+    assert s.starts_with("set -u\nACTION=remove\nUPDATE=1\nset -- 'jq' 'g++'\nif [ \"$$(id -u)\" = 0 ]; then SUDO=\"\"\n")
+    assert s.contains("dpkg-query -W -f='$${Status} $${Version}\\n' \"$$1\"")
+    assert s.ends_with("done\n")
+    let r = outcome_in(sal.system.Ran { ok: true, out: ["MANAGER=apt-get", "PKG=changed jq", "PKG=unchanged g++", "PKG=failed x"] })
+    assert (r.changed.clone(), r.unchanged.clone(), r.failed.clone()) == (["jq"], ["g++"], ["x"])
+    assert remote_failed(.Install, "root@h:22", .Some(10), "no sudo").message == "root@h:22: no sudo"
+    assert remote_failed(.Install, "root@h:22", .Some(12), "x").step == "update_index"
+    assert remote_failed(.Install, "root@h:22", .Some(7), "exit 7").message == "install on root@h:22: exit 7"
+}

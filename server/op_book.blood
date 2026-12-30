@@ -73,6 +73,9 @@ pub fn Op.reference(o: Op) -> sal.shared.OpRef {
     sal.shared.OpRef { op_id: o.id.clone(), kind: o.kind.clone(), state: o.state, done: o.settled, error: o.error.clone(), result_json: o.result.clone() }
 }
 
+/// `slot`: it still counts for its domain.
+priv struct Taken { locks: Vec<Lock>, domain: str, slot: bool = true }
+
 pub struct Book {
     pub ops: Map<str, Op>,
     /// Who waits, the oldest first.
@@ -80,12 +83,17 @@ pub struct Book {
     priv slots: Map<str, u32>,
     /// By key: how many read it, or -1 for one that has it alone.
     priv held: Map<str, i64>,
+    /// By operation: what it took when it began, until its worker is done. Apart from `ops`, for somebody can delete an
+    /// operation as soon as it has ended, a moment before its worker gives back what it holds.
+    priv taken: Map<str, Taken>,
     /// The server stops: what ends now is not written down as ended, but as interrupted at the next start.
     pub draining: bool,
     pub bytes: u64,
+    /// The locks on git repositories that callers keep between their calls.
+    pub leases: Map<str, sal.git.Held>,
 }
 
-pub fn Book.new() -> Book { Book { ops: Map.new(), queue: [], slots: Map.new(), held: Map.new(), draining: false, bytes: 0 } }
+pub fn Book.new() -> Book { Book { ops: Map.new(), queue: [], slots: Map.new(), held: Map.new(), taken: Map.new(), draining: false, bytes: 0, leases: Map.new() } }
 
 /// One key once: alone wins.
 priv fn merged(locks: Vec<Lock>) -> Vec<Lock> {
@@ -133,6 +141,7 @@ pub fn Book.start(mut b: Book, now_s: i64, now_ms: u64, limit: str -> u64) -> Ve
         }
         for l in locks { let n = b.held.lookup(l.key) ?? 0; b.held.insert(l.key.clone(), if l.alone { -1 } else { n + 1 }) }
         b.slots.insert(domain.clone(), (b.slots.lookup(domain) ?? 0) + 1)
+        b.taken.insert(id.clone(), Taken { locks: locks.clone(), domain: domain.clone() })
         let _ = b.ops.modify(id) { mut x => x.state = .Running; x.progress = .None; x.started_at = .Some(now_s); x.started_ms = now_ms }
         out.push(id.clone())
     }
@@ -157,17 +166,17 @@ priv fn Book.free_slot(mut b: Book, domain: str) {
 
 /// Its worker is ready with it: the slot and the locks are free again.
 pub fn Book.release(mut b: Book, id: str) {
-    let .Some((locks, domain)) = b.needs_of(id) else { return }
-    let given_up = false
-    if b.ops.get_view(id) is .Some(o) { given_up = o.abandoned }
-    b.unlock(locks)
-    if !given_up { b.free_slot(domain) }
+    let .Some(t) = b.taken.remove(id) else { return }
+    b.unlock(t.locks)
+    if t.slot { b.free_slot(t.domain) }
     let _ = b.ops.modify(id) { mut x => x.locks = []; x.abandoned = false }
 }
 
 /// Its worker does not come back: others may have its slot, but not what it locked.
 pub fn Book.abandon(mut b: Book, id: str) {
-    let .Some((_, domain)) = b.needs_of(id) else { return }
+    let domain = ""
+    let _ = b.taken.modify(id) { mut t => if t.slot { t.slot = false; domain = t.domain.clone() } }
+    if domain == "" { return }
     b.free_slot(domain)
     let _ = b.ops.modify(id) { mut x => x.abandoned = true }
 }

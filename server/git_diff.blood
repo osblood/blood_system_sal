@@ -1,0 +1,262 @@
+/// Differences between two states: a revision, the index, the files, nothing, or two files outside of any repository.
+namespace sal.git
+
+pub enum Side { Rev(str), Index, Worktree, Empty, File(str) }
+
+priv fn side_of(s: Option<GitDiffSide>, other: Side) -> Side needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let .Some(d) = s else { return other.clone() }
+    match d.kind {
+        .Rev => { let rev = some(d.rev) ?? { fail machine.invalid("a rev side needs `rev`") }; name_ok("rev", rev)?; Side.Rev(rev) }
+        .Index => Side.Index, .Worktree => Side.Worktree, .Empty => Side.Empty,
+        .File => { let f = some(d.file) ?? { fail machine.invalid("a file side needs `file`") }; Side.File(checked_path(f)?) }
+    }
+}
+/// As the Rust service writes it.
+priv fn Side.words(s: Side) -> str { match s { .Rev(r) => "Rev(${std.json.encode(r)})", .Index => "Index", .Worktree => "Worktree", .Empty => "Empty", .File(f) => "File(${std.json.encode(f)})" } }
+priv fn Side.is_tree(s: Side) -> bool { s is .Rev(_) || s is .Empty }
+
+/// One comparison, ready to run: with which index, and what to say to git.
+priv struct Compared { priv args: Vec<str>, priv where_to: Vec<str>, priv new_files: bool, priv stage: Vec<str>, priv turned: bool, priv cached: bool, priv on_disk: bool }
+
+pub fn Repo.tree_named(r: Repo, s: Side) -> str needs { Tools } fails { machine.Trouble } {
+    let .Rev(rev) = s else { return NO_TREE }
+    if rev == "HEAD" { return r.object_of("HEAD^{tree}")? ?? NO_TREE }
+    r.need_tree_of(rev)?
+}
+
+priv fn Repo.compared(r: Repo, q: GitDiffReq) -> Compared needs { Tools } fails { machine.Trouble } {
+    let (a, b) = (side_of(q.r#from, Side.Rev("HEAD"))?, side_of(q.to, Side.Worktree)?)
+    let s = scope_of(q.r#scope)?
+    let turned = (a is .Worktree && !(b is .Worktree)) || (a is .Index && b.is_tree())
+    let (first, second) = if turned { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
+    let args: Vec<str> = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all", if q.renames ?? false { "--find-renames=50%" } else { "--no-renames" }]
+    if turned { for x in ["-R", "--src-prefix=b/", "--dst-prefix=a/"] { args.push(x.clone()) } }
+    if q.ignore_whitespace ?? false { args.push("--ignore-all-space") }
+    if q.patience ?? false { args.push("--patience") }
+    if q.context is .Some(n) { args.push("--unified=$n") }
+    let news = q.include_untracked ?? false
+    if first is .Index && second is .Worktree { () }
+    else if first.is_tree() && second is .Index { args.push("--cached"); args.push(r.tree_named(first)?); news = false }
+    else if first.is_tree() && second is .Worktree { args.push(r.tree_named(first)?) }
+    else if first.is_tree() && second.is_tree() { args.push(r.tree_named(first)?); args.push(r.tree_named(second)?); news = false }
+    else { fail machine.invalid("cannot diff ${first.words()} against ${second.words()}") }
+    if second is .Worktree || !list(q.stage).is_empty() { r.need_tree()? }
+    Compared { args, where_to: wanted(r.rels(list(q.paths)), s), new_files: news, stage: if first is .Index || second is .Index { r.rels(list(q.stage)) } else { [] }, turned, cached: second is .Index, on_disk: second is .Worktree }
+}
+
+/// The paths of a caller, which may be patterns here, and what its scope leaves out, as git takes them.
+priv fn wanted(paths: Vec<str>, s: Scope) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.below != "" { out.push(":(literal)${s.below}") } else { for p in paths { if p != "" { out.push(p.clone()) } } }
+    // What a pattern fits goes with all that lies in it.
+    for g in s.without { let p = std.text.join(g.parts, "/"); out.push(":(exclude,glob)$p"); out.push(":(exclude,glob)$p/**") }
+    out
+}
+
+/// In a patch strange letters of a name stand as numbers.
+pub const QUOTED: Vec<str> = ["core.quotePath=true"]
+
+/// A patch as callers know it: without the tab that git puts behind a name with a space, and with the files in conflict in
+/// their places, each with the text of `torn`.
+pub fn plain_patch(text: str, torn: Map<str, str>) -> str {
+    if torn.is_empty() && !text.contains("\t\n") { return text.clone() }
+    let waiting = [k.clone() for (k, _) in torn.entries()]
+    waiting.sort()
+    let next: u64 = 0
+    let out: Vec<str> = []
+    let (gone, come): (u64, u64) = (0, 0)
+    for line in text.split("\n") {
+        let l = line.clone()
+        if gone > 0 || come > 0 {
+            if l.starts_with("-") { gone = less(gone) } else if l.starts_with("+") { come = less(come) } else if !l.starts_with("\\") { gone = less(gone); come = less(come) }
+        } else if l.starts_with("diff --git ") {
+            let name = both_names(l[11..l.len()]).1
+            while next < waiting.len() && std.text.cmp(waiting[next], name) == .Less { out.push(torn.lookup(waiting[next]) ?? ""); next += 1 }
+        } else if l.starts_with("@@ -") { let n = counts_of(l); gone = n.0; come = n.1 }
+        else if (l.starts_with("--- ") || l.starts_with("+++ ")) && l.ends_with("\t") { l = l[0..l.len() - 1].clone() }
+        // After the last file there is only the end of its line.
+        if l == "" && gone == 0 && come == 0 { continue }
+        out.push(l)
+    }
+    for i in next..waiting.len() { out.push(torn.lookup(waiting[i]) ?? "") }
+    if out.is_empty() { "" } else { "${std.text.join(out, "\n")}\n" }
+}
+/// A name as git writes it in a patch: with strange letters it stands between quotes, and they are numbers.
+pub fn quoted(name: str) -> str {
+    let out = ""
+    let all = std.bytes.of_str(name)
+    for i in 0..all.len() {
+        let b = all[i]
+        if b == '"' || b == '\\' { out.push("\\"); out.push(name[i..i + 1]) }
+        else if b == '\t' { out.push("\\t") } else if b == '\n' { out.push("\\n") } else if b == '\r' { out.push("\\r") }
+        else if b < ' ' || b >= 127 { out.push("\\${octal_text(b.to_u64(), 3)}") }
+        else { out.push(name[i..i + 1]) }
+    }
+    if out == name { out } else { "\"$out\"" }
+}
+/// What stands in a patch for each file in conflict: only that it is one. `whole`: ids in full.
+pub fn Repo.torn_parts(r: Repo, torn: Vec<str>, tree: str, cached: bool, turned: bool, whole: bool) -> Map<str, str> needs { Tools } fails { machine.Trouble } {
+    let out: Map<str, str> = Map.new()
+    for p in torn {
+        let (a, b) = (quoted("a/$p"), quoted("b/$p"))
+        let front = "diff --git $a $b\n"
+        if cached {
+            if r.entry(tree, p)? is .Some(e) { let id = if whole { e.id.clone() } else { r.short(e.id)? }; out.insert(p.clone(), "${front}deleted file mode ${octal_text(e.mode.to_u64(), 6)}\nindex $id..${NO_ID[0..id.len()]}\n--- $a\n+++ /dev/null") }
+            continue
+        }
+        let mode = "0"
+        if (try std.sys.Fs.lstat("${r.root}/$p")) is .Ok(s) { mode = if s.kind is .Symlink { "120000" } else if s.mode & 0o111 != 0 { "100755" } else { "100644" } }
+        out.insert(p.clone(), if turned { "${front}old mode $mode\nnew mode 0" } else { "${front}old mode 0\nnew mode $mode" })
+    }
+    out
+}
+
+/// What git says to a comparison, and the files in conflict, which it does not see: of those we say ourselves only that they are.
+priv struct Found { priv text: str, priv torn: Vec<str> }
+
+/// Runs the comparison in one form of output.
+priv fn Repo.compare(r: Repo, c: Compared, form: Vec<str>) -> Found needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["diff"]
+    for x in form { args.push(x.clone()) }
+    for x in c.args { args.push(x.clone()) }
+    if !c.new_files && c.stage.is_empty() { return r.compare_in(c, args, Map.new())? }
+    r.with_index(true) { env =>
+        for f in c.stage { if is_there("${r.root}/$f") { r.run_with(["add", "--force", "--", f.clone()], env)? } else { r.run_with(["rm", "--cached", "--quiet", "--ignore-unmatch", "--", f.clone()], env)? } }
+        if c.new_files {
+            // A file in conflict would lose its sides.
+            let news: Vec<str> = ["add", "--intent-to-add", "--ignore-errors", "--", "."]
+            for p in r.torn()? { news.push(but(p)) }
+            start(Run { patterns: true, env: env.clone(), ..r.to_run(news) })?
+        }
+        r.compare_in(c, args, env)?
+    }?
+}
+priv fn Repo.compare_in(r: Repo, c: Compared, args: Vec<str>, env: Map<str, str>) -> Found needs { Tools } fails { machine.Trouble } {
+    let torn: Vec<str> = []
+    if c.cached || c.on_disk {
+        let look: Vec<str> = ["ls-files", "--unmerged", "-t", "-z", "--"]
+        for x in c.where_to { look.push(x.clone()) }
+        for e in index_of(start(Run { patterns: true, env: env.clone(), ..r.to_run(look) })?.good()?.text()) { if !torn.contains(e.path) { torn.push(e.path.clone()) } }
+    }
+    let all = args.clone()
+    all.push("--")
+    for x in c.where_to { all.push(x.clone()) }
+    for p in torn { all.push(but(p)) }
+    Found { text: start(Run { patterns: true, settings: QUOTED, env: env.clone(), ..r.to_run(all) })?.good()?.text(), torn }
+}
+pub fn but(path: str) -> str { ":(exclude,literal)$path" }
+
+/// The files that differ, those in conflict in their places.
+priv fn Repo.changed(r: Repo, c: Compared, counts: bool) -> Vec<GitFileChange> needs { Tools } fails { machine.Trouble } {
+    let f = r.compare(c, [if counts { "--numstat" } else { "--name-status" }, "-z"])?
+    let out = if counts { numstat_of(f.text) } else { names_of(f.text) }
+    if f.torn.is_empty() { return out }
+    for p in f.torn { out.push(GitFileChange { path: p.clone(), status: "U" }) }
+    out.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// Reads `--name-status -z`. A changed kind of file is an old one that goes and a new one that comes.
+pub fn names_of(text: str) -> Vec<GitFileChange> {
+    let out: Vec<GitFileChange> = []
+    let p = parts_of(text)
+    let i: u64 = 0
+    while i + 1 < p.len() {
+        let letter = p[i][0..1].clone()
+        if letter == "R" || letter == "C" {
+            if i + 2 < p.len() { out.push(GitFileChange { path: p[i + 2].clone(), old_path: .Some(p[i + 1].clone()), status: letter }) }
+            i += 3
+            continue
+        }
+        if letter == "T" { out.push(GitFileChange { path: p[i + 1].clone(), status: "D" }); letter = "A" }
+        out.push(GitFileChange { path: p[i + 1].clone(), status: letter })
+        i += 2
+    }
+    out
+}
+
+/// Reads `--numstat -z`.
+pub fn numstat_of(text: str) -> Vec<GitFileChange> {
+    let out: Vec<GitFileChange> = []
+    let p = parts_of(text)
+    let i: u64 = 0
+    while i < p.len() {
+        let f = p[i].splitn("\t", 3)
+        i += 1
+        if f.len() < 3 { continue }
+        let one = GitFileChange { path: f[2].clone(), insertions: number(f[0]) ?? 0, deletions: number(f[1]) ?? 0, binary: f[0] == "-" }
+        // Of a file that moved, both names follow.
+        if f[2] == "" && i + 1 < p.len() { one.old_path = .Some(p[i].clone()); one.path = p[i + 1].clone(); i += 2 }
+        out.push(one)
+    }
+    out
+}
+
+pub fn count_line(files: u64, more: u64, less: u64) -> str {
+    if files == 0 { return "" }
+    let s = " $files file${if files == 1 { "" } else { "s" }} changed"
+    if more > 0 || less == 0 { s.push(", $more insertion${if more == 1 { "" } else { "s" }}(+)") }
+    if less > 0 || more == 0 { s.push(", $less deletion${if less == 1 { "" } else { "s" }}(-)") }
+    "$s\n"
+}
+priv fn count_all(files: Vec<GitFileChange>) -> str {
+    let (more, less): (u64, u64) = (0, 0)
+    for f in files { more += f.insertions; less += f.deletions }
+    count_line(files.len(), more, less)
+}
+priv fn count_each(files: Vec<GitFileChange>) -> str {
+    let out = ""
+    for f in files { out.push(if f.binary { "-\t-\t${f.path}\n" } else { "${f.insertions}\t${f.deletions}\t${f.path}\n" }) }
+    out
+}
+
+/// So much text at most goes to a caller.
+priv const TEXT_MOST: u64 = 4194304
+
+pub fn Repo.diff(r: Repo, q: GitDiffReq) -> str needs { Tools } fails { machine.Trouble } {
+    let form = q.format ?? GitDiffFormat.Patch
+    if side_of(q.r#from, Side.Empty)? is .File(a) && side_of(q.to, Side.Empty)? is .File(b) { return cap(files_diff(r, a, b, q.context, form)?) }
+    let c = r.compared(q)?
+    cap(match form {
+        .Patch => {
+            let f = r.compare(c, ["--patch"])?
+            let from = side_of(q.r#from, Side.Rev("HEAD"))?
+            let tree = if c.cached && !f.torn.is_empty() { r.tree_named(if from is .Index { side_of(q.to, Side.Worktree)? } else { from })? } else { "" }
+            plain_patch(f.text, r.torn_parts(f.torn, tree, c.cached, c.turned, false)?)
+        },
+        .NameOnly => { let out = ""; for f in r.changed(c, false)? { out.push("${f.path}\n") }; out }
+        .NameStatus => { let out = ""; for f in r.changed(c, false)? { out.push(if f.old_path is .Some(o) { "${f.status}100\t$o\t${f.path}\n" } else { "${f.status}\t${f.path}\n" }) }; out }
+        .Numstat => count_each(r.changed(c, true)?),
+        .Shortstat => count_all(r.changed(c, true)?),
+    })
+}
+priv fn cap(s: str) -> str { if s.len() > TEXT_MOST { s[0..s.floor_char_boundary(TEXT_MOST)].clone() } else { s.clone() } }
+
+pub fn Repo.diff_files(r: Repo, q: GitDiffReq) -> Vec<GitFileChange> needs { Tools } fails { machine.Trouble } {
+    let c = r.compared(q)?
+    let out = r.changed(c, false)?
+    if !(q.line_counts ?? false) { return out }
+    let counts: Map<str, GitFileChange> = Map.new()
+    for n in r.changed(c, true)? { counts.insert(n.path.clone(), n.clone()) }
+    for i in 0..out.len() { if counts.lookup(out[i].path) is .Some(n) { out[i].insertions = n.insertions; out[i].deletions = n.deletions; out[i].binary = n.binary } }
+    out
+}
+
+/// Two files, wherever they are.
+priv fn files_diff(r: Repo, a: str, b: str, context: Option<u32>, form: GitDiffFormat) -> str needs { Tools } fails { machine.Trouble } {
+    for f in [a.clone(), b.clone()] { if is_dir(f) { fail machine.invalid("diff --no-index: '$f' is a directory") } }
+    let (has_a, has_b) = (exists(a), exists(b))
+    if !has_a && !has_b { fail machine.invalid("diff --no-index: neither '$a' nor '$b' exists") }
+    let args: Vec<str> = ["diff", "--no-index", "--no-ext-diff", "--no-textconv", if form is .Patch { "--patch" } else { "--numstat" }]
+    if context is .Some(n) { args.push("--unified=$n") }
+    for x in ["--", if has_a { a.clone() } else { "/dev/null" }, if has_b { b.clone() } else { "/dev/null" }] { args.push(x.clone()) }
+    let s = r.run(args)?
+    // 1: they differ.
+    if s.code > 1 { s.must()? }
+    if s.out.is_empty() { return "" }
+    if form is .Patch { return s.text() }
+    let name = b[1..b.len()].clone()
+    let f = s.text().splitn("\t", 3)
+    let (more, less) = (number(f[0]) ?? 0, number(f[1]) ?? 0)
+    match form { .Patch => "", .NameOnly => "$name\n", .NameStatus => "M\t$name\n", .Numstat => "$more\t$less\t$name\n", .Shortstat => count_line(1, more, less) }
+}

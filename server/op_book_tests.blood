@@ -103,3 +103,58 @@ test "what is over goes after its time, and good ones before failures" {
     b.sweep(10, 1, 1 << 30)
     assert b.ops.keys() == ["fail"]
 }
+
+test "deleted before its worker is ready: what it held is free all the same" {
+    let b = Book.new()
+    b.add(op("a", "path.x", [alone("k")]))
+    let _ = b.start(1, 1) { _ => 1 }
+    b.remove("a")
+    b.add(op("b", "path.x", [alone("k")]))
+    assert b.start(1, 1) { _ => 1 } == []
+    b.release("a")
+    assert b.start(1, 1) { _ => 1 } == ["b"]
+    // Given up, and then deleted: its slot was free before, and is not given back twice.
+    assert !b.cancel("b", 100)
+    b.abandon("b")
+    b.remove("b")
+    b.add(op("c", "path.x", [alone("k")]))
+    b.add(op("d", "path.x", []))
+    b.add(op("e", "path.x", []))
+    assert b.start(1, 1) { _ => 1 } == ["d"]
+    b.release("b")
+    assert b.start(1, 1) { _ => 1 } == []
+    b.release("d")
+    assert b.start(1, 1) { _ => 1 } == ["c"]
+}
+
+pub fn Book.holds(b: Book) -> u64 { b.held.len() + b.slots.len() + b.taken.len() }
+
+test "whatever happens in whatever order, in the end nothing is held" (seed: u64) {
+    let b = Book.new()
+    let x = seed * 2654435761 % 4294967291 + 1
+    let ended: Vec<str> = []
+    let running: Vec<str> = []
+    for i in 0..3000 {
+        x = x * 48271 % 2147483647
+        let (what, key) = (x % 10, x / 10 % 7)
+        if what < 5 {
+            let path = "path:/home/me/test_speed/${["rust", "blood", "a", "b", "c", "d", "e"][key]}.tar.${if x / 100 % 2 == 0 { "gz" } else { "zst" }}"
+            b.add(op("op_$i", if key < 4 { "archive.x" } else { "path.x" }, [Lock { key: path, alone: x / 1000 % 3 != 0 }]))
+        } else if what < 9 && !running.is_empty() {
+            let id = running[x / 100 % running.len()].clone()
+            running = [r.clone() for r in running if r != id]
+            if what == 8 { b.abandon(id) }
+            if what == 7 { b.remove(id) }
+            b.release(id)
+            if what == 6 { b.remove(id) } else { ended.push(id) }
+        } else if b.ops.len() > 0 { let _ = b.cancel("op_${x / 100 % (i + 1)}", i + 1) }
+        for id in b.start(1, 1, { _ => 3 }) { running.push(id.clone()) }
+    }
+    for n in 0..5000 {
+        if running.is_empty() { break }
+        b.release(running[0])
+        running = running.slice(1, running.len())
+        for id in b.start(1, 1, { _ => 3 }) { running.push(id.clone()) }
+    }
+    assert running.is_empty() && b.holds() == 0
+}

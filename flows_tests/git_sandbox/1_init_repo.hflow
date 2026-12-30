@@ -1,0 +1,19 @@
+# Initialize a clean git repository under $PATH_VAR and probe it.
+flow sal_test_git_init "Initialize and probe a sandbox git repository"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+cleaned = sal_test_clean_dir(dir_name=dir_name)
+repo = cleaned.removed_path
+
+init = blood_system_sal.git.repo_init(input={initial_branch='main', path=repo})
+    after cleaned
+    expect !init.?bare.orValue(true)
+
+probed = blood_system_sal.git.repo_probe(input={path=repo})
+    after init
+    expect probed.?root.orValue('') != ''
+
+output repo_root = probed.?root.orValue('')

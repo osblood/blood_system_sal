@@ -1,0 +1,37 @@
+/// Gives accounts from before bash a login shell that is there. Nothing else of an account is touched, and a second time
+/// there is nothing to do.
+namespace sal.user
+
+priv fn runs(path: str) -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { path.trim() != "" && root_ok(can_run(path)) }
+
+/// A repair that failed, with what was tried.
+pub struct HalfMended { pub tried: Vec<str>, pub why: machine.Trouble }
+
+/// What is done, or would be.
+priv fn mend(a: Account, dry: bool) -> Vec<str> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { HalfMended } {
+    let why = shell_fault(a.shell, runs(a.shell))
+    if why == "" { return [] }
+    if !runs(LOGIN_SHELL) { fail HalfMended { tried: [], why: machine.internal("$why, but the replacement $LOGIN_SHELL is not executable on this host — install it before repairing") } }
+    let done: Vec<str> = ["$why: shell ${if a.shell.trim() == "" { "(none)" } else { a.shell.clone() }} → $LOGIN_SHELL"]
+    if !dry { must("usermod --shell", set_shell(a.name)) catch { t => fail HalfMended { tried: done.clone(), why: t } } }
+    done
+}
+
+priv fn repair_account(a: Account, dry: bool) -> RepairReport needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    match try mend(a, dry) {
+        .Ok(done) => RepairReport { user: a.name.clone(), fixed: if dry { [] } else { done.clone() }, would_fix: if dry { done.clone() } else { [] } },
+        .Err(h) => RepairReport { user: a.name.clone(), would_fix: if dry { h.tried.clone() } else { [] }, failed: [h.why.message.clone()] },
+    }
+}
+
+/// One account, or all Hero users. That one fails does not stop the others.
+pub fn repair(name: Option<str>, dry: bool) -> Vec<RepairReport> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let all = accounts_in(passwd()?)
+    let .Some(n) = name else { return [repair_account(a, dry) for a in all if is_hero(a, is_folder("${a.home}/hero"))] }
+    for a in all {
+        if a.name != n { continue }
+        if !is_hero(a, is_folder("${a.home}/hero")) { fail machine.internal("'$n' is not a Hero user on this host (expected home under /home/<name> with a <home>/hero directory, or a legacy hero/bin/nu login shell)") }
+        return [repair_account(a, dry)]
+    }
+    fail machine.internal("no $PASSWD entry for '$n'")
+}

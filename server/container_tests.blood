@@ -1,0 +1,160 @@
+namespace sal.container
+
+test "container: a name of an image is one key however it is written" {
+    for r in ["alpine", "alpine:latest", "docker.io/library/alpine", " docker.io/library/alpine:latest"] { assert image_key(r) == "docker.io/library/alpine:latest" }
+    assert image_key("org/os:main") == "docker.io/org/os:main"
+    assert image_key("localhost:5000/os") == "localhost:5000/os:latest"
+    assert image_key("img@sha256:abc") == "img@sha256:abc"
+}
+
+test "container: the parts of a name" {
+    assert split_ref("alpine").1 is .None
+    let (name, tag) = split_ref("localhost:5000/team/img:v1")
+    assert name == "localhost:5000/team/img" && (tag ?? "") == "v1"
+    assert split_ref("localhost:5000/img").0 == "localhost:5000/img"
+    assert split_ref("a@sha256:abc").1 is .None
+}
+
+test "container: times" {
+    assert rfc3339_s("1970-01-01T00:00:00Z") == 0
+    assert rfc3339_s("2026-10-13T08:15:02.123456789Z") == 1791879302
+    assert rfc3339_s("2026-10-13T10:15:02+02:00") == 1791879302
+    assert rfc3339_s("garbage") == 0
+    assert rfc3339_s("0001-01-01T00:00:00Z") < 0
+}
+
+test "container: a name cannot leave its place in a path" {
+    for bad in ["../x", "a?b", "", "a b", "a#b", "a%2f"] { assert (try seg(bad, "image")) is .Err(_) }
+    assert seg("ghcr.io/a/b:1", "image")? == "ghcr.io/a/b:1"
+    assert query("a b/c:d") == "a%20b%2Fc%3Ad"
+    assert query("{\"x\":1}") == "%7B%22x%22%3A1%7D"
+}
+
+test "container: versions are compared by their numbers" {
+    assert newer("1.44", "1.41") && newer("1.41", "1.5") && newer("2.0", "1.99")
+    assert !newer("1.24", "1.41") && !newer("", "1.41")
+}
+
+test "container: two streams in frames, cut anywhere" {
+    let data: Vec<u8> = []
+    for (s, t) in [(1u8, "out\n"), (2u8, "err\n"), (1u8, "x")] {
+        data.append_copy([s, 0, 0, 0, 0, 0, 0, t.len().to_u8()])
+        data.append_copy(std.bytes.of_str(t))
+    }
+    let (f, out, err) = (Frames {}, "", "")
+    for i in 0..data.len() { f.feed(data.view_of()[i..i + 1]) { s, b => if s == 2 { err.push(std.text.from_utf8_lossy(b)) } else { out.push(std.text.from_utf8_lossy(b)) } } }
+    assert out == "out\nx" && err == "err\n"
+}
+
+test "container: the words and the class of a refusal" {
+    let t = refusal(404, "container inspect", "no such container")
+    assert t.code == .NotFound && t.message == "container inspect: no such container"
+    assert refusal(409, "x", "y").code == .Conflict
+    assert refusal(500, "x", "y").message == "x: y (HTTP 500)"
+}
+
+test "container: the body of a new container" {
+    let env: Map<str, str> = Map.new()
+    env.insert("B", "2")
+    env.insert("A", "1")
+    let sp = ContainerSpec {
+        image: "alpine", ports: .Some([PortMap { container_port: 80, host_port: .Some(8080) }, PortMap { container_port: 80 }, PortMap { container_port: 53, proto: .Some(.Udp) }]),
+        mounts: .Some([Mount { source: "/data", target: "/d", read_only: true }]), env: .Some(env), cpus: .Some(0.5), memory_bytes: .Some(1024),
+    }
+    let v = std.json.Value.parse(sp.body())?
+    let web = each_of(v, "HostConfig.PortBindings.80/tcp") { b => text(b, "HostPort") }
+    assert web.len() == 2 && web[0] == "8080" && web[1] == ""
+    assert find(v, "ExposedPorts.53/udp") is .Some(_)
+    assert each_of(v, "HostConfig.Mounts") { m => text(m, "Type") }[0] == "bind"
+    assert std.text.join(texts(v, "Env"), " ") == "A=1 B=2"
+    assert number(v, "HostConfig.NanoCpus") == 500000000 && number(v, "HostConfig.Memory") == 1024
+    assert find(v, "HostConfig.Devices") is .None && find(v, "HostConfig.CapAdd") is .None && find(v, "Cmd") is .None
+}
+
+priv fn with_device(host: str, inside: str, letters: str) -> ContainerSpec { ContainerSpec { image: "alpine", devices: .Some([DeviceMap { host: host.clone(), container: .Some(inside.clone()), permissions: .Some(letters.clone()) }]) } }
+priv fn with_cap(name: str, network: str) -> ContainerSpec { ContainerSpec { image: "alpine", cap_add: .Some([name.clone()]), network: .Some(network.clone()) } }
+
+test "container: devices and capabilities" {
+    for (host, inside, letters) in [("/etc/passwd", "", ""), ("/dev/../etc", "", ""), ("/dev/", "", ""), ("/dev/fuse", "/tmp/x", ""), ("/dev/fuse", "", "rwx")] { assert (try with_device(host, inside, letters).checked()) is .Err(_) }
+    assert with_device("/dev/net/tun", "", "").checked()?.beyond() is .None
+    assert with_device("/dev/net/tun", "/dev/tun0", "").checked()?.beyond() is .Some(_)
+    assert with_device("/dev/fuse", "", "rw").checked()?.beyond() is .Some(_)
+    for bad in ["NET-ADMIN", "", "CAP_"] { assert (try with_cap(bad, "").checked()) is .Err(_) }
+    let twice = ContainerSpec { image: "alpine", cap_add: .Some(["cap_net_admin", "NET_ADMIN"]) }
+    assert (twice.checked()?.cap_add ?? []).len() == 1
+    assert (with_cap("sys_admin", "").checked()?.beyond() ?? "") == "capability SYS_ADMIN"
+    assert (with_cap("NET_ADMIN", "host").checked()?.beyond() ?? "") == "capability NET_ADMIN on the host network"
+    assert with_cap("NET_ADMIN", "bridge").checked()?.beyond() is .None
+}
+
+test "container: what an engine tells of a container" {
+    let v = std.json.Value.parse("{\"Id\":\"abc\",\"Name\":\"/web\",\"Image\":\"sha256:1\",\"Created\":\"2026-10-13T08:15:02Z\",\"State\":{\"Status\":\"exited\",\"Pid\":0,\"ExitCode\":3,\"StartedAt\":\"2026-10-13T08:15:03Z\",\"FinishedAt\":\"0001-01-01T00:00:00Z\"},\"Config\":{\"Image\":\"alpine\",\"Entrypoint\":[\"sh\"],\"Cmd\":[\"-c\",\"x\"],\"Labels\":{\"a.b\":\"c\"}},\"NetworkSettings\":{\"IPAddress\":\"\",\"Networks\":{\"n\":{\"IPAddress\":\"10.0.0.2\"}},\"Ports\":{\"81/udp\":null,\"80/tcp\":[{\"HostIp\":\"0.0.0.0\",\"HostPort\":\"8080\"}]}},\"Mounts\":[{\"Type\":\"volume\",\"Name\":\"data\",\"Source\":\"/x\",\"Destination\":\"/d\",\"RW\":true}]}")?
+    let d = detail_of(v)
+    assert d.summary.name == "web" && d.summary.state is .Exited && d.summary.command == "sh -c x"
+    assert (d.summary.labels.lookup("a.b") ?? "") == "c"
+    assert d.pid is .None && (d.exit_code ?? 0) == 3 && d.finished_at is .None && d.started_at is .Some(_)
+    assert (d.ip_address ?? "") == "10.0.0.2"
+    assert d.summary.ports.len() == 2 && (d.summary.ports[0].host_port ?? 0) == 8080 && d.summary.ports[1].host_port is .None
+    assert d.mounts[0].source == "data" && d.mounts[0].volume && !d.mounts[0].read_only
+}
+
+test "container: the use of a container" {
+    let v = std.json.Value.parse("{\"cpu_stats\":{\"online_cpus\":2,\"system_cpu_usage\":1100,\"cpu_usage\":{\"total_usage\":60}},\"precpu_stats\":{\"system_cpu_usage\":1000,\"cpu_usage\":{\"total_usage\":10}},\"memory_stats\":{\"usage\":300,\"limit\":18446744073709551615,\"stats\":{\"inactive_file\":100}},\"networks\":{\"a\":{\"rx_bytes\":1,\"tx_bytes\":2},\"b\":{\"rx_bytes\":3,\"tx_bytes\":4}},\"blkio_stats\":{\"io_service_bytes_recursive\":[{\"op\":\"Read\",\"value\":5},{\"op\":\"write\",\"value\":6}]},\"pids_stats\":{\"current\":7}}")?
+    let s = stats_of(.Null, v, 1000)
+    assert no_limit(v) && s.cpu_percent == 100.0 && s.mem_used == 200 && s.mem_limit == 1000 && s.mem_percent == 20.0
+    assert s.net_rx == 4 && s.net_tx == 6 && s.block_read == 5 && s.block_write == 6 && s.pids == 7
+}
+
+test "container: which engine it is" {
+    assert kind_of("/run/user/1000/podman/podman.sock", "ubuntu", "linux/amd64") is .Podman
+    assert kind_of("/var/run/docker.sock", "Ubuntu 24.04", "Docker Engine - Community") is .Docker
+    assert kind_of("/x/docker.sock", "OrbStack", "") is .Orbstack
+    assert kind_of("/x/docker.sock", "", "") is .Unknown
+}
+
+priv fn said(t: str) -> str { shown(std.json.Value.parse(t) ?? .Null) }
+
+test "container: what an engine says while it works" {
+    assert said("{\"stream\":\"Step 1\\n\"}") == "Step 1"
+    assert said("{\"id\":\"a1\",\"status\":\"Pull complete\"}") == "a1: Pull complete"
+    assert said("{\"status\":\"Downloading\",\"progressDetail\":{\"current\":5}}") == ""
+    let (d, n) = pushed_digest("v1: digest: sha256:abc size: 1025") ?? ("", 0)
+    assert d == "sha256:abc" && n == 1025
+    assert pushed_digest("Pushed") is .None
+    assert std.text.join(loaded_in("Loaded image: a:1\nLoaded image ID: sha256:2\nx"), " ") == "a:1 sha256:2"
+}
+
+test "container: the address of an engine on another host" {
+    let a = Address.read("root@10.20.0.12:2222")?
+    assert a.user == "root" && a.host == "10.20.0.12" && a.port == 2222 && a.name() == "10_20_0_12_2222"
+    assert Address.read("host")?.shown() == "root@host:22"
+    let v6 = Address.read("u@[fe80::1]:2200")?
+    assert v6.host == "fe80::1" && v6.port == 2200 && Address.read(v6.shown())?.shown() == v6.shown()
+    assert Address.read("fe80::1")?.port == 22
+    for bad in ["@host", "host:0", "host:x", "", "[fe80::1", "[::1]x"] { assert (try Address.read(bad)) is .Err(_) }
+    check_name("a_b-1")?
+    for bad in ["a/b", "", "a b"] { assert (try check_name(bad)) is .Err(_) }
+}
+
+test "container: a key on another host" {
+    assert host_key("container:web", "node") == "container:node/web" && host_key("container:web", "") == "container:web"
+    assert host_key("path:/x", "node") == "path:/x"
+}
+
+test "container: a clone differs in what is its own" {
+    let v = std.json.Value.parse("{\"Id\":\"0123456789abcdef\",\"Name\":\"/src\",\"Config\":{\"Image\":\"a\",\"Hostname\":\"h\",\"MacAddress\":\"m\",\"Env\":[\"A=1\"],\"Labels\":{\"k\":\"v\"}},\"HostConfig\":{\"NetworkMode\":\"n2\",\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"\",\"HostPort\":\"8080\"}]}},\"NetworkSettings\":{\"Networks\":{\"n1\":{\"Aliases\":[\"0123456789ab\",\"x\"]},\"n2\":{\"Aliases\":null}}}}")?
+    let (body, rest) = clone_body(v, "hero_clone/b:latest", "b")?
+    let b = std.json.Value.parse(body)?
+    assert text(b, "Image") == "hero_clone/b:latest" && text(b, "Hostname") == "b" && find(b, "MacAddress") is .None
+    assert find(b, "NetworkingConfig.EndpointsConfig.n2") is .Some(_)
+    assert rest.len() == 1 && rest[0].0 == "n1" && rest[0].1 == "{\"Aliases\":[\"x\"]}"
+    let labels = labels_at(b, "Labels")
+    assert (labels.lookup("org.hero.clone.source") ?? "") == "src" && (labels.lookup("k") ?? "") == "v"
+    assert !body.contains("8080")
+    assert clone_image("Web") == "hero_clone/web:latest"
+}
+
+test "container: JSON for people" {
+    let v = std.json.Value.parse("{\"b\":[1,{}],\"a\":{\"x\":null},\"c\":[]}")?
+    assert pretty(v) == "{\n  \"a\": {\n    \"x\": null\n  },\n  \"b\": [\n    1,\n    {}\n  ],\n  \"c\": []\n}"
+}

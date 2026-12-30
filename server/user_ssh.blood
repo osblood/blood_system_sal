@@ -1,0 +1,51 @@
+/// Everybody gets a way in over SSH: with the keys that were given, with those that the Forge shows for the person, and only
+/// when there is no key at all with a new one, which stays in the home of the account.
+namespace sal.user
+
+priv const FORGE: str = "https://forge.ourworld.tf"
+
+priv fn read_as_user(name: str, path: str) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { as_user(name, "read", read_file(path), true) catch { _ => "" } }
+
+pub fn open_ssh(r: HeroUserCreateInput) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let name = r.name.clone()
+    let _ = as_user(name, "mkdir .ssh", make_folder(ssh_folder(name)), false)?
+    let _ = as_user(name, "chmod .ssh", set_mode("700", ssh_folder(name)), false)?
+    for k in given_keys(r.ssh_pub ?? []) { allow_key(name, k)? }
+    if !r.no_forge_keys {
+        let handle = r.forge_user ?? name
+        let keys = forge_keys(handle)
+        for k in keys { allow_key(name, k)? }
+        say(if keys.is_empty() { "  Forge keys ($handle): none found" } else { "  Forge keys ($handle): authorized (${keys.len()})" })
+    }
+    if count_keys(read_as_user(name, keys_file(name))) > 0 { return }
+    allow_key(name, own_key(name)?)?
+    say("  No key from --ssh-pub or Forge — generated a new ed25519 keypair")
+}
+
+/// A key that is there already is not written again.
+priv fn allow_key(name: str, key: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if key.trim() == "" || has_key(read_as_user(name, keys_file(name)), key) { return }
+    write_as_user(name, keys_file(name), "${key.trim()}\n", true) catch { t => fail at(t, "append to authorized_keys") }
+    let _ = as_user(name, "chmod authorized_keys", set_mode("600", keys_file(name)), false)?
+}
+
+/// No answer is no error: then there are no keys from there.
+priv fn forge_keys(handle: str) -> Vec<str> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let forge = FORGE.clone()
+    for x in machine.Places.all().env { if x.starts_with("FORGE_URL=") { forge = x[10..x.len()].clone() } }
+    let address = keys_address(forge, handle)
+    let o = run_tool(fetch_keys(address), .None, true) catch { t => { say("  could not fetch $address: ${t.message}"); return [] } }
+    if !is_good(o) { say("  could not fetch $address: ${o.stderr().trim()}"); return [] }
+    keys_in(o.stdout())
+}
+
+/// The public half of the key of the account itself. The other half never leaves its home.
+priv fn own_key(name: str) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let file = key_file(name)
+    if (try as_user(name, "test key", ["test", "-f", file.clone()], false)) is .Err(_) {
+        let _ = as_user(name, "ssh-keygen", make_key(name), false) catch { t => fail at(t, "generate ed25519 keypair") }
+        let _ = as_user(name, "chmod key", set_mode("600", file), false)?
+        let _ = as_user(name, "chmod pub", set_mode("644", "$file.pub"), false)?
+    }
+    as_user(name, "read generated public key", read_file("$file.pub"), false)?.trim()
+}

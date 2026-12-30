@@ -1,0 +1,155 @@
+/// `engine_deploy`: finds an engine here or on another host, or sets one up, and brings one on another host here.
+namespace sal.container
+
+/// An install can fetch a lot over a slow line.
+priv const INSTALL_MS: u64 = 900000
+priv const TUNNEL_READY_MS: u64 = 30000
+priv const KEYS: str = "check the host key (~/.ssh/known_hosts of hero_proc) and the SSH key the deploy uses"
+
+priv fn step(name: EngineDeployStepName, state: EngineDeployStepState, detail: str) -> EngineDeployStep { EngineDeployStep { name, state, detail: detail.clone() } }
+
+/// What the script said last under this name.
+pub fn marker(lines: Vec<str>, key: str) -> Option<str> {
+    let last: Option<str> = .None
+    for l in lines { let t = l.trim(); if t.starts_with("$key=") { last = .Some(t[key.len() + 1..t.len()].clone()) } }
+    last
+}
+
+/// The last line with something in it: mostly it says why.
+pub fn last_word(lines: Vec<str>) -> str {
+    let last = "no output"
+    for l in lines { if l.trim() != "" { last = l.trim() } }
+    last
+}
+
+/// A script that ended well and does not say this is a deploy that failed. To guess the usual socket would hide that.
+pub fn reported(lines: Vec<str>, key: str, place: str) -> str fails { machine.Trouble } {
+    let v = marker(lines, key) ?? ""
+    if v.trim() == "" { fail machine.trouble(.DependencyUnavailable, "engine deploy on $place did not report its $key: ${last_word(lines)}").hinted("read the op log for the deploy script's output") }
+    v
+}
+
+/// What the script did beside the install, in its own words.
+pub fn script_steps(lines: Vec<str>) -> Vec<EngineDeployStep> {
+    let out: Vec<EngineDeployStep> = []
+    if marker(lines, "GROUP") is .Some(g) {
+        out.push(if g == "added" { step(.User, .Done, "added to the docker group (holds for the next login)") } else { step(.User, .Failed, "could not add the user to the docker group") })
+    }
+    if marker(lines, "CONFIGURE") is .Some(c) {
+        out.push(if c == "ok" { step(.Configure, .Done, "podman: loopback registries, pasta AppArmor rule, API service kept up") } else { step(.Configure, .Failed, (if c.starts_with("failed:") { c[7..c.len()].clone() } else { c }).trim()) })
+    }
+    out
+}
+
+/// Whether SSH refused the host or the login. To try again does not help then: the keys must change.
+pub fn is_refused(said: str) -> bool {
+    let t = said.lower()
+    for p in ["host key verification failed", "remote host identification has changed", "permission denied (publickey", "permission denied (password", "authentication failed", "too many authentication failures", "ssh authentication as", "changed: recorded"] { if t.contains(p) { return true } }
+    false
+}
+priv fn told(t: machine.Trouble) -> machine.Trouble { if is_refused(t.text()) { machine.trouble(.Forbidden, t.text()).hinted(KEYS) } else { t.clone() } }
+
+/// `configured` is the socket in the settings.
+pub fn deploy(r: EngineDeployReq, configured: str) -> EngineDeployResult needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let host = (r.ssh.clone() ?? "").trim()
+    if host == "" { deploy_here(r, configured)? } else { deploy_there(r, host)? }
+}
+
+priv fn verified(i: EngineInfo) -> EngineDeployStep { step(.Verify, .Done, "engine ${i.name} ${i.version}") }
+
+priv fn deploy_here(r: EngineDeployReq, configured: str) -> EngineDeployResult needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let socket = choose_socket("", configured) catch { _ => "" }
+    let there: Option<EngineInfo> = if socket == "" { .None } else { (try meet(socket, clock_ms() + INSTALL_MS).info()).ok() }
+    if there is .Some(i) {
+        let steps: Vec<EngineDeployStep> = [step(.Probe, .Done, "${i.name} answers at $socket")]
+        // Podman gets what it needs to act like Docker for us, also when it was here before.
+        if i.kind is .Podman {
+            match try run_script(deploy_script(.Podman, false, false)) {
+                .Ok((code, lines)) => if code == 0 { for s in script_steps(lines) { steps.push(s.clone()) } } else { steps.push(step(.Configure, .Failed, last_word(lines))) },
+                .Err(t) => steps.push(step(.Configure, .Failed, t.text())),
+            }
+        }
+        steps.push(verified(i))
+        return EngineDeployResult { info: i.clone(), engine: i.kind, steps }
+    }
+    if !r.install { fail machine.missing("no container engine on this box and install is false") }
+    machine.info("container", "no engine on this box, installing one")
+    let (code, lines) = run_script(deploy_script(r.engine, true, r.user_group))?
+    if code != 0 { fail machine.trouble(.DependencyUnavailable, "engine install failed: ${last_word(lines)}") }
+    let steps: Vec<EngineDeployStep> = [step(.Probe, .Done, "no engine answers on this box"), step(.Install, .Done, reported(lines, "ENGINE", "this box")?)]
+    let made = reported(lines, "SOCKET", "this box")?
+    for s in script_steps(lines) { steps.push(s.clone()) }
+    let i = meet(made, clock_ms() + INSTALL_MS).info()?
+    steps.push(verified(i))
+    EngineDeployResult { info: i.clone(), installed: true, engine: i.kind, steps }
+}
+
+/// The script as one argument of bash. Gives its code, -1 when it had none, and what it printed.
+priv fn run_script(script: str) -> (i32, Vec<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = machine.run(machine.Spec { program: "bash", args: ["-c", script.clone()], timeout_ms: INSTALL_MS, most_bytes: 1048576, src: "container" })?
+    let lines = [l.clone() for l in o.stdout().lines()]
+    for l in o.stderr().lines() { lines.push(l.clone()) }
+    (o.code ?? -1, lines)
+}
+
+priv fn deploy_there(r: EngineDeployReq, host: str) -> EngineDeployResult needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let a = Address.read(host)?
+    let label = a.shown()
+    let name = (r.name.clone() ?? "").trim()
+    if name == "" { name = a.name() } else { check_name(name)? }
+    machine.info("container", "connecting to $label")
+    let (good, lines) = run_there(a, r.ssh_key, "sal_engine_deploy_$name", deploy_script(r.engine, r.install, r.user_group)) catch { t => fail told(t) }
+    for l in lines { machine.info("container", l) }
+    if !good { fail failed_there(lines, label) }
+    machine.go_on()?
+    let installed = (marker(lines, "INSTALLED") ?? "") == "1"
+    let word = reported(lines, "ENGINE", label)?
+    let k = Known { name: name.clone(), ssh: label.clone(), ssh_key: r.ssh_key.clone(), remote_socket: reported(lines, "SOCKET", label)? }
+    let steps: Vec<EngineDeployStep> = [if installed { step(.Install, .Done, "installed $word on $label") } else { step(.Install, .Skipped, "$word already runs on $label") }]
+    for s in script_steps(lines) { steps.push(s.clone()) }
+    let all = [x.clone() for x in known()? if x.name != name]
+    all.push(k.clone())
+    keep_known(all)?
+    let t = open_tunnel(k) catch { e => fail told(e) }
+    let socket = forward_socket(name)
+    wait_for(socket, TUNNEL_READY_MS)?
+    steps.push(step(.Forward, .Done, "$socket → ${k.remote_socket}"))
+    let i = meet(socket, clock_ms() + INSTALL_MS).info()?
+    steps.push(verified(i))
+    EngineDeployResult { info: i.clone(), installed, engine: i.kind, ssh: .Some(label), name: .Some(name), forward: .Some(forward_of(k, .Some(t))), steps }
+}
+
+/// Why the script did not end well on that host.
+pub fn failed_there(lines: Vec<str>, label: str) -> machine.Trouble {
+    let why = last_word(lines)
+    let (off, other, refused) = (false, false, false)
+    for l in lines { off = off || l.contains("install is off"); other = other || l.contains("not a Linux host"); refused = refused || is_refused(l) }
+    if off { machine.missing("no container engine on $label and install is false") }
+    else if other { machine.unsupported("$label: $why") }
+    else if refused { machine.trouble(.Forbidden, "engine deploy on $label: $why").hinted(KEYS) }
+    else { machine.trouble(.DependencyUnavailable, "engine deploy on $label failed: $why") }
+}
+
+/// Runs a script on that host as a job of hero_proc. A cancel or the end of the time stops the job too: it never goes on there
+/// when nobody waits for it any more.
+priv fn run_there(a: Address, key: Option<str>, name: str, script: str) -> (bool, Vec<str>) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let o = to_host(a, key, name)
+    o.text("script", script)
+    o.put("timeout_ms", "$INSTALL_MS")
+    let sid = ask_proc("ssh", "ssh_exec", asking(o))?.as_str() ?? ""
+    let it = "{\"sid\":${std.json.encode(sid)}}"
+    let end = clock_ms() + INSTALL_MS + 30000
+    let state = ""
+    while true {
+        state = text(ask_proc("jobs", "job_info", it)?, "job.status")
+        if state == "succeeded" || state == "failed" || state == "cancelled" { break }
+        let late = clock_ms() > end
+        if late || machine.Report.is_cancelled() {
+            let _ = try ask_proc("jobs", "job_stop", it)
+            fail if late { machine.trouble(.Timeout, "ssh job $sid did not finish") } else { machine.trouble(.Cancelled, "ssh job $sid cancelled") }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    let said = ask_proc("jobs", "job_logs", "{\"req\":{\"sid\":${std.json.encode(sid)},\"lines\":2000}}")?
+    (state == "succeeded", each_of(said, "") { l => text(l, "line") })
+}

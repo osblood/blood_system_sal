@@ -10,6 +10,9 @@ Package {
         Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "machine", source: .Path { path: "../lib/machine" }, caps: [.Fs, .Process, .Clock, .Env], allow_ffi: true },
         Dep { name: "regex", source: .Blood },
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true },
+        Dep { name: "toml", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
     ]

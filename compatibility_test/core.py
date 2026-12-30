@@ -81,7 +81,7 @@ ALL = {
     "op: delete unknown": one("op", "op_delete", {"op_id": "op_none"}),
     "op: delete running": then(run("sleep", ["1"], wait=0), ("op", "op_delete", by_id), wait),
     "op: logs in pages": then(sh("for i in 1 2 3 4 5; do echo $i; done"), logs(limit=2), logs(from_seq=2, limit=2), logs(from_seq=100)),
-    "op: logs of one stream": then(sh("echo a; echo b >&2"), logs(streams=["stderr"]), logs(min_level="warning"), logs(grep="^[ab]$")),
+    "op: logs of one stream": then(sh("echo a; sleep 0.1; echo b >&2"), logs(streams=["stderr"]), logs(min_level="warning"), logs(grep="^[ab]$")),
     "op: logs, wrong pattern": then(run("true"), logs(grep="(")),
     "op: colours go": then(sh("printf '\\033[31mred\\033[0m\\n'"), logs(streams=["stdout"])),
     "op: kept": then(run("true", op={"keep": True}), get, ("op", "op_keep", lambda i: {"req": {"op_id": i, "keep": False}}), get),

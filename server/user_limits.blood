@@ -1,0 +1,69 @@
+/// The most memory and processor time that an account may take. A file for systemd says it, which holds after a restart too,
+/// and for memory also the kernel is told at once.
+namespace sal.user
+
+pub fn uid_of(name: str) -> u32 needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let .Some(o) = probe(["id", "-u", name.clone()]) else { fail machine.internal("id -u: No such file or directory (os error 2)") }
+    if !is_good(o) { fail machine.internal("user not found: $name") }
+    let .Some(uid) = whole(o.stdout().trim()) else { fail machine.internal("parse UID: invalid digit found in string") }
+    uid.to_u32()
+}
+
+pub fn has_cgroup_v2() -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { probe_text(["stat", "-fc", "%T", "/sys/fs/cgroup"]).trim() == "cgroup2fs" }
+
+priv fn write_limit(uid: u32, file: str, text: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let folder = slice_folder(uid)
+    let made = as_root(make_folder(folder)) catch { t => fail at(t, "sudo mkdir -p") }
+    if !is_good(made) { fail machine.internal("sudo mkdir -p $folder failed") }
+    write_as_root(file, text)?
+    best(set_mode("0644", file))
+    best(reload_units())
+}
+
+pub fn set_memory(name: str, size: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let uid = uid_of(name)?
+    let bytes = size_of(size)?
+    write_limit(uid, memory_file(uid), memory_text(bytes))?
+    say("  ✓ slice drop-in: MemoryMax=$bytes → ${memory_file(uid)}")
+    // With this the slice of the account is there, also when nobody is logged in.
+    best(linger(name, true))
+    let now = "${cgroup_of(uid)}/memory.max"
+    if has_cgroup_v2() && is_there(now) {
+        write_as_root(now, "$bytes")?
+        say("  ✓ cgroup v2: memory.max = $bytes at $now")
+    } else { say("  ⚠ cgroup path ${cgroup_of(uid)} not yet present — drop-in applies on next slice materialisation") }
+}
+
+pub fn set_cpu(name: str, quota: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let percent = quota_of(quota)?
+    let uid = uid_of(name)?
+    write_limit(uid, cpu_file(uid), cpu_text(percent))?
+    say("  ✓ slice drop-in: CPUQuota=$percent → ${cpu_file(uid)}")
+    say("  ⚠ CPU enforcement is not verified on a host yet — check with `lab user info`")
+}
+
+pub fn set_limits(name: str, memory: Option<str>, cpu: Option<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if given(memory) is .Some(m) { set_memory(name, m)? }
+    if given(cpu) is .Some(c) { set_cpu(name, c)? }
+}
+
+/// A later account can get the same number, and must not get these limits with it.
+pub fn clear_limits(uid: u32) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let folder = slice_folder(uid)
+    if !is_there(folder) { return }
+    best(remove_file(memory_file(uid)))
+    best(remove_file(cpu_file(uid)))
+    let _ = root_ok(remove_empty(folder))
+    best(reload_units())
+    say("  Removed CPU and memory limits ($folder)")
+}
+
+/// What the kernel holds an account to now: `memory.max` or `cpu.max`. `.None`: to nothing.
+pub fn limit_now(name: str, file: str) -> Option<str> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let uid = uid_of(name) catch { _ => return .None }
+    let path = "${cgroup_of(uid)}/$file"
+    if !is_there(path) { return .None }
+    let o = as_root(show_file(path)) catch { _ => return .None }
+    let text = o.stdout().trim()
+    if !is_good(o) || text == "max" || text == "" { .None } else { .Some(text) }
+}

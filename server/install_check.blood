@@ -1,0 +1,135 @@
+/// Whether the farm has another build of a repo than the one that this machine runs. It only looks. What runs here stands in
+/// `install/records/<repo>.toml`; what a build holds stands in its report, a file in the pool of the farm.
+namespace sal.install
+
+@derive(std.Json) pub struct RecordFile { pub name: str = "", pub kind: str = "", pub drop: str = "" }
+@derive(std.Json) pub struct Record { pub owner: str = "", pub repo: str = "", pub report: str = "", pub report_drop: str = "", pub commit: str = "", pub platform: str = "", pub files: Vec<RecordFile> = [] }
+pub fn Record.full(r: Record) -> str { "${r.owner}/${r.repo}" }
+
+/// None: the text is no record.
+pub fn record_in(text: str) -> Option<Record> {
+    let v = toml.parse(text) catch { _ => return .None }
+    let r: Option<Record> = try std.json.decode<Record>(toml.encode_json(v, false))
+    r
+}
+
+priv fn records_dir() -> str needs { machine.Places } { "${machine.Places.all().var}/install/records" }
+priv fn record_at(path: str) -> Option<Record> needs { std.sys.Fs } { record_in(std.sys.Fs.read_text(path) catch { _ => return .None }) }
+
+/// The record of a repo, or of the one from which a program with this name came.
+pub fn record_for(name: str) -> Option<Record> needs { machine.Places, std.sys.Fs } {
+    let dir = records_dir()
+    let own = record_at("$dir/${bare(name)}.toml")
+    if own is .Some(_) { return own }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".toml") { continue }
+        let r = record_at("$dir/${e.name}")
+        if r is .Some(x) { for f in x.files { if f.name == name { return .Some(x.clone()) } } }
+    }
+    .None
+}
+
+@derive(std.Json) pub struct ReportFile { pub name: str = "", pub kind: str = "", pub drop: str = "", pub packed: str = "", pub mount: str = "" }
+@derive(std.Json) pub struct ReportSource { pub repo: str = "", pub commit: str = "" }
+@derive(std.Json) pub struct Report { pub id: str = "", pub platform: str = "", pub manifest: str = "", pub source: ReportSource = ReportSource {}, pub files: Vec<ReportFile> = [] }
+/// A program is known by its packed file.
+pub fn ReportFile.id(f: ReportFile) -> str { if f.packed == "" { f.drop.clone() } else { f.packed.clone() } }
+
+pub fn report_in(text: str, drop: str, platform: str) -> Report fails { machine.Trouble } {
+    let bad = "build report $drop"
+    let v = toml.parse(text) catch { e => fail unreachable("$bad: ${e.msg}") }
+    let r = std.json.decode<Report>(toml.encode_json(v, false)) catch { _ => fail unreachable("$bad: it cannot be read") }
+    if r.platform != platform { fail unreachable("$bad is for ${r.platform}, this host runs $platform") }
+    if r.source.commit.trim() == "" { fail unreachable("$bad: names no commit") }
+    if r.files.is_empty() { fail unreachable("$bad: lists no files") }
+    if !r.source.repo.contains("/") { fail unreachable("$bad names no owner/repo (${std.json.encode(r.source.repo)})") }
+    r
+}
+
+/// From the store of the installs, else from the pool by hero_router. Checked by its name, which is the hash of its bytes.
+priv fn report_text(drop: str) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let here: Option<Vec<u8>> = try std.sys.Fs.read("${machine.Places.all().var}/install/store/$drop")
+    if here is .Some(b) && drop_id(b) == drop { return std.text.from_utf8_lossy(b.view_of()) }
+    let a = router().collect("GET", "/drops/$drop?pool=$BUILD_POOL", [], .None) catch { t => fail unreachable("build report $drop: ${t.message}") }
+    if a.status != 200 { fail unreachable("build report $drop: pool $BUILD_POOL answered HTTP ${a.status}") }
+    let bytes = a.body.view_of().to_vec()
+    if drop_id(bytes) != drop { fail unreachable("build report $drop: bytes hash to ${drop_id(bytes)}") }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// The name of a file in the pool: the first 24 bytes of its BLAKE3.
+pub fn drop_id(bytes: Vec<u8>) -> str { let h = std.hash.blake3(bytes.view_of()); rpcbin.hex(h[0..24]) }
+
+/// The programs that the manifest in the report promises.
+pub fn promised(manifest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = toml.parse(manifest) catch { _ => return out }
+    for s in v.get_array("services") ?? [] { for b in s.get_array("binaries") ?? [] { let n = b.get_str("name") ?? ""; if n.trim() != "" && !out.contains(n) { out.push(n) } } }
+    out
+}
+
+/// The record is of this very build: by the name of the report, or by the same programs from the same commit.
+pub fn is_same(rec: Record, r: Report, drop: str) -> bool {
+    if rec.report_drop != "" && rec.report_drop == drop { return true }
+    if rec.report != r.id || rec.commit != r.source.commit { return false }
+    for f in rec.files { let there = false; for n in r.files { if n.name == f.name && n.id() == f.drop { there = true } }; if !there { return false } }
+    true
+}
+
+/// The pages of the build are those in place. An install notes with each folder of pages from which file it came.
+priv fn pages_placed(r: Report) -> bool needs { machine.Places, std.sys.Fs } {
+    for f in r.files {
+        if f.kind != "bundle" { continue }
+        let mount = std.text.join([p.clone() for p in f.mount.split("/") if p != ""], "/")
+        if mount == "" || mount.split("/").contains("..") || (std.sys.Fs.read_text("${machine.Places.all().var}/www/$mount/.hero-install") ?? "").trim() != f.drop { return false }
+    }
+    true
+}
+
+/// Another platform's build stands in for programs that the best one lacks: then the record can name that one too.
+priv fn is_from_another(rec: Record, r: Report, others: Vec<Offer>) -> bool {
+    if rec.report_drop == "" { return false }
+    let lacks = [b.clone() for b in promised(r.manifest) if ![f.name.clone() for f in r.files if f.kind == "bin"].contains(b)]
+    if lacks.is_empty() { return false }
+    for o in others { if o.report == rec.report_drop && o.platform != r.platform { return true } }
+    false
+}
+
+pub fn check_release(name: str, channel: str) -> ReleaseCheck needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let rec = record_for(name)
+    let tried: Vec<str> = if rec is .Some(r) { [r.full()] } else { candidates(name) }
+    let all: Vec<Offer> = []
+    for repo in tried {
+        // A repo that moved to another owner has its builds there.
+        for at in with_other_owners(repo) { if all.is_empty() { all = offers(at, channel)? } }
+    }
+    if all.is_empty() { fail machine.missing("no published build of $name on $channel: the build farm serves no build of ${std.text.join(tried, " or ")} on latest-$channel for ${std.text.join(platforms(), " or ")}") }
+    let best = all[0].clone()
+    let report = report_in(report_text(best.report)?, best.report, best.platform)?
+    if is_core(report.source.repo) { fail machine.unsupported(core_refusal(report.source.repo)) }
+    let same = if rec is .Some(r) { (is_same(r, report, best.report) || is_from_another(r, report, all)) && pages_placed(report) } else { false }
+    let policy: Option<ReleasePolicy> = try policy_of(report.source.repo)
+    ReleaseCheck {
+        repo: report.source.repo.clone(), channel: channel.clone(), installed: if rec is .Some(r) { r.commit.clone() } else { "" }, latest: report.source.commit.clone(), newer: !same,
+        policy: if policy is .Some(p) { .Some(p.policy) } else { .None },
+    }
+}
+
+pub fn with_other_owners(repo: str) -> Vec<str> {
+    let out: Vec<str> = [repo.clone()]
+    for o in OWNERS { if !out.contains("$o/${bare(repo)}") { out.push("$o/${bare(repo)}") } }
+    out
+}
+
+/// What everything else here stands on. A service that moved these would pull the ground from under itself.
+priv const CORE: Vec<str> = ["hero_lab", "hero_proc", "hero_router", "hero_reflex", "hero_system_sal"]
+pub fn is_core(repo: str) -> bool { CORE.contains(bare(repo)) }
+pub fn core_refusal(repo: str) -> str { "${bare(repo)} is a core repo (${std.text.join(CORE, ", ")}): the service does not move, check or remove it; `lab service ${bare(repo)} update` does" }
+
+/// The repo that a call names.
+pub fn repo_of(given: str) -> str fails { machine.Trouble } {
+    let r = without_git(given)
+    if r == "" { fail machine.invalid("repo is empty") }
+    if is_core(r) { fail machine.unsupported(core_refusal(r)) }
+    r
+}

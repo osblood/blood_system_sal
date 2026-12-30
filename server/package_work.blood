@@ -1,9 +1,73 @@
 /// The operations of `package`: what a worker does for each of them.
 namespace sal.package
 
-pub enum PackageWork { Nothing }
+pub enum PackageWork {
+    Apply { to: Option<sal.system.Remote>, action: Action, names: Vec<str>, refresh: bool },
+    Refresh,
+}
 
 /// Does it, and gives the result as JSON.
 pub fn do_package(w: PackageWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+    match w {
+        .Refresh => { refresh_index()?; "true" }
+        .Apply { to, action, names, refresh } => {
+            if to is .Some(r) { return std.json.encode(apply_there(r, action, names, refresh)?) }
+            if refresh { refresh_index()? }
+            std.json.encode(apply(action, names)?)
+        }
+    }
+}
+
+priv fn refresh_index() needs { machine.Report, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let k = kind()?
+    machine.info("package", "refresh the package index")
+    change("update", k, refresh_line(k))?
+}
+
+/// One package after the other. Changed means that another version is there now, or none any more. One that fails does not
+/// stop the others; a cancel does.
+pub fn apply(a: Action, names: Vec<str>) -> PackageOpResult needs { machine.Report, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let k = kind()?
+    if a is .Upgrade && names.is_empty() { return upgrade_all(k)? }
+    let out = PackageOpResult {}
+    for i in 0..names.len() {
+        let n = names[i].clone()
+        machine.go_on()?
+        machine.Report.progress("${verb(a)} $n", i, names.len())
+        let before = version_of("installed version", k, n)?
+        if (a is .Install) == (before is .Some(_)) {
+            machine.info("package", "$n: nothing to do")
+            out.unchanged.push(n)
+            continue
+        }
+        machine.info("package", "${verb(a)} $n")
+        let done = try change(verb(a), k, change_line(k, a, n))
+        if done is .Err(t) {
+            if t.code == machine.Code.Cancelled || t.code == machine.Code.Timeout { fail t }
+            machine.Report.say(.Error, "package", "$n: ${t.message}")
+            out.failed.push(n)
+            continue
+        }
+        if version_of("installed version", k, n)? == before { out.unchanged.push(n) } else { out.changed.push(n) }
+    }
+    machine.Report.progress("done", names.len(), names.len())
+    out
+}
+
+/// Packages that are new count as changed. The others are not named: that would be all of them.
+priv fn upgrade_all(k: PackageManagerKind) -> PackageOpResult needs { machine.Report, machine.Places, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let before = all_installed(k)?
+    machine.info("package", "upgrade all packages")
+    change("upgrade", k, upgrade_line(k))?
+    PackageOpResult { changed: moved(before, all_installed(k)?) }
+}
+
+/// The names in `after` whose version is not that in `before`, sorted.
+pub fn moved(before: Vec<Entry>, after: Vec<Entry>) -> Vec<str> {
+    let was: Map<str, str> = Map.new()
+    for e in before { was.insert(e.name.clone(), e.version.clone() ?? "") }
+    let out: Vec<str> = []
+    for e in after { if was.lookup(e.name) != .Some(e.version.clone() ?? "") && !out.contains(e.name) { out.push(e.name.clone()) } }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
 }

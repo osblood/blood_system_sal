@@ -1,0 +1,13 @@
+namespace machine
+
+test "the sums are those of std, in whatever parts the data comes" (seed: u64) {
+    let data: Vec<u8> = []
+    for i in 0..(seed % 300) { data.push(((i * 7 + seed) % 256).to_u8()) }
+    let m = Md5 {}
+    let at: u64 = 0
+    let step = seed % 70 + 1
+    while at < data.len() { let end = std.num.min(at + step, data.len()); m.update(data.view_of()[at..end]); at = end }
+    assert m.finish() == std.crypto.md5(data).to_vec()
+}
+
+test "the sum of nothing" { assert std.enc.hex_str(Md5 {}.finish()) == "d41d8cd98f00b204e9800998ecf8427e" }

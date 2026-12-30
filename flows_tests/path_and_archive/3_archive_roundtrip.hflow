@@ -1,0 +1,37 @@
+# Pack src/ into a .tar.gz archive, list entries, extract into out/, and verify
+# the extracted file content matches the original.
+flow sal_test_archive_roundtrip "Create, list and extract a tar_gz archive"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+paths = blood_system_sal.system.system_paths()
+root = paths.?var.orValue('') + '/' + dir_name
+bundle = root + '/bundle.tar.gz'
+out_dir = root + '/out'
+
+create_op = blood_system_sal.archive.archive_create(req={dest=bundle, format='tar_gz', overwrite=true, root=root + '/src'})
+create_ok = sal_test_wait_op(op_id=create_op.op_id)
+create_res = blood_system_sal.archive.archive_create_result(op_id=create_op.op_id)
+    after create_ok
+    expect create_res.?files.orValue(0u) >= 2u
+
+entries = blood_system_sal.archive.archive_list(req={format='tar_gz', src=bundle})
+    after create_res
+    expect size(entries) >= 2
+
+extract_op = blood_system_sal.archive.archive_extract(req={dest=out_dir, format='tar_gz', overwrite=true, src=bundle})
+    after entries
+extract_ok = sal_test_wait_op(op_id=extract_op.op_id)
+extract_res = blood_system_sal.archive.archive_extract_result(op_id=extract_op.op_id)
+    after extract_ok
+    expect extract_res.?files.orValue(0u) >= 2u
+
+read_back = blood_system_sal.path.path_read(req={encoding='utf8', path=out_dir + '/nested/beta.txt'})
+    after extract_res
+    expect read_back.?data.orValue('') == 'second file content\n'
+
+output packed_files = create_res.?files.orValue(0u)
+output entry_count = size(entries)
+output extracted_files = extract_res.?files.orValue(0u)

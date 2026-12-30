@@ -1,0 +1,14 @@
+/// A session that hero_router opens for us: over its binary socket a call without one is refused, there and at each other
+/// service. Who opens one closes it.
+namespace sal.router
+
+/// The router below this folder of sockets. For the calls that need no session, such as to open one.
+pub fn at(sockets: str) -> rpcbin.Peer { rpcbin.Peer { r#service: "hero_router", path: "$sockets/local/hero_router/rpc_bin.sock", session: rpcbin.no_session() } }
+
+/// A session at a service, as the Hero of `router` itself.
+pub fn open(router: rpcbin.Peer, r#service: str, path: str) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    let ask = rpcbin.LocalSession { r#service: r#service.clone(), clients: [rpcbin.ClientVersion { r#service: r#service.clone(), commit: rpcbin.Bin { bytes: [] } }] }
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(ask)? }
+    rpcbin.Peer { r#service: r#service.clone(), path: path.clone(), session: opened.rpc_session.bytes }
+}
+pub fn close(router: rpcbin.Peer, peer: rpcbin.Peer) needs { std.sys.Net } { let _ = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() }) ?? false } }

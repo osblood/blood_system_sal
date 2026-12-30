@@ -1,19 +1,50 @@
-/// What the domain `system` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The machine: what it is, how it is doing, what fills its disk, and how fast it is.
 namespace sal.system
 
-pub layer SystemApi.Live: SystemApi {
-    fn system_info() -> SystemInfo fails { rpcbin.Fault } { rpcbin.not_made("system_info")? }
-    fn system_stats() -> SystemStats fails { rpcbin.Fault } { rpcbin.not_made("system_stats")? }
-    fn system_disks() -> std.Vec<DiskInfo> fails { rpcbin.Fault } { rpcbin.not_made("system_disks")? }
-    fn system_paths() -> HeroPaths fails { rpcbin.Fault } { rpcbin.not_made("system_paths")? }
-    fn system_env() -> std.Vec<EnvVar> fails { rpcbin.Fault } { rpcbin.not_made("system_env")? }
-    fn system_now() -> SystemNow fails { rpcbin.Fault } { rpcbin.not_made("system_now")? }
-    fn system_history(req: HistoryInput) -> std.Vec<SystemSample> fails { rpcbin.Fault } { rpcbin.not_made("system_history")? }
-    fn system_space(refresh: std.Option<bool>) -> SpaceReport fails { rpcbin.Fault } { rpcbin.not_made("system_space")? }
-    fn system_free(req: FreeInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("system_free")? }
-    fn system_free_result(op_id: str) -> FreeResult fails { rpcbin.Fault } { rpcbin.not_made("system_free_result")? }
-    fn system_benchmark(req: BenchmarkInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("system_benchmark")? }
-    fn system_benchmark_result(op_id: str) -> BenchmarkResult fails { rpcbin.Fault } { rpcbin.not_made("system_benchmark_result")? }
-    fn system_watch() -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.not_made("system_watch")? }
-    fn host_probe(req: HostProbeReq) -> HostProbe fails { rpcbin.Fault } { rpcbin.not_made("host_probe")? }
+priv fn order_benchmark(req: BenchmarkInput) -> sal.engine.Order needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    let path = if req.disk_path is .Some(p) { sal.engine.path(p, .Write)? } else { "" }
+    if req.cpu_threads is .Some(n) && n == 0 { fail sal.engine.fault(machine.invalid("cpu_threads 0 is not a positive count")) }
+    let sections = req.sections.clone() ?? []
+    let names = if sections.is_empty() { "cpu, memory, disk, network" } else { std.text.join([section_name(s) for s in sections], ", ") }
+    // Two at once would measure each other.
+    sal.engine.Order {
+        kind: "system.system_benchmark", title: "benchmark $names", options: req.op.clone(), locks: [sal.engine.Lock { key: "benchmark", alone: true }],
+        work: .System(SystemWork.Benchmark { plan: Plan { sections, disk_path: path, server: req.network_server.clone(), threads: req.cpu_threads } }),
+    }
+}
+
+pub layer SystemApi.Live: SystemApi needs { machine.Disk, machine.VolumeSys, sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn system_info() -> SystemInfo fails { rpcbin.Fault } { facts() catch { t => fail sal.engine.fault(t) } }
+    fn system_stats() -> SystemStats fails { rpcbin.Fault } { short_of(newest()) }
+    fn system_disks() -> std.Vec<DiskInfo> fails { rpcbin.Fault } { disks_now() }
+    fn system_paths() -> HeroPaths fails { rpcbin.Fault } { hero_paths() }
+    fn system_env() -> std.Vec<EnvVar> fails { rpcbin.Fault } { environment() }
+    fn system_now() -> SystemNow fails { rpcbin.Fault } { newest() }
+    fn system_history(req: HistoryInput) -> std.Vec<SystemSample> fails { rpcbin.Fault } {
+        let out: Vec<SystemSample> = []
+        let now = sal.engine.now_s()
+        sal.engine.Engine.watched() { mut w => out = w.history(now, req.window_ms, req.points) }
+        out
+    }
+    fn system_space(refresh: std.Option<bool>) -> SpaceReport fails { rpcbin.Fault } {
+        let volumes = newest().volumes
+        let (ago, measuring): (Option<u64>, Option<i64>) = (.None, .None)
+        let now = sal.engine.now_s()
+        // One that runs already is as good as a new one.
+        sal.engine.Engine.watched() { mut w => if (refresh ?? false) && w.measuring is .None { w.asked = true }; ago = home_room_ago(w.past, now, 3600); measuring = w.measuring }
+        report_of(read_measured(), ground(), volumes, ago, measuring)
+    }
+    fn system_free(req: FreeInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let path = sal.engine.path(req.path, .Write)?
+        check_free(path) catch { t => fail sal.engine.fault(t) }
+        sal.engine.submit(sal.engine.Order { kind: "system.system_free", title: "free $path", options: req.op.clone(), locks: [sal.engine.Lock { key: "path:$path", alone: true }], work: .System(SystemWork.Free { path, policy: sal.engine.policy() }) })
+    }
+    fn system_free_result(op_id: str) -> FreeResult fails { rpcbin.Fault } { sal.engine.result<FreeResult>(op_id, "system.system_free")? }
+    fn system_benchmark(req: BenchmarkInput) -> sal.shared.OpRef fails { rpcbin.Fault } { sal.engine.submit(order_benchmark(req)?) }
+    fn system_benchmark_result(op_id: str) -> BenchmarkResult fails { rpcbin.Fault } { sal.engine.result<BenchmarkResult>(op_id, "system.system_benchmark")? }
+    fn system_watch() -> rpcbin.Follow fails { rpcbin.Fault } { follow_machine() }
+    fn host_probe(req: HostProbeReq) -> HostProbe fails { rpcbin.Fault } {
+        let to = target(req.ssh, req.ssh_key) catch { t => fail sal.engine.fault(t) }
+        provide { machine.Report.Quiet } { probe(to)? } catch { t => fail sal.engine.fault(t) }
+    }
 }

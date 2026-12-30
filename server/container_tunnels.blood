@@ -1,0 +1,152 @@
+/// Engines on other hosts. hero_proc holds a tunnel to each: it brings the socket of the engine there to a socket here, opens
+/// it again when it breaks, and asks the engine through it whether it lives.
+namespace sal.container
+
+/// Docker and Podman both answer it.
+priv const HEALTH: str = "/_ping"
+priv const SOLUTION: str = "sal_solution_"
+
+/// One tunnel as hero_proc tells it.
+pub struct Tunnel { pub job: str, pub name: str, pub target: str, pub bind: str, pub dest: str, pub status: str }
+
+pub fn tunnels() -> Vec<Tunnel> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    each_of(ask_proc("ssh", "ssh_tunnel_list", "{}")?, "", tunnel_of)
+}
+pub fn tunnel_of(v: std.json.Value) -> Tunnel { Tunnel { job: text(v, "job_sid"), name: text(v, "name"), target: text(v, "target"), bind: text(v, "bind"), dest: text(v, "dest"), status: text(v, "status") } }
+
+priv fn tunnel_name(engine: str) -> str { "sal_engine_$engine" }
+/// The tunnels for the ports of solutions on an engine begin with this.
+priv fn ports_of(engine: str) -> str { "$SOLUTION${engine}_" }
+/// What each tunnel to that host has in its request.
+priv fn to_host(a: Address, key: Option<str>, name: str) -> Obj {
+    let o = Obj {}
+    o.text("host", a.host)
+    o.put("port", "${a.port}")
+    o.text("user", a.user)
+    if key is .Some(k) { o.text("ssh_key", k) }
+    o.text("name", name)
+    o
+}
+/// The arguments of a method that takes one request.
+pub fn asking(o: Obj) -> str { "{\"req\":${o.done()}}" }
+
+pub fn close_tunnel(name: str) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = ask_proc("ssh", "ssh_tunnel_close", "{\"sid\":${std.json.encode(name)}}")? }
+
+/// Whether a tunnel goes where the list of engines says.
+pub fn Tunnel.leads(t: Tunnel, k: Known) -> bool { t.target == "ssh:${k.ssh}" && t.dest == k.remote_socket }
+
+/// The tunnel to that engine. One that is there and goes to another host or socket makes way for a new one.
+pub fn open_tunnel(k: Known) -> Tunnel needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = tunnel_name(k.name)
+    for t in tunnels()? { if t.name == name { if t.leads(k) { return t.clone() }; close_tunnel(name)? } }
+    let o = to_host(Address.read(k.ssh)?, k.ssh_key, name)
+    o.text("mode", "local")
+    o.put("bind_port", "0")
+    o.put("dest_port", "0")
+    o.text("bind_socket", forward_socket(k.name))
+    o.text("dest_socket", k.remote_socket)
+    o.text("health_path", HEALTH)
+    let _ = ask_proc("ssh", "ssh_tunnel_open", asking(o))?
+    for t in tunnels()? { if t.name == name { return t.clone() } }
+    fail machine.internal("tunnel $name vanished after opening")
+}
+
+pub fn forward_of(k: Known, t: Option<Tunnel>) -> EngineForward needs { machine.Places } {
+    let (job, state): (str, ForwardStatus) = ("", .Stopped)
+    if t is .Some(x) { job = x.job.clone(); state = match x.status { "pending" => .Pending, "running" => .Running, "retrying" => .Retrying, "stopped" => .Stopped, _ => .Unknown } }
+    EngineForward { name: k.name.clone(), ssh: k.ssh.clone(), local_socket: forward_socket(k.name), remote_socket: k.remote_socket.clone(), job_sid: job, status: state }
+}
+
+/// All engines on other hosts, with the state of their tunnels.
+pub fn forwards() -> Vec<EngineForward> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let engines = known()?
+    if engines.is_empty() { return [] }
+    let there = tunnels()?
+    let out: Vec<EngineForward> = []
+    for k in engines {
+        let found: Option<Tunnel> = .None
+        for t in there { if t.name == tunnel_name(k.name) { found = .Some(t.clone()); break } }
+        let f = forward_of(k, found)
+        // A tunnel that runs and has no socket is of no use to anybody.
+        if f.status is .Running && !(std.sys.Fs.exists(f.local_socket) ?? false) { f.status = .Unhealthy }
+        out.push(f)
+    }
+    out
+}
+
+/// Closes the tunnel and forgets the engine. The engine stays on its host: that is not a machine of ours.
+pub fn forget_engine(name: str) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let had = false
+    for t in tunnels()? { if t.name == tunnel_name(name) { had = true; close_tunnel(t.name)?; break } }
+    let all = known()?
+    let left = [k.clone() for k in all if k.name != name]
+    if left.len() < all.len() { keep_known(left)?; had = true }
+    had
+}
+
+/// The engine that a tunnel for a port belongs to: the longest name that fits, so that `host` never gets those of `host_2222`.
+pub fn owner_of(tunnel: str, engines: Vec<Known>) -> Option<Known> {
+    let best: Option<Known> = .None
+    let most: u64 = 0
+    for k in engines { if tunnel.starts_with(ports_of(k.name)) && k.name.len() > most { most = k.name.len(); best = .Some(k.clone()) } }
+    best
+}
+
+/// A port of this machine that leads to a port on the host of that engine. One that is there and leads there stays.
+pub fn open_port(k: Known, container: str, far: u32) -> u32 needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = "${ports_of(k.name)}$container"
+    for t in tunnels()? { if t.name == name {
+        let n = std.num.parse_u64(last_part(t.bind, ":")) ?? 0
+        if n > 0 && t.dest.ends_with(":$far") { return n.to_u32() }
+        close_tunnel(name)?
+        break
+    } }
+    let here = free_port()?
+    let o = to_host(Address.read(k.ssh)?, k.ssh_key, name)
+    o.text("mode", "local")
+    o.put("bind_port", "$here")
+    o.put("dest_port", "$far")
+    let _ = ask_proc("ssh", "ssh_tunnel_open", asking(o))?
+    here
+}
+
+/// What stands behind the last `sep`, or all of it.
+pub fn last_part(s: str, sep: str) -> str { let p = s.split(sep); p[p.len() - 1].clone() }
+
+priv fn free_port() -> u32 needs { std.sys.Net } fails { machine.Trouble } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { e => fail machine.internal("no free loopback port: $e") }
+    let port = std.sys.Net.local_port(fd) catch { e => { std.sys.Net.close_quiet(move fd); fail machine.internal("no free loopback port: $e") } }
+    std.sys.Net.close_quiet(move fd)
+    port.to_u32()
+}
+
+priv const EVERY_MS: u64 = 60000
+
+/// The upkeep: opens each tunnel that is gone, and closes those for ports of containers that are gone. At once, and then
+/// every minute, until the service stops.
+pub fn keep_tunnels() needs { sal.engine.Engine, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    while true {
+        provide { machine.Report.Quiet } { let opened = mend() ?? []; if !opened.is_empty() { sal.engine.tell(.Info, "sal.container", "reopened engine forwards: ${std.text.join(opened, ", ")}", []) } }
+        // This sleep ends when the service stops; that of the clock does not.
+        if !((try std.tasks.sleep(std.time.millis(EVERY_MS.to_i64()))) is .Ok(_)) { return }
+    }
+}
+
+/// An engine that cannot be reached does not keep the others from it.
+priv fn mend() -> Vec<str> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let engines = known()?
+    if engines.is_empty() { return [] }
+    let there = tunnels()?
+    let names = [t.name.clone() for t in there]
+    let opened: Vec<str> = []
+    for k in engines { if !names.contains(tunnel_name(k.name)) && (try open_tunnel(k)) is .Ok(_) { opened.push(k.name.clone()) } }
+    for n in names { if owner_of(n, engines) is .Some(k) && is_gone(k, n[ports_of(k.name).len()..n.len()].clone()) { let _ = try close_tunnel(n) } }
+    opened
+}
+
+/// Only what the engine says itself: no answer proves nothing.
+priv fn is_gone(k: Known, container: str) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let c = meet(forward_socket(k.name), clock_ms() + 30000)
+    let _ = c.look(container) catch { t => return t.code == .NotFound }
+    false
+}

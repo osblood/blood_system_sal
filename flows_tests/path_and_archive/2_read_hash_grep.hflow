@@ -1,0 +1,38 @@
+# Read back written files, verify SHA-256 hash and grep matches, and prove
+# reading a nonexistent file is refused.
+flow sal_test_path_read_hash_grep "Verify path_read, path_hash, path_grep and refusal"
+on_failure fail_fast
+
+# Folder name created under $PATH_VAR.
+input dir_name: string
+
+paths = blood_system_sal.system.system_paths()
+root = paths.?var.orValue('') + '/' + dir_name
+alpha = root + '/src/alpha.txt'
+
+content = blood_system_sal.path.path_read(req={encoding='utf8', path=alpha})
+    expect content.?data.orValue('') == 'hello hero sal\nneedle line\n'
+
+hash_op = blood_system_sal.path.path_hash(req={algo='sha256', path=alpha})
+hash_ok = sal_test_wait_op(op_id=hash_op.op_id)
+hash_res = blood_system_sal.path.path_hash_result(op_id=hash_op.op_id)
+    after hash_ok
+    expect size(hash_res.?hex.orValue('')) == 64
+
+grep_op = blood_system_sal.path.path_grep(req={fixed_string=true, pattern='needle line', root=root + '/src'})
+grep_ok = sal_test_wait_op(op_id=grep_op.op_id)
+grep_res = blood_system_sal.path.path_grep_result(op_id=grep_op.op_id)
+    after grep_ok
+    expect grep_res.?files_matched.orValue(0u) == 1u
+
+# Reading a nonexistent path must fail.
+missing = blood_system_sal.path.path_read(req={encoding='utf8', path=root + '/does_not_exist.txt'})
+    no retry
+missing_failed = join missing
+    ok: 'unexpected_success'
+    failed: 'ok'
+missing_verdict = validate missing_failed as 'ok'
+
+output sha256 = hash_res.?hex.orValue('')
+output files_matched = grep_res.?files_matched.orValue(0u)
+output refusal = missing_verdict

@@ -22,14 +22,14 @@ priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.
 priv const LONG: Vec<str> = ["/op/op_wait", "/cmd/cmd_stdin"]
 priv const WORKERS: u64 = 64
 
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; answer(index, who, params)? }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
     fn may_wait(index: u64) -> bool { !methods[index].reads }
     fn is_long(index: u64) -> bool { for m in LONG { if methods[index].full.ends_with(m) { return true } }; false }
 }
 
-priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             sal.archive.ArchiveApi.Live,
@@ -54,7 +54,7 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
 }
 
 /// The same for a live stream.
-priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             sal.archive.ArchiveApi.Live,
@@ -78,16 +78,19 @@ priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> r
     }
 }
 
-priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
+priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
     provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
 }
 
 /// The calls, and beside them the workers and the upkeep.
-priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, workers: u64) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
+priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, workers: u64) -> u8 needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random, std.sys.Poll, std.sys.Signals } {
     sal.engine.recover() catch { e => { std.sys.Stdio.eprintln("$NAME: what was cut off cannot be read: $e"); return 1 } }
     sal.engine.tell(.Info, "sal.server", "$NAME $VERSION started with $workers workers", [])
     scope {
         let upkeep = fork { sal.engine.look_after() }
+        let watching = fork { sal.system.watch_machine() }
+        let paths = fork { sal.path.watch_paths() }
+        let tunnels = fork { sal.container.keep_tunnels() }
         let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..workers { all.push_linear(fork { sal.engine.work_on() }) }
         let code = serve_calls(server, bus, watch)
@@ -95,12 +98,15 @@ priv fn with_engine(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
         sal.engine.drain()
         for t in move all { std.tasks.Task.cancel(move t) }
         std.tasks.Task.cancel(move upkeep)
+        std.tasks.Task.cancel(move paths)
+        std.tasks.Task.cancel(move tunnels)
+        std.tasks.Task.cancel(move watching)
         code
     }
 }
 
 priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random }
     fails { sql.Error }
 {
     let bus = rpcbin.Bus.new()
@@ -112,27 +118,29 @@ priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
     let book = std.sync.Mutex.new(sal.engine.Book.new())
     let none: Vec<sal.engine.Feed> = []
     let feeds = std.sync.Mutex.new(move none)
+    let watched = std.sync.Mutex.new(sal.system.Watched {})
     let ready: std.sync.Channel<str> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move ready)
-    let code = listen_with(server, bus, watch, book, kept, journal, feeds, ready, workers)
+    let code = listen_with(server, bus, watch, book, kept, journal, feeds, watched, ready, workers)
     let _ = std.sync.Mutex.into_inner(move book)
     let _ = std.sync.Mutex.into_inner(move kept)
     let _ = std.sync.Mutex.into_inner(move journal)
     let _ = std.sync.Mutex.into_inner(move feeds)
+    let _ = std.sync.Mutex.into_inner(move watched)
     code
 }
 
 /// A layer takes a lock only as a parameter of the function around it.
-priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, book: std.sync.Mutex<sal.engine.Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<sal.engine.Feed>>, ready: std.sync.Channel<str>, workers: u64) -> u8
-    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, book: std.sync.Mutex<sal.engine.Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<sal.engine.Feed>>, watched: std.sync.Mutex<sal.system.Watched>, ready: std.sync.Channel<str>, workers: u64) -> u8
+    needs { sql.Db, machine.Places, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random }
 {
-    provide { rpcbin.Live.On(bus.state, bus.due), sal.engine.Audience.Of(bus.state), sal.engine.Engine.On(book, settings, journal, feeds, ready) } { with_engine(server, bus, watch, workers) }
+    provide { rpcbin.Live.On(bus.state, bus.due), sal.engine.Audience.Of(bus.state), sal.engine.Engine.On(book, settings, journal, feeds, watched, ready) } { with_engine(server, bus, watch, workers) }
 }
 
 /// The server, with the task that brings its rows to the disk.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, machine.Places, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
-    fails { std.sys.IoError, sql.Error }
+    needs { sql.Db, sql.sqlite.Sqlite, machine.Places, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random }
+    fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
     let code = scope {
@@ -147,7 +155,7 @@ priv fn run(server: rpcbin.Server) -> u8
 
 /// `--server`: opens the rows and serves until it is told to stop. The rows hold what programs said, so the folder is ours alone.
 priv fn serve(about: command_line.About) -> u8
-    needs { std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.Tasks }
+    needs { std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks }
 {
     let places = machine.read_places(NAME)
     let file = "${places.own}/$NAME.sqlite"
@@ -172,6 +180,6 @@ pub fn main() -> u8 {
         // First the standard commands: none of them opens the rows or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
         if args != ["--server"] { return command_line.wrong_command(about.name) }
-        provide { std.sys.Signals.Live } { serve(about) }
+        provide { std.sys.Signals.Live, machine.DiskSys, machine.VolumeSys } { provide { machine.Disk.Real } { serve(about) } }
     }
 }

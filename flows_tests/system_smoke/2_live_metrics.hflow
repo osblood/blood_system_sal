@@ -1,0 +1,16 @@
+# Verify live host metrics from system_now, system_stats and system_space.
+flow sal_test_system_live_metrics "Verify live system metrics and space report"
+on_failure fail_fast
+
+now = blood_system_sal.system.system_now()
+    expect now.?cpu_threads.orValue(0u) > 0u && now.?processes.orValue(0u) > 0u
+
+stats = blood_system_sal.system.system_stats()
+    expect stats.?processes.orValue(0u) > 0u
+
+space = blood_system_sal.system.system_space(refresh=false)
+    expect space.at >= 0u
+
+output cpu_percent = now.?cpu_percent.orValue(0.0)
+output processes = stats.?processes.orValue(0u)
+output scanning = space.?scanning.orValue(false)

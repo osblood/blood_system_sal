@@ -1,0 +1,65 @@
+/// Another commit in the folder: checkout of a branch, a tag or a commit.
+namespace sal.git
+
+/// Puts the files of a commit in place. What the caller has changed stays, or stops it.
+pub fn Repo.switch_to(r: Repo, tree: str, force: bool) needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = ["read-tree"]
+    if force { args.push("--reset"); args.push("-u"); args.push(tree.clone()) } else { args.push("-m"); args.push("-u"); args.push(r.base()?); args.push(tree.clone()) }
+    if !force { r.run(["update-index", "-q", "--refresh"])? }
+    let s = r.run(args)?
+    if s.is_good() { return }
+    let n = s.err.split("\n").count { l => l.contains("would be overwritten") || l.contains("not uptodate") || l.contains("would lose untracked") }
+    if n > 0 { fail dirty("your local changes would be overwritten by checkout: $n conflict${if n == 1 { "" } else { "s" }} prevent${if n == 1 { "s" } else { "" }} checkout") }
+    s.must()?
+}
+
+pub fn Repo.set_head(r: Repo, to: str, words: str) needs { Tools } fails { machine.Trouble } {
+    if to.starts_with("refs/") { r.run(["symbolic-ref", "-m", words.clone(), "HEAD", to.clone()])?.must()? } else { r.run(["update-ref", "--no-deref", "-m", words.clone(), "HEAD", to.clone()])?.must()? }
+}
+
+/// A branch is checked out in one folder only.
+priv fn Repo.no_other_head(r: Repo, full: str) needs { Tools } fails { machine.Trouble } {
+    if r.elsewhere(short_ref(full))? is .Some(_) { fail failed("cannot set HEAD to reference '$full' as it is the current HEAD of a linked repository.") }
+}
+
+/// How the log of HEAD names a move.
+priv fn Repo.moving(r: Repo, to: str) -> str needs { Tools } fails { machine.Trouble } {
+    let from = if r.head_ref() is .Some(f) { short_ref(f) } else { r.head_commit()? ?? "" }
+    "checkout: moving from $from to $to"
+}
+
+pub fn Repo.checkout(r: Repo, q: GitCheckoutReq) needs { Tools } fails { machine.Trouble } {
+    r.need_tree()?
+    let (name, force, detach) = (q.target.clone(), q.force ?? false, q.detach ?? false)
+    let full = "refs/heads/$name"
+    let words = r.moving(name)?
+    let mine = r.has_branch(name)?
+    if q.create ?? false {
+        if !r.is_ref_name(full)? { fail machine.invalid("'$name' is not a valid branch name") }
+        if mine && !force { fail machine.invalid("a branch named '$name' already exists") }
+        let id: Option<str> = if some(q.start) is .Some(s) { .Some(r.need_commit(s)?) } else { r.head_commit()? }
+        if mine { r.no_other_head(full)? }
+        if id is .Some(c) { r.switch_to(c, force)?; r.update_ref(Move { name: full.clone(), new: c.clone() }, "checkout: moving to $name")?.must()? }
+        r.set_head(full, words)?
+        return
+    }
+    if mine && !detach { r.no_other_head(full)?; r.switch_to(r.need_commit(full)?, force)?; r.set_head(full, words)?; return }
+    if !detach && r.one_remote_branch(name)? is .Some(there) {
+        let id = r.need_commit(there)?
+        r.switch_to(id, force)?
+        r.update_ref(Move { name: full.clone(), new: id.clone(), old: NO_ID }, "branch: Created from $id")?.must()?
+        r.set_upstream(name, .Some(there[13..there.len()].clone()))?
+        r.set_head(full, words)?
+        return
+    }
+    let .Some(id) = r.commit_of(name)? else { fail machine.invalid("pathspec '$name' did not match any file(s) known to git") }
+    r.switch_to(id, force)?
+    r.set_head(id, r.moving(id)?)?
+}
+
+/// The branch of that name, if exactly one remote has it.
+pub fn Repo.one_remote_branch(r: Repo, name: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let found: Vec<str> = []
+    for m in r.remotes()? { let full = "refs/remotes/${m.name}/$name"; if r.has_ref(full)? { found.push(full) } }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}

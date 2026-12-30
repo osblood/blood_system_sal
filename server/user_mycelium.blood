@@ -1,0 +1,171 @@
+/// The other services that accounts need: the mycelium daemon of this machine, which holds the bridges of the users, and the
+/// hero_router of an account, which holds its settings. Only what we call is declared: a test holds the ids against those of
+/// the services themselves.
+namespace sal.user
+
+/// So long a router of somebody else may take.
+priv const ASK_MS: i64 = 3000
+/// The overlay in which Hero users come.
+pub const OVERLAY: str = "common"
+
+@derive(rpcbin.Wire)
+pub struct RouterSecret {
+    pub key: str,
+    pub value: str = "",
+    pub description: str = "",
+    pub tags: Vec<str> = [],
+    pub sid: Option<str> = .None,
+    pub created_at: Option<str> = .None,
+    pub updated_at: Option<str> = .None,
+}
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "secrets")
+pub shareable service SecretCalls { fn secret_get_by_key(key: str) -> RouterSecret fails { rpcbin.Fault } }
+
+@derive(rpcbin.Wire)
+pub struct NodeInfo { pub node_subnet: str = "", pub node_ip: str = "", pub node_address: str = "", pub node_pubkey: str = "", pub node_start_time: u64 = 0 }
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "node")
+pub shareable service NodeCalls {
+    fn info_get() -> NodeInfo fails { rpcbin.Fault }
+    /// JSON.
+    fn config_get() -> str fails { rpcbin.Fault }
+}
+
+@derive(rpcbin.Wire)
+pub struct NetworkStatus {
+    pub platform: str = "",
+    pub listener_policy: str = "",
+    pub supports_bridge_management: bool = false,
+    pub supports_address_management: bool = false,
+    pub bridges: u32 = 0,
+    pub managed_bridges: u32 = 0,
+    pub mycelium_addresses: u32 = 0,
+    pub active_listeners: u32 = 0,
+}
+@derive(rpcbin.Wire)
+pub struct AddressInfo { pub interface: str = "", pub ifindex: u32 = 0, pub address: str = "", pub prefix_len: u8 = 0, pub scope: str = "", pub family: str = "", pub managed: bool = false, pub active_listener: bool = false }
+@derive(rpcbin.Wire)
+pub struct BridgeInfo { pub name: str = "", pub ifindex: u32 = 0, pub state: str = "", pub managed: bool = false, pub ports: Vec<str> = [], pub addresses: Vec<AddressInfo> = [] }
+@derive(rpcbin.Wire, Copy)
+pub struct ListBridges { pub managed_only: Option<bool> = .None, pub include_addresses: Option<bool> = .None, pub include_ports: Option<bool> = .None }
+@derive(rpcbin.Wire)
+pub struct EnsureBridge { pub name: str = "", pub up: Option<bool> = .None, pub mtu: Option<u32> = .None }
+@derive(rpcbin.Wire)
+pub struct EnsuredBridge { pub bridge: BridgeInfo, pub created: bool = false }
+@derive(rpcbin.Wire)
+pub struct DeleteBridge { pub name: str = "", pub only_if_empty: Option<bool> = .None }
+@derive(rpcbin.Wire)
+pub struct ListAddresses { pub interface: Option<str> = .None, pub bridge_only: Option<bool> = .None, pub mycelium_only: Option<bool> = .None, pub managed_only: Option<bool> = .None }
+@derive(rpcbin.Wire)
+pub struct AddAddress { pub interface: str = "", pub address: str = "", pub prefix_len: Option<u8> = .None, pub activate_listener: Option<bool> = .None }
+@derive(rpcbin.Wire)
+pub struct AddedAddress { pub interface: str = "", pub address: str = "", pub prefix_len: u8 = 0, pub managed: bool = false, pub listener_activated: bool = false }
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "network")
+pub shareable service NetworkCalls {
+    fn status_get() -> NetworkStatus fails { rpcbin.Fault }
+    fn bridges_list(filter: ListBridges) -> Vec<BridgeInfo> fails { rpcbin.Fault }
+    fn bridge_ensure(spec: EnsureBridge) -> EnsuredBridge fails { rpcbin.Fault }
+    fn bridge_delete(spec: DeleteBridge) -> bool fails { rpcbin.Fault }
+    fn addresses_list(filter: ListAddresses) -> Vec<AddressInfo> fails { rpcbin.Fault }
+    fn address_add(spec: AddAddress) -> AddedAddress fails { rpcbin.Fault }
+}
+
+priv fn read_settings(router: rpcbin.Peer, keys: Vec<str>) -> Vec<str> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = sal.router.open(router, "hero_router", router.path)?
+    let out: Vec<str> = []
+    provide { SecretCalls.Remote(peer) } { for k in keys { out.push(match try SecretCalls.secret_get_by_key(k) { .Ok(s) => s.value.clone(), .Err(_) => "" }) } }
+    sal.router.close(router, peer)
+    out
+}
+
+/// Settings of the account with this home, from its own hero_router. One that is not set, and all when that router does not
+/// run or does not let us in, are "".
+pub fn settings_of(home: str, keys: Vec<str>) -> Vec<str> needs { std.sys.Net, std.sys.Fs, std.tasks.Tasks } {
+    let router = sal.router.at("$home/hero/var/sockets")
+    let none: Vec<str> = Vec.filled(keys.len(), "")
+    if !is_there(router.path) { return none }
+    with_timeout(std.time.millis(ASK_MS)) { read_settings(router, keys)? } catch { _ => none }
+}
+
+/// The socket of the daemon for an overlay: its own, else that of the daemon of this machine.
+priv fn daemon_socket(overlay: str) -> str needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let base = "${machine.Places.all().sockets}/local"
+    let (named, local) = ("$base/$overlay/mycelium/rpc_bin.sock", "$base/mycelium/rpc_bin.sock")
+    if is_there(named) { return named }
+    if is_there(local) { return local }
+    fail machine.internal("mycelium: no socket for target '$overlay' at $named (and no local fallback at $local)")
+}
+
+priv fn open_daemon(overlay: str) -> rpcbin.Peer needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let path = daemon_socket(overlay)?
+    sal.router.open(sal.router.at(machine.Places.all().sockets), "mycelium", path) catch { e => fail machine.internal("mycelium client: connect to $path: ${e.text}") }
+}
+/// Ends the session, and gives what was said in it.
+priv fn heard<T>(peer: rpcbin.Peer, what: str, move said: std.Result<T, rpcbin.Fault>) -> T needs { machine.Places, std.sys.Net } fails { machine.Trouble } {
+    sal.router.close(sal.router.at(machine.Places.all().sockets), peer)
+    match move said { .Ok(x) => x, .Err(e) => fail machine.internal("mycelium $what: ${e.text}") }
+}
+
+pub fn node_info(overlay: str) -> NodeInfo needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let peer = open_daemon(overlay)?
+    heard(peer, "getInfo", provide { NodeCalls.Remote(peer) } { try NodeCalls.info_get() })?
+}
+
+/// Whether the settings of a daemon, as JSON, say that it has a tunnel.
+pub fn has_tunnel(config: str) -> bool {
+    let c = std.json.Cursor.new(std.bytes.of_str(config))
+    let off: Option<bool> = .None
+    try { off = .Some(c.field("config")?.field("no_tun")?.as_bool()?) } catch { _ => () }
+    off == .Some(false)
+}
+
+/// Without a tunnel it carries messages, and no addresses.
+pub fn is_tunnel(overlay: str) -> bool needs { machine.Places, std.sys.Fs, std.sys.Net } {
+    let peer = open_daemon(overlay) catch { _ => return false }
+    match try heard(peer, "config", provide { NodeCalls.Remote(peer) } { try NodeCalls.config_get() }) { .Ok(text) => has_tunnel(text), .Err(_) => false }
+}
+
+pub fn is_managed(bridge: str, overlay: str) -> bool needs { machine.Places, std.sys.Fs, std.sys.Net } {
+    let peer = open_daemon(overlay) catch { _ => return false }
+    let filter = ListBridges { managed_only: .Some(true), include_addresses: .Some(true), include_ports: .Some(true) }
+    let all = heard(peer, "network.listBridges", provide { NetworkCalls.Remote(peer) } { try NetworkCalls.bridges_list(filter) }) catch { _ => return false }
+    for b in all { if b.name == bridge { return true } }
+    false
+}
+
+/// The addresses that the daemon looks after, without their length. `bridge`: only those on it.
+pub fn managed_addresses(bridge: Option<str>, overlay: str) -> Vec<str> needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let peer = open_daemon(overlay)?
+    let filter = ListAddresses { interface: bridge.clone(), bridge_only: .Some(false), mycelium_only: .Some(false), managed_only: .Some(true) }
+    let all = heard(peer, "network.listAddresses", provide { NetworkCalls.Remote(peer) } { try NetworkCalls.addresses_list(filter) })?
+    [a.address.split("/")[0].clone() for a in all]
+}
+
+priv fn network_status(overlay: str) -> NetworkStatus needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let peer = open_daemon(overlay)?
+    heard(peer, "network.getStatus", provide { NetworkCalls.Remote(peer) } { try NetworkCalls.status_get() })?
+}
+priv fn make_bridge(bridge: str, overlay: str) needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let peer = open_daemon(overlay)?
+    let spec = EnsureBridge { name: bridge.clone(), up: .Some(true) }
+    let _ = heard(peer, "network.ensureBridge", provide { NetworkCalls.Remote(peer) } { try NetworkCalls.bridge_ensure(spec) })?
+}
+pub fn ensure_bridge(bridge: str, overlay: str) needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let s = network_status(overlay) catch { t => fail at(t, "mycelium network_get_status") }
+    if !s.supports_bridge_management { fail machine.internal("bridge management not supported on platform: ${s.platform}") }
+    make_bridge(bridge, overlay) catch { t => fail at(t, "mycelium network_ensure_bridge") }
+}
+
+pub fn add_address(bridge: str, address: str, overlay: str) needs { machine.Places, std.sys.Fs, std.sys.Net } fails { machine.Trouble } {
+    let peer = open_daemon(overlay)?
+    let spec = AddAddress { interface: bridge.clone(), address: address.clone(), prefix_len: .Some(64), activate_listener: .Some(false) }
+    let _ = heard(peer, "network.addAddress", provide { NetworkCalls.Remote(peer) } { try NetworkCalls.address_add(spec) })?
+}
+
+pub fn delete_bridge(bridge: str, overlay: str) -> bool needs { machine.Places, std.sys.Fs, std.sys.Net } {
+    let peer = open_daemon(overlay) catch { _ => return false }
+    let spec = DeleteBridge { name: bridge.clone(), only_if_empty: .Some(false) }
+    heard(peer, "network.deleteBridge", provide { NetworkCalls.Remote(peer) } { try NetworkCalls.bridge_delete(spec) }) catch { _ => false }
+}

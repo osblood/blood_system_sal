@@ -7,16 +7,19 @@ pub shareable service Engine {
     fn settings(f: (mut sal.config.Settings) -> ())
     fn journal(f: (mut sal.log.Journal) -> ())
     fn feeds(f: (mut Vec<Feed>) -> ())
+    /// How the machine is doing, and who follows that.
+    fn watched(f: (mut sal.system.Watched) -> ())
     /// An operation whose turn it is, for a worker.
     fn hand_out(id: str)
     fn next() -> Option<str>
 }
 
-pub layer Engine.On(book: std.sync.Mutex<Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<Feed>>, ready: std.sync.Channel<str>): Engine {
+pub layer Engine.On(book: std.sync.Mutex<Book>, settings: std.sync.Mutex<sal.config.Settings>, journal: std.sync.Mutex<sal.log.Journal>, feeds: std.sync.Mutex<Vec<Feed>>, watched: std.sync.Mutex<sal.system.Watched>, ready: std.sync.Channel<str>): Engine {
     fn book(f: (mut Book) -> ()) { book.with { mut b => f(mut b) } }
     fn settings(f: (mut sal.config.Settings) -> ()) { settings.with { mut s => f(mut s) } }
     fn journal(f: (mut sal.log.Journal) -> ()) { journal.with { mut j => f(mut j) } }
     fn feeds(f: (mut Vec<Feed>) -> ()) { feeds.with { mut x => f(mut x) } }
+    fn watched(f: (mut sal.system.Watched) -> ()) { watched.with { mut w => f(mut w) } }
     fn hand_out(id: str) { let _ = ready.try_send(id.clone()) }
     fn next() -> Option<str> { if ready.recv_timeout(300000000) is .Ok(id) { .Some(id) } else { .None } }
 }
@@ -171,11 +174,11 @@ priv fn log(id: str, level: machine.Level, origin: machine.Origin, src: str, msg
 }
 
 /// One worker: it does what is handed out, until the server stops.
-pub fn work_on() needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+pub fn work_on() needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     while !std.tasks.scope_cancelled() { if Engine.next() is .Some(id) { run_one(id) } }
 }
 
-priv fn run_one(id: str) needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+priv fn run_one(id: str) needs { Engine, machine.Places, rpcbin.Live, sql.Db, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let work: Option<Work> = .None
     let info: Option<sal.op.OpInfo> = .None
     let ms = now_ms()
@@ -225,18 +228,19 @@ pub fn finish(id: str, outcome: std.Result<str, machine.Trouble>) needs { Engine
     if !mine { return }
     if store is .Some(why) { archive(id, why, chunk) }
     let late = false
-    Engine.book() { mut b => let _ = b.ops.modify(id) { mut o => o.settled = true; late = o.keep && o.archive_sid is .None } }
-    if late { archive(id, .Keep, chunk) }
-    note_over(id, store is .Some(_) || late) catch { e => tell_always(.Error, "sal.op", "$id stays noted as running: $e") }
     let (text, level): (str, machine.Level) = ("", .Info)
     Engine.book() { mut b =>
+        // Now, for as soon as it is settled somebody can delete it.
         if b.ops.get_view(id) is .Some(o) {
             let i = o.info(ms, false)
             text = "$id ${o.kind} ${state_word(o.state)} ${i.duration_ms ?? 0}ms caller=${o.caller} title=${std.json.encode(o.title)}"
             if o.error is .Some(e) { text.push(" [${code_from(e.code).word()}: ${e.message}]"); if e.code != sal.shared.ErrorCode.Cancelled { level = .Warning } }
             if o.archive_sid is .Some(sid) { text.push(" archive_sid=$sid") }
         }
+        let _ = b.ops.modify(id) { mut o => o.settled = true; late = o.keep && o.archive_sid is .None }
     }
+    if late { archive(id, .Keep, chunk) }
+    note_over(id, store is .Some(_) || late) catch { e => tell_always(.Error, "sal.op", "$id stays noted as running: $e") }
     Engine.journal() { mut j => j.always(level, "sal.op", text, id, [], now) }
 }
 
@@ -260,7 +264,7 @@ pub fn archive(id: str, why: sal.op.ArchiveReason, chunk: u64) needs { Engine, s
 pub fn archive_of(i: sal.op.OpInfo, sid: str, why: sal.op.ArchiveReason, lines: u64, chunks: u64, now: i64) -> sal.op.OpArchive {
     sal.op.OpArchive {
         sid: sid.clone(), op_id: i.op_id.clone(), kind: i.kind.clone(), title: i.title.clone(), state: i.state, error_code: if i.error is .Some(e) { .Some(e.code) } else { .None }, error: i.error.clone(),
-        caller: i.caller.clone(), tags: i.tags.clone(), created_at: i.created_at.clone(), started_at: i.started_at.clone(), finished_at: i.finished_at ?? rpcbin.Time { secs: now }, duration_ms: i.duration_ms ?? 0,
+        caller: i.caller.clone(), tags: i.tags.clone(), created_at: i.created_at, started_at: i.started_at, finished_at: i.finished_at ?? rpcbin.Time { secs: now }, duration_ms: i.duration_ms ?? 0,
         result_json: i.result_json.clone(), progress: i.progress.clone(), log_lines: lines, log_dropped: i.log_dropped, log_chunks: chunks.to_u32(), reason: why,
     }
 }

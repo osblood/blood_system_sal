@@ -1,9 +1,61 @@
 /// The operations of `path`: what a worker does for each of them.
 namespace sal.path
 
-pub enum PathWork { Nothing }
+pub enum PathWork {
+    Copy { policy: machine.Policy, src: str, dest: str, recursive: bool, over: bool, keep: bool, exclude: Vec<str> },
+    Move { policy: machine.Policy, src: str, dest: str, over: bool },
+    Remove { policy: machine.Policy, path: str, recursive: bool, missing_ok: bool },
+    /// `into` is a file for the paths, "" for none.
+    Find { policy: machine.Policy, root: str, ask: machine.FindAsk, into: str },
+    Grep { policy: machine.Policy, root: str, ask: machine.GrepAsk },
+    Hash { path: str, algo: HashAlgo },
+    Du { policy: machine.Policy, path: str, depth: u64 },
+}
+
+pub fn time_of(s: i64) -> rpcbin.Time { rpcbin.Time { secs: s } }
+
+pub fn kind_out(k: std.sys.FileKind) -> sal.shared.FileKind { match k { .File => .File, .Dir => .Dir, .Symlink => .Symlink, .Other => .Other } }
+pub fn kind_in(k: sal.shared.FileKind) -> std.sys.FileKind { match k { .File => .File, .Dir => .Dir, .Symlink => .Symlink, .Other => .Other } }
+
+pub fn stat_out(s: machine.FileStat) -> PathStat {
+    PathStat {
+        path: s.path.clone(), name: s.name.clone(), kind: kind_out(s.kind), size: s.size, modified: time_of(s.modified),
+        created: if s.made is .Some(t) { .Some(time_of(t)) } else { .None }, accessed: if s.accessed is .Some(t) { .Some(time_of(t)) } else { .None },
+        mode: s.mode, uid: s.uid, gid: s.gid, owner: s.owner.clone(), group: s.group.clone(), link_target: s.leads.clone(), readonly: s.mode & 0o222 == 0, hidden: s.name.starts_with("."),
+    }
+}
+
+priv fn moved(m: machine.Moved) -> str { std.json.encode(TransferResult { files: m.files, dirs: m.dirs, bytes: m.bytes, skipped: m.skipped }) }
+priv fn hit_out(h: machine.Hit) -> GrepMatch { GrepMatch { path: h.path.clone(), line_no: h.line_no, line: h.line.clone(), before: h.before.clone(), after: h.after.clone() } }
 
 /// Does it, and gives the result as JSON.
-pub fn do_path(w: PathWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+pub fn do_path(w: PathWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
+    match w {
+        .Copy { policy, src, dest, recursive, over, keep, exclude } => moved(machine.copy(policy, src, dest, recursive, over, keep, exclude)?),
+        .Move { policy, src, dest, over } => moved(machine.move_to(policy, src, dest, over)?),
+        .Remove { policy, path, recursive, missing_ok } => moved(machine.remove(policy, path, recursive, missing_ok)?),
+        .Find { policy, root, ask, into } => {
+            let lines = std.bytes.Bytes.new()
+            // Before the search: who cannot write there hears it now.
+            if into != "" { machine.save(into, [])? }
+            let f = machine.find(policy, root, ask) { s =>
+                if into != "" { lines.push_str(s.path); lines.push_byte('\n') }
+                machine.Report.item("path", std.json.encode(stat_out(s)))
+            }?
+            if into != "" { machine.save(into, lines.view_of())? }
+            std.json.encode(FindResult { matches: [stat_out(s) for s in f.matches], scanned: f.scanned, truncated: f.cut, errors: f.errors.clone() })
+        }
+        .Grep { policy, root, ask } => {
+            let g = machine.grep(policy, root, ask) { h => machine.Report.item("grep", std.json.encode(hit_out(h))) }?
+            std.json.encode(GrepResult { matches: [hit_out(h) for h in g.matches], files_scanned: g.scanned, files_matched: g.files, truncated: g.cut })
+        }
+        .Hash { path, algo } => {
+            let (hex, size) = machine.hash(path, match algo { .Blake3 => .Blake3, .Sha256 => .Sha256, .Sha512 => .Sha512, .Md5 => .Md5 })?
+            std.json.encode(HashResult { path: path.clone(), algo, hex, size })
+        }
+        .Du { policy, path, depth } => {
+            let (all, per) = machine.weigh(policy, path, depth)?
+            std.json.encode(DuResult { total_bytes: all.bytes, total_files: all.files, entries: [DuEntry { path: e.path.clone(), bytes: e.bytes, files: e.files } for e in per] })
+        }
+    }
 }

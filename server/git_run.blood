@@ -1,0 +1,327 @@
+/// The one place where `git` is started, and what a repository is for all methods. The program works with the settings of
+/// the person, but starts no other program that the settings of a repository name: no hook, no monitor, no pager.
+namespace sal.git
+
+/// What work on a repository uses.
+pub layer Tools = { machine.Places, machine.Report, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Net, machine.Disk }
+
+/// A repository that a caller named.
+pub struct Repo {
+    /// The folder as it was given: paths of the caller are below it.
+    pub path: str,
+    /// The top of the files, or the git folder when there are none.
+    pub root: str,
+    pub git_dir: str,
+    pub common: str,
+    /// The caller named the git folder himself.
+    pub explicit: bool,
+    pub bare: bool,
+    pub shallow: bool,
+}
+
+/// How one run of git ended.
+pub struct Said { pub code: i32, pub out: Vec<u8>, pub err: str }
+pub fn Said.text(s: Said) -> str { std.text.from_utf8_lossy(s.out.view_of()) }
+pub fn Said.is_good(s: Said) -> bool { s.code == 0 }
+/// The parts of output that ends each with a zero byte.
+pub fn Said.parts(s: Said) -> Vec<str> { parts_of(s.text()) }
+pub fn parts_of(text: str) -> Vec<str> {
+    if text == "" { return [] }
+    let all = text.split("\0")
+    if all[all.len() - 1] == "" { let _: Option<str> = try all.pop() }
+    all
+}
+
+/// So much may git say. More is not cut but refused, for half an answer would be a wrong one.
+priv const MOST: u64 = 1073741824
+
+/// The same on every machine, whatever the person has set.
+priv const SETTINGS: Vec<str> = [
+    "core.abbrev=7", "core.quotePath=false", "core.fsmonitor=false", "core.hooksPath=/dev/null", "core.askPass=", "credential.interactive=never", "color.ui=false",
+    "commit.gpgSign=false", "tag.gpgSign=false", "log.showSignature=false", "gc.auto=0", "maintenance.auto=false", "advice.detachedHead=false", "rerere.enabled=false",
+    "diff.noprefix=false", "diff.mnemonicPrefix=false", "diff.renames=false", "diff.algorithm=myers", "diff.indentHeuristic=false", "diff.context=3", "diff.interHunkContext=0",
+    "diff.ignoreSubmodules=none", "merge.renames=true", "merge.conflictStyle=merge", "submodule.recurse=false", "fetch.recurseSubmodules=false", "push.recurseSubmodules=no",
+]
+/// Large files, when `git-lfs` is there: its content goes through the program itself, as the person may not have set it up.
+priv const LARGE_FILES: Vec<str> = ["filter.lfs.process=git-lfs filter-process", "filter.lfs.clean=git-lfs clean -- %f", "filter.lfs.smudge=git-lfs smudge -- %f", "filter.lfs.required=false"]
+
+/// One run of git.
+pub struct Run {
+    pub args: Vec<str>,
+    pub cwd: str,
+    pub env: Map<str, str> = Map.new(),
+    pub stdin: Option<Vec<u8>> = .None,
+    /// More settings, as `key=value`. They are seen by all: nothing secret goes in here.
+    pub settings: Vec<str> = [],
+    /// In front of the command, as `--git-dir`.
+    pub place: Vec<str> = [],
+    /// Paths may be patterns. Else a star in a name is only a star.
+    pub patterns: bool = false,
+    /// Its lines and how far it is go to who listens.
+    pub loud: bool = false,
+}
+
+pub fn start(r: Run) -> Said needs { Tools } fails { machine.Trouble } {
+    let args: Vec<str> = []
+    for s in SETTINGS { args.push("-c"); args.push(s.clone()) }
+    if (try machine.which("git-lfs", machine.Places.all().path)) is .Ok(_) { for s in LARGE_FILES { args.push("-c"); args.push(s.clone()) } }
+    for s in r.settings { args.push("-c"); args.push(s.clone()) }
+    if !r.patterns { args.push("--literal-pathspecs") }
+    for p in r.place { args.push(p.clone()) }
+    for a in r.args { args.push(a.clone()) }
+    let env: Map<str, str> = Map.new()
+    // Nothing may wait for a person, and nothing may write to the index only because somebody looks.
+    for (k, v) in [("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS", ""), ("GIT_EDITOR", "true"), ("GIT_PAGER", "cat"), ("LC_ALL", "C"), ("GIT_LFS_SKIP_SMUDGE", "1")] { env.insert(k.clone(), v.clone()) }
+    for (k, v) in r.env.entries() { env.insert(k.clone(), v.clone()) }
+    let o = machine.run(machine.Spec { program: "git", args, cwd: r.cwd.clone(), env, stdin: r.stdin.clone(), most_bytes: MOST, src: "git.transfer", silent: !r.loud })?
+    if o.cancelled { fail machine.cancelled() }
+    if o.out_cut { fail failed("the answer of git is too large") }
+    Said { code: o.code ?? -1, out: o.out.clone(), err: without_users(o.stderr()) }
+}
+
+/// An address in a text may hold a name and a password: they are cut out.
+pub fn without_users(text: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    while rest.contains("://") {
+        let at = (rest.find("://") ?? 0) + 3
+        out.push(rest[0..at].clone())
+        rest = rest[at..rest.len()].clone()
+        let end: u64 = 0
+        let b = std.bytes.of_str(rest)
+        while end < b.len() && b[end] > ' ' && b[end] != '/' && b[end] != '\'' { end += 1 }
+        let host = rest[0..end].rfind("@") catch { _ => continue }
+        rest = rest[host + 1..rest.len()].clone()
+    }
+    "$out$rest"
+}
+
+/// What a run in a repository begins with.
+pub fn Repo.to_run(r: Repo, args: Vec<str>) -> Run {
+    if r.explicit { return Run { args: args.clone(), cwd: r.root.clone(), place: ["--git-dir=${r.git_dir}", "--work-tree=${r.root}"] } }
+    Run { args: args.clone(), cwd: r.root.clone() }
+}
+
+/// Whatever the end: some commands answer with their exit code.
+pub fn Repo.run(r: Repo, args: Vec<str>) -> Said needs { Tools } fails { machine.Trouble } { start(r.to_run(args))? }
+
+/// The output of a command that must work.
+pub fn Repo.ask(r: Repo, args: Vec<str>) -> str needs { Tools } fails { machine.Trouble } { r.run(args)?.good()?.text() }
+
+/// The first line of the output, without its end.
+pub fn Repo.line(r: Repo, args: Vec<str>) -> str needs { Tools } fails { machine.Trouble } { r.ask(args)?.trim() }
+
+/// With input, and the environment of `env`.
+pub fn Repo.feed(r: Repo, args: Vec<str>, input: Vec<u8>, env: Map<str, str>) -> Said needs { Tools } fails { machine.Trouble } {
+    start(Run { stdin: .Some(input.clone()), env: env.clone(), ..r.to_run(args) })?
+}
+pub fn Repo.run_with(r: Repo, args: Vec<str>, env: Map<str, str>) -> Said needs { Tools } fails { machine.Trouble } { start(Run { env: env.clone(), ..r.to_run(args) })? }
+
+pub fn Said.good(s: Said) -> Said fails { machine.Trouble } { if s.code != 0 { fail failed(reason(s.err)) }; s.clone() }
+
+/// Only that it worked counts.
+pub fn Said.must(s: Said) fails { machine.Trouble } { if s.code != 0 { fail failed(reason(s.err)) } }
+
+/// The first reason that git gives, without its own words around it.
+pub fn reason(err: str) -> str {
+    let text = ""
+    for line in err.split("\n") {
+        let l = line.trim()
+        if l.starts_with("hint:") || l.starts_with("warning:") || l == "" { continue }
+        for p in ["fatal: ", "error: "] { if l.starts_with(p) { l = l[p.len()..l.len()].clone(); break } }
+        if text != "" { text.push("; ") }
+        text.push(l)
+    }
+    if text == "" { "git ended without a reason" } else { text }
+}
+
+/// Our own fault, or that of the machine.
+pub fn failed(what: str) -> machine.Trouble { machine.internal("git operation failed: $what") }
+pub fn no_repo(path: str) -> machine.Trouble { machine.invalid("not a git repository: $path") }
+pub fn dirty(what: str) -> machine.Trouble { machine.invalid("local changes exist in $what") }
+pub fn of_files(what: str) -> machine.Trouble { machine.internal("filesystem error: $what") }
+pub fn conflicts_in(r: Repo, files: Vec<str>) -> machine.Trouble { machine.invalid("merge conflicts in ${r.path}: ${std.text.join(files, "\n")}") }
+/// Nobody is named as the author: the caller can help.
+pub fn no_identity(message: str) -> machine.Trouble { machine.trouble(.InputRequired, message).hinted("set user.name and user.email in the repository's git config, or pass an author or a fallback") }
+
+/// In the words of the Rust service.
+pub fn io_words(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)",
+        .Exists => "File exists (os error 17)",
+        .Denied => "Permission denied (os error 13)",
+        .NotPermitted => "Operation not permitted (os error 1)",
+        .NotEmpty => "Directory not empty (os error 39)",
+        _ => "${e.kind}",
+    }
+}
+
+pub fn some(s: Option<str>) -> Option<str> { if s is .Some(t) && t.trim() != "" { .Some(t.clone()) } else { .None } }
+pub fn filled(s: str) -> Option<str> { if s.trim() == "" { .None } else { .Some(s.clone()) } }
+pub fn cut_front(s: str, what: str) -> str { let at: u64 = 0; while s[at..s.len()].starts_with(what) { at += what.len() }; s[at..s.len()].clone() }
+pub fn cut_end(s: str, what: str) -> str { let to = s.len(); while s[0..to].ends_with(what) { to -= what.len() }; s[0..to].clone() }
+pub fn list(v: Option<Vec<str>>) -> Vec<str> { let out: Vec<str> = []; for x in v ?? [] { if x != "" { out.push(x.clone()) } }; out }
+
+/// The path of a caller. Paths of git have no policy: who may call may work on every repository here.
+pub fn checked_path(path: str) -> str needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    if !path.starts_with("/") || path.split("/").contains("..") { fail machine.invalid("'$path' must be an absolute path without '..'") }
+    machine.normalize(path)?
+}
+
+/// A name or revision that git could take for an option is refused.
+pub fn name_ok(kind: str, value: str) fails { machine.Trouble } {
+    if value.trim() == "" || value.starts_with("-") || value.contains("\0") || (kind == "branch" && value.contains("..")) { fail machine.invalid("invalid $kind '$value'") }
+}
+pub fn url_ok(url: str) fails { machine.Trouble } {
+    let u = url.trim()
+    if u == "" || u.starts_with("-") || u.starts_with("ext::") || u.contains("\0") { fail machine.invalid("refused url '$url'") }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }; s.kind is .Dir }
+/// Also a link that leads nowhere is there.
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+/// What a link leads to counts.
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(_) }
+pub fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path }
+pub fn parent(path: str) -> str { let at = path.rfind("/") catch { _ => return "" }; if at == 0 { "/" } else { path[0..at].clone() } }
+
+/// The repository of `at`, found from its path upwards, or named by its git folder.
+pub fn open(at: GitAt) -> Repo needs { Tools } fails { machine.Trouble } {
+    let path = checked_path(at.path)?
+    let given: Option<str> = if some(at.git_dir) is .Some(d) { .Some(checked_path(d)?) } else { .None }
+    open_at(path, given)?
+}
+
+pub fn open_at(given: str, dir: Option<str>) -> Repo needs { Tools } fails { machine.Trouble } {
+    let path = if exists(given) && !is_dir(given) { parent(given) } else { given }
+    let place: Vec<str> = []
+    if dir is .Some(d) {
+        if !is_dir(d) { fail no_repo(d) }
+        place = ["--git-dir=$d", "--work-tree=$path"]
+    }
+    if !is_dir(path) { fail no_repo(dir ?? path) }
+    let s = start(Run { args: ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-shallow-repository", "--show-toplevel"], cwd: path.clone(), place })?
+    let said = s.text().split("\n")
+    if said.len() < 5 || !said[0].starts_with("/") { fail no_repo(dir ?? path) }
+    let git_dir = real(said[0])
+    let bare = said[2] == "true"
+    let common = real(said[1])
+    let shallow = said[3] == "true"
+    if dir is .Some(_) { return Repo { path: path.clone(), root: real(path), git_dir, common, explicit: true, bare: false, shallow } }
+    // From inside the git folder git does not say where the files are.
+    let root = if bare { git_dir.clone() } else if s.is_good() { real(said[4]) } else { files_of(git_dir)? }
+    Repo { path: path.clone(), root, git_dir, common, explicit: false, bare, shallow }
+}
+
+priv fn files_of(git_dir: str) -> str needs { Tools } fails { machine.Trouble } {
+    let named = start(Run { args: ["config", "--get", "core.worktree"], cwd: git_dir.clone() })?.text().trim()
+    if named == "" { return parent(git_dir) }
+    real(if named.starts_with("/") { named } else { "$git_dir/$named" })
+}
+
+/// Where the caller stands in the repository: "" at its top. `.None`: not in its files.
+pub fn Repo.prefix(r: Repo) -> Option<str> needs { std.sys.Fs } {
+    if r.bare { return .None }
+    let here = real(r.path)
+    let rel = if here == r.root { "" } else if here.starts_with("${r.root}/") { here[r.root.len() + 1..here.len()].clone() } else { return .None }
+    if rel == ".git" || rel.starts_with(".git/") { return .None }
+    .Some(rel)
+}
+
+/// Refuses a repository without files.
+pub fn Repo.need_files(r: Repo) needs { std.sys.Fs } fails { machine.Trouble } { if r.prefix() is .None { fail no_repo(r.path) } }
+
+/// The same with the words that other methods use.
+pub fn Repo.need_tree(r: Repo) fails { machine.Trouble } { if r.bare { fail machine.invalid("bare repository: there is no working tree") } }
+
+/// Without `.`, `..` and doubled `/`. Only the text counts.
+pub fn tidy_path(path: str) -> str {
+    let out: Vec<str> = []
+    for p in path.split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { let _: Option<str> = try out.pop() } else { out.push(p.clone()) }
+    }
+    std.text.join(out, "/")
+}
+
+/// A path of the caller, from the top of the repository.
+pub fn Repo.rel(r: Repo, path: str) -> str needs { std.sys.Fs } {
+    if path.starts_with("/") { return tidy_path(if r.bare { path.clone() } else if path == r.root { "" } else if path.starts_with("${r.root}/") { path[r.root.len()..path.len()].clone() } else { path.clone() }) }
+    let prefix = r.prefix() ?? ""
+    tidy_path(if prefix == "" { path.clone() } else { "$prefix/$path" })
+}
+pub fn Repo.rels(r: Repo, paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } { [r.rel(p) for p in paths] }
+
+/// Whether `path` is `spec` or lies in it. No pattern: a name with a star is only a name.
+pub fn within(path: str, spec: str) -> bool { spec == "" || path == spec || path.starts_with("$spec/") }
+pub fn within_any(path: str, specs: Vec<str>) -> bool { for s in specs { if within(path, s) { return true } }; false }
+
+/// Where HEAD stands.
+pub struct Head { pub commit: Option<str>, pub branch: Option<str>, pub full: Option<str>, pub detached: bool, pub upstream: Option<str> }
+
+/// HEAD itself is a small file, and git reads it the same way.
+pub fn Repo.head_ref(r: Repo) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${r.git_dir}/HEAD") ?? ""
+    if text.starts_with("ref:") { .Some(text[4..text.len()].trim()) } else { .None }
+}
+pub fn short_ref(full: str) -> str { if full.starts_with("refs/heads/") { full[11..full.len()].clone() } else { full.clone() } }
+
+/// The commit of a revision, or nothing.
+pub fn Repo.commit_of(r: Repo, rev: str) -> Option<str> needs { Tools } fails { machine.Trouble } { r.object_of("$rev^{commit}")? }
+pub fn Repo.object_of(r: Repo, rev: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["rev-parse", "--verify", "--quiet", "--end-of-options", rev.clone()])?
+    if s.is_good() { .Some(s.text().trim()) } else { .None }
+}
+pub fn Repo.head_commit(r: Repo) -> Option<str> needs { Tools } fails { machine.Trouble } { r.commit_of("HEAD")? }
+
+/// A commit that must be there.
+pub fn Repo.need_commit(r: Repo, rev: str) -> str needs { Tools } fails { machine.Trouble } {
+    if rev == "" { fail machine.invalid("$rev: ${unknown_rev(rev)}") }
+    r.commit_of(rev)? ?? { fail machine.invalid("$rev: ${r.why_not(rev, "commit")?}") }
+}
+/// A tree, or that of a commit.
+pub fn Repo.need_tree_of(r: Repo, rev: str) -> str needs { Tools } fails { machine.Trouble } {
+    // First the revision alone: `HEAD:dir` takes nothing behind it.
+    r.object_of("${r.object_of(rev)? ?? rev}^{tree}")? ?? { fail machine.invalid("$rev: ${r.why_not(rev, "tree")?}") }
+}
+pub fn unknown_rev(rev: str) -> str { "revspec '$rev' not found; class=Reference (4); code=NotFound (-3)" }
+priv fn Repo.why_not(r: Repo, rev: str, kind: str) -> str needs { Tools } fails { machine.Trouble } {
+    let .Some(id) = r.object_of(rev)? else { return unknown_rev(rev) }
+    "the git_object of id '$id' can not be successfully peeled into a $kind (git_object_t=${if kind == "tree" { "2" } else { "1" }}).; class=Object (11); code=InvalidSpec (-12)"
+}
+
+/// At least seven letters, and so many that no other object begins with them.
+pub fn Repo.short(r: Repo, id: str) -> str needs { Tools } fails { machine.Trouble } { r.line(["rev-parse", "--short=7", id.clone()])? }
+
+pub fn Repo.config(r: Repo, key: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    let s = r.run(["config", "--null", "--get", key.clone()])?
+    if !s.is_good() { return .None }
+    let all = s.parts()
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+pub fn Repo.head(r: Repo) -> Head needs { Tools } fails { machine.Trouble } {
+    let commit = r.head_commit()?
+    let .Some(full) = r.head_ref() else { return Head { commit, branch: .None, full: .None, detached: true, upstream: .None } }
+    Head { commit, branch: .Some(short_ref(full)), full: .Some(full.clone()), detached: false, upstream: r.upstream_of(full)? }
+}
+
+/// The reference that a branch follows, also when it is gone.
+pub fn Repo.upstream_of(r: Repo, full: str) -> Option<str> needs { Tools } fails { machine.Trouble } {
+    if !full.starts_with("refs/heads/") { return .None }
+    let name = short_ref(full)
+    let said = r.line(["for-each-ref", "--format=%(refname) %(upstream)", full.clone()])?
+    for l in said.split("\n") { if l.starts_with("$full ") { let u = l[full.len() + 1..l.len()].trim(); return if u == "" { .None } else { .Some(u) } } }
+    // A branch without a commit is in no list.
+    let (remote, merge) = (r.config("branch.$name.remote")? ?? "", r.config("branch.$name.merge")? ?? "")
+    if remote == "" || !merge.starts_with("refs/heads/") { return .None }
+    .Some(if remote == "." { merge } else { "refs/remotes/$remote/${short_ref(merge)}" })
+}
+
+/// Which work is half done here.
+pub fn Repo.state(r: Repo) -> Option<str> needs { std.sys.Fs } {
+    if is_dir("${r.git_dir}/rebase-merge") { return .Some("rebase") }
+    if is_dir("${r.git_dir}/rebase-apply") { return if exists("${r.git_dir}/rebase-apply/applying") { .None } else { .Some("rebase") } }
+    for (file, word) in [("MERGE_HEAD", "merge"), ("REVERT_HEAD", "revert"), ("CHERRY_PICK_HEAD", "cherry-pick")] { if exists("${r.git_dir}/$file") { return .Some(word.clone()) } }
+    .None
+}

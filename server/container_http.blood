@@ -1,0 +1,308 @@
+/// HTTP/1.1 over the unix socket of a container engine, by hand: one request on each connection, so an answer is over at
+/// its length, at its last chunk, or when the engine closes. Nothing here knows of containers.
+namespace sal.container
+
+/// What every path here was written for: Docker 20.10 and later, Podman 3 and later. An engine that no longer takes it
+/// (Docker 29 begins at 1.44) is spoken to in the oldest version that it does take.
+priv const API: str = "1.41"
+
+/// An engine, by its socket.
+pub struct Conn {
+    pub socket: str,
+    pub api: str = "",
+    /// Nothing waits for the engine after this, in ms of the clock that never goes back.
+    pub until: u64 = 0,
+}
+
+pub enum Body { None, Json(str), Bytes { data: Vec<u8>, kind: str }, File { path: str, kind: str } }
+
+/// An answer that was read as a whole.
+pub struct Answer { pub status: u16, pub body: std.bytes.Bytes }
+
+pub fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// Finds out which version the engine takes. One that does not say gets ours, and then the call itself says what is wrong.
+pub fn meet(socket: str, until: u64) -> Conn needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let c = Conn { socket: socket.clone(), api: API.clone(), until }
+    let least = oldest(c) catch { _ => "" }
+    if newer(least, API) { c.api = least }
+    c
+}
+
+priv fn oldest(c: Conn) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let a = c.collect("GET", "/version", [], Body.None)?
+    a.check("engine version")?
+    text(parse(a.body.view_of())?, "MinAPIVersion")
+}
+
+/// `1.44` is newer than `1.5`: by the numbers, and not as text.
+pub fn newer(a: str, b: str) -> bool {
+    let (x, y) = (version(a), version(b))
+    x.0 > y.0 || (x.0 == y.0 && x.1 > y.1)
+}
+
+priv fn version(v: str) -> (u64, u64) {
+    let p = v.split(".")
+    (std.num.parse_u64(p[0].trim()) ?? 0, if p.len() > 1 { std.num.parse_u64(p[1].trim()) ?? 0 } else { 0 })
+}
+
+/// What an engine says, as our class.
+pub fn refusal(status: u16, what: str, said: str) -> machine.Trouble {
+    let m = "$what: $said"
+    match status {
+        400 => machine.invalid(m),
+        401 | 403 => machine.trouble(.Forbidden, m),
+        404 => machine.missing(m),
+        409 => machine.conflict(m),
+        501 => machine.unsupported(m),
+        _ => machine.internal("$m (HTTP $status)"),
+    }
+}
+
+pub fn Answer.good(a: Answer) -> bool { a.status >= 200 && a.status < 300 }
+
+/// Fails with the engine's own `message` when it did not go well.
+pub fn Answer.check(a: Answer, what: str) fails { machine.Trouble } {
+    if a.good() { return }
+    let whole = std.text.from_utf8_lossy(a.body.view_of())
+    let said = text_in(std.json.Value.parse(whole) catch { _ => std.json.Value.Null }, "message")
+    fail refusal(a.status, what, said ?? whole.trim())
+}
+
+/// One request; `path` is what comes behind the version.
+pub fn Conn.ask(c: Conn, method: str, path: str, body: Body) -> Answer needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { c.collect(method, "/v${c.api}$path", [], body)? }
+
+/// One request that must go well: the JSON of its answer.
+pub fn Conn.json(c: Conn, method: str, path: str, body: Body, what: str) -> std.json.Value needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let a = c.ask(method, path, body)?
+    a.check(what)?
+    parse(a.body.view_of())?
+}
+pub fn Conn.get(c: Conn, path: str, what: str) -> std.json.Value needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { c.json("GET", path, Body.None, what)? }
+
+/// One request that must go well, with nothing to read. False: it was so already.
+pub fn Conn.act(c: Conn, method: str, path: str, what: str) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let a = c.ask(method, path, Body.None)?
+    if a.status == 304 { return false }
+    a.check(what)?
+    true
+}
+
+/// One request that must go well, and whose answer is long: `take` gets each part when it comes.
+pub fn Conn.stream(c: Conn, method: str, path: str, headers: Vec<(str, str)>, body: Body, what: str, take: ([u8]) -> () fails E) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble, E } {
+    let bad = std.bytes.Bytes.new()
+    let status = c.exchange(method, "/v${c.api}$path", headers, body) { s, part => if s >= 200 && s < 300 { take(part)? } else { bad.push_bytes(part) } }?
+    Answer { status, body: bad }.check(what)?
+}
+
+/// One request to a path as it is; all of the answer.
+pub fn Conn.collect(c: Conn, method: str, path: str, headers: Vec<(str, str)>, body: Body) -> Answer needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let all = std.bytes.Bytes.new()
+    let status = c.exchange(method, path, headers, body) { _, part => all.push_bytes(part) }?
+    Answer { status, body: all }
+}
+
+/// The words of the system for what went wrong with a socket or a file.
+pub fn words(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)", .Denied => "Permission denied (os error 13)", .NotPermitted => "Operation not permitted (os error 1)",
+        .Exists => "File exists (os error 17)", .NotDir => "Not a directory (os error 20)", .IsDir => "Is a directory (os error 21)", .Invalid => "Invalid argument (os error 22)",
+        .NotEmpty => "Directory not empty (os error 39)", .BrokenPipe => "Broken pipe (os error 32)",
+        .Other { code } => if code == 111 { "Connection refused (os error 111)" } else if code == 104 { "Connection reset by peer (os error 104)" } else if code == 28 { "No space left on device (os error 28)" } else { e.kind.message() },
+        _ => e.kind.message(),
+    }
+}
+
+priv fn broken(e: std.sys.IoError) -> machine.Trouble { machine.internal("engine socket: ${words(e)}") }
+
+priv fn Conn.open(c: Conn) -> std.os.Fd needs { std.sys.Net } fails { machine.Trouble } {
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(c.socket)? } catch { e => {
+        // A socket that we may not open is about rights: to try again does not help.
+        if e.kind is .Denied { fail machine.trouble(.Forbidden, "container engine socket ${c.socket} refuses this user: ${words(e)}").hinted("add the user to the engine's group (docker), or deploy with user_group") }
+        fail machine.trouble(.DependencyUnavailable, "container engine not reachable at ${c.socket}: ${words(e)}").hinted("start the engine (OrbStack, Docker Desktop, colima, `podman system service`) or set config container.socket")
+    } }
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { e => fail broken(e) }
+    fd
+}
+
+/// So long one look at the socket waits: a cancel is seen after that.
+priv const LOOK_MS: i32 = 100
+
+/// Waits until the socket can be read or written, or fails when somebody stops the work or the time is up.
+priv fn Conn.ready(c: Conn, fd: std.os.Fd, events: i16) needs { machine.Report, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    while true {
+        let fds = std.os.poll_batch_fd(fd.borrow(), events)
+        let n = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), LOOK_MS) catch { _ => 0 }
+        if n > 0 { return }
+        machine.go_on()?
+        if c.until > 0 && clock_ms() >= c.until { fail machine.trouble(.Timeout, "engine socket: no progress before the operation's deadline (the operation's deadline passed)") }
+    }
+}
+
+/// Sends all of it. False: the engine does not listen any more, and mostly it has said why.
+priv fn Conn.send(c: Conn, fd: std.os.Fd, bytes: [u8]) -> bool needs { machine.Report, std.sys.Net, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let from: u64 = 0
+    while from < bytes.len() {
+        c.ready(fd, std.os.POLLOUT)?
+        from += std.os.send(fd, bytes[from..std.num.min(from + PART, bytes.len())]) catch { e => { if e.code == std.os.EAGAIN || e.code == std.os.EINTR { 0 } else if e.code == std.os.EPIPE || e.code == std.os.ECONNRESET { return false } else { fail machine.internal("engine socket: write failed (os error ${e.code})") } } }
+    }
+    true
+}
+priv const PART: u64 = 262144
+
+priv fn Conn.send_file(c: Conn, fd: std.os.Fd, path: str) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let file = open_source(path)?
+    defer std.sys.Fs.close_quiet(move file)
+    let part = std.bytes.Bytes.new()
+    while true {
+        part.clear()
+        let n = std.sys.Fs.read_some(file, mut part) catch { e => fail broken(e) }
+        if n == 0 { break }
+        if !c.send(fd, std.bytes.of_str("${std.text.fmt_hex_u64(n, 0)}\r\n").view_of())? || !c.send(fd, part.view_of())? || !c.send(fd, std.bytes.of_str("\r\n").view_of())? { return false }
+    }
+    c.send(fd, std.bytes.of_str("0\r\n\r\n").view_of())?
+}
+
+/// A file that a caller named, to read it.
+pub fn open_source(path: str) -> std.os.Fd needs { std.sys.Fs } fails { machine.Trouble } {
+    std.sys.Fs.open(path, .Read) catch { e => { if e.kind is .NotFound { fail machine.missing("$path does not exist") }; fail machine.internal("$path: ${words(e)}") } }
+}
+
+/// What came in and is not used yet.
+priv struct Inbox { priv data: std.bytes.Bytes = std.bytes.Bytes.new(), priv from: u64 = 0 }
+
+/// More from the engine. False: it closed.
+priv fn Conn.more(c: Conn, fd: std.os.Fd, mut box: Inbox) -> bool needs { machine.Report, std.sys.Net, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    if box.from == box.data.len() { box.data.clear(); box.from = 0 }
+    while true {
+        c.ready(fd, std.os.POLLIN)?
+        let n = std.sys.Net.recv_upto(fd, mut box.data, PART) catch { e => { if e.kind is .WouldBlock { continue }; fail broken(e) } }
+        return n > 0
+    }
+    false
+}
+
+/// The next line without its end, or `.None` when the engine closed before one came.
+priv fn Conn.line(c: Conn, fd: std.os.Fd, mut box: Inbox) -> Option<str> needs { machine.Report, std.sys.Net, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let at = box.from
+    while true {
+        while at < box.data.len() {
+            if box.data.view_of()[at] == '\n' {
+                let line = std.text.from_utf8_lossy(box.data.view_of()[box.from..at]).trim()
+                box.from = at + 1
+                return .Some(line)
+            }
+            at += 1
+        }
+        let gone = at - box.from
+        if !c.more(fd, mut box)? { return .None }
+        at = box.from + gone
+    }
+    .None
+}
+
+/// Gives the next `n` bytes to `take`. With `.None`: all until the engine closes.
+priv fn Conn.pass(c: Conn, fd: std.os.Fd, mut box: Inbox, n: Option<u64>, take: ([u8]) -> () fails E) needs { machine.Report, std.sys.Net, std.os.Libc, std.sys.Clock } fails { machine.Trouble, E } {
+    let left = n ?? std.u64.MAX
+    while left > 0 {
+        if box.from == box.data.len() && !c.more(fd, mut box)? {
+            if n is .None { return }
+            fail machine.internal("engine socket: engine closed mid-answer")
+        }
+        let end = box.from + std.num.min(left, box.data.len() - box.from)
+        take(box.data.view_of()[box.from..end])?
+        left -= end - box.from
+        box.from = end
+    }
+}
+
+/// The request and its answer: `take` gets the status with each part of the body.
+priv fn Conn.exchange(c: Conn, method: str, path: str, headers: Vec<(str, str)>, body: Body, take: (u16, [u8]) -> () fails E) -> u16 needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble, E } {
+    let fd = c.open()?
+    defer std.sys.Net.close_quiet(move fd)
+    let head = "$method $path HTTP/1.1\r\nHost: docker\r\nUser-Agent: hero_system_sal\r\nConnection: close\r\n"
+    for (k, v) in headers { head.push("$k: $v\r\n") }
+    match body {
+        .None => { let _ = c.send(fd, std.bytes.of_str("$head\r\n").view_of())? }
+        .Json(t) => { let _ = c.send(fd, std.bytes.of_str("${head}Content-Type: application/json\r\nContent-Length: ${t.len()}\r\n\r\n$t").view_of())? }
+        .Bytes { data, kind } => { let _ = c.send(fd, std.bytes.of_str("${head}Content-Type: $kind\r\nContent-Length: ${data.len()}\r\n\r\n").view_of())? && c.send(fd, data.view_of())? }
+        .File { path: file, kind } => { let _ = c.send(fd, std.bytes.of_str("${head}Content-Type: $kind\r\nTransfer-Encoding: chunked\r\n\r\n").view_of())? && c.send_file(fd, file)? }
+    }
+    let box = Inbox {}
+    let first = c.line(fd, mut box)? ?? ""
+    let words = [w.clone() for w in first.split(" ") if w != ""]
+    let status = if words.len() > 1 { (std.num.parse_u64(words[1]) ?? 0).to_u16() } else { 0 }
+    if status == 0 { fail machine.internal("engine answered no HTTP status line: ${std.json.encode(first)}") }
+    let (chunked, length): (bool, Option<u64>) = (false, .None)
+    while c.line(fd, mut box)? is .Some(l) && l != "" {
+        let at = l.find(":") catch { _ => continue }
+        let (k, v) = (l[0..at].trim().lower(), l[at + 1..l.len()].trim())
+        if k == "transfer-encoding" { chunked = v.lower() == "chunked" } else if k == "content-length" { length = try std.num.parse_u64(v) }
+    }
+    if chunked {
+        while c.line(fd, mut box)? is .Some(l) {
+            if l == "" { continue }
+            let size = hex_number(l.split(";")[0].trim()) ?? fail machine.internal("engine socket: bad chunk size")
+            if size == 0 { break }
+            c.pass(fd, mut box, .Some(size)) { part => take(status, part)? }?
+        }
+    } else if length is .None && (status == 204 || status == 304) { () } else { c.pass(fd, mut box, length) { part => take(status, part)? }? }
+    status
+}
+
+priv fn hex_number(t: str) -> Option<u64> {
+    if t == "" || t.len() > 15 { return .None }
+    let n: u64 = 0
+    for i in 0..t.len() { let .Some(d) = std.enc.hex_nibble(t.byte(i)) else { return .None }; n = n * 16 + d.to_u64() }
+    .Some(n)
+}
+
+/// One value in the query of a path.
+pub fn query(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(s) {
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' { out.push(std.text.from_utf8([b]) ?? "") } else { out.push("%${std.enc.hex_str_in([b], .Upper)}") }
+    }
+    out
+}
+
+/// The output of a program without a terminal comes in frames: the number of the stream, three zeros, the length, the bytes.
+/// This takes the bytes as they come, and gives each part of a frame to `take` with its stream.
+pub struct Frames { priv head: Vec<u8> = [], priv left: u64 = 0, priv stream: u8 = 0 }
+
+pub fn Frames.feed(mut f: Frames, part: [u8], take: (u8, [u8]) -> ()) {
+    let at: u64 = 0
+    while at < part.len() {
+        if f.left > 0 {
+            let end = at + std.num.min(f.left, part.len() - at)
+            take(f.stream, part[at..end])
+            f.left -= end - at
+            at = end
+            continue
+        }
+        f.head.push(part[at])
+        at += 1
+        if f.head.len() == 8 {
+            f.stream = f.head[0]
+            f.left = (f.head[4].to_u64() << 24) | (f.head[5].to_u64() << 16) | (f.head[6].to_u64() << 8) | f.head[7].to_u64()
+            f.head = []
+        }
+    }
+}
+
+/// The status that an HTTP server on a port of this machine answers with, or `.None` when nobody does.
+pub fn status_at(port: u32) -> Option<u16> needs { machine.Report, std.sys.Net, std.os.Libc, std.sys.Clock } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { _ => return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => return .None }
+    let c = Conn { socket: "", until: clock_ms() + 5000 }
+    let sent = c.send(fd, std.bytes.of_str("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").view_of()) catch { _ => false }
+    if !sent { return .None }
+    let box = Inbox {}
+    let line = c.line(fd, mut box) catch { _ => return .None }
+    let words = (line ?? "").split_whitespace()
+    if words.len() < 2 { return .None }
+    let n = std.num.parse_u64(words[1]) catch { _ => return .None }
+    .Some(n.to_u16())
+}

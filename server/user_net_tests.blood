@@ -1,0 +1,82 @@
+namespace sal.user
+
+
+test "net: names fit in what the kernel allows" {
+    let long = "abcdefghijklmnopqrstuvwxyz"
+    for n in [bridge_of(long), veth_of(long), macvlan_of(long)] { assert n.len() == 15 }
+    assert (bridge_of("alice"), veth_of("alice"), macvlan_of("alice"), netns_of("alice")) == ("br-alice", "vh-alice", "mv-alice", "hero-alice")
+}
+
+test "net: the commands" {
+    assert joined(add_netns("hero-a")) == "ip netns add hero-a"
+    assert joined(delete_netns("hero-a")) == "ip netns del hero-a"
+    assert joined(inside("hero-a", link_up("lo"))) == "ip netns exec hero-a ip link set lo up"
+    assert joined(show_link("vh-a")) == "ip link show vh-a"
+    assert joined(delete_link("vh-a")) == "ip link delete vh-a"
+    assert joined(add_veth("vh-a", "hero-a")) == "ip link add vh-a type veth peer name eth0 netns hero-a"
+    assert joined(put_on_bridge("vh-a", "br-a")) == "ip link set vh-a master br-a"
+    assert joined(add_macvlan("mv-a", "eno1", "02:00:00:00:00:01")) == "ip link add link eno1 name mv-a address 02:00:00:00:00:01 type macvlan mode bridge"
+    assert joined(move_link("mv-a", "hero-a")) == "ip link set mv-a netns hero-a"
+    assert joined(inside("hero-a", rename_link("mv-a", "eth0"))) == "ip netns exec hero-a ip link set mv-a name eth0"
+    assert joined(inside("hero-a", add_ipv6("4:5::1/64", "eth0"))) == "ip netns exec hero-a ip -6 addr add 4:5::1/64 dev eth0"
+    assert joined(inside("hero-a", route_ipv6("4:5::fe"))) == "ip netns exec hero-a ip -6 route add default via 4:5::fe"
+    assert joined(add_ipv4("10.231.0.5", "br-a")) == "ip addr add 10.231.0.5/30 dev br-a"
+    assert joined(inside("hero-a", route_ipv4("10.231.0.5"))) == "ip netns exec hero-a ip route add default via 10.231.0.5"
+    assert joined(masquerade("-A", "10.231.0.4/30")) == "iptables -t nat -A POSTROUTING -s 10.231.0.4/30 ! -d 10.231.0.4/30 -j MASQUERADE"
+    assert joined(forward("-I", "-i", "br-a")) == "iptables -I FORWARD -i br-a -j ACCEPT"
+    assert joined(sysctl("net.ipv4.ip_forward=1")) == "sysctl -w net.ipv4.ip_forward=1"
+    assert netns_folder("hero-a") == "/etc/netns/hero-a"
+}
+
+test "net: the way out to IPv4, and back from what is there" {
+    let e = egress_of("573:6d31:fcf:3f8c:41::")?
+    assert (e.net, e.host, e.user) == ("10.231.1.4/30", "10.231.1.5", "10.231.1.6")
+    assert egress_of("573:6d31:fcf:3f8c:3fff::")?.net == "10.231.255.252/30"
+    assert (try egress_of("573:6d31:fcf:3f8c:4000::")) is .Err(_)
+    assert egress_on("7: br-a    inet 10.231.1.5/30 scope global br-a\\ valid_lft forever") == .Some("10.231.1.4/30")
+    for no in ["", "7: br-a inet 10.0.0.5/30", "inet 10.231.1.5/24", "10.231.1.0/30"] { assert egress_on(no) is .None }
+}
+
+test "net: the numbers of the users" {
+    let p = prefix_of("400:abc:def::/48")
+    assert p == "400:abc:def"
+    assert slot_in(p, "400:abc:def:1a::fe") == 26
+    for no in ["400:abc:de:1::", "400:abc:def::1", "400:abc:def:zz::1", "400:abc:defa:1::"] { assert slot_in(p, no) == 0 }
+    assert free_slot([1, 2, 4, 0]) == 3
+    assert free_slot([]) == 1
+    assert slot_prefix(p, 26) == "400:abc:def:1a::"
+}
+
+test "net: what ip shows" {
+    assert has_netns("hero-a (id: 1)\nhero-ab\n", "hero-ab")
+    assert !has_netns("hero-ab\n", "hero-a")
+    assert address_after("dev", "default via fe80::1 dev eno1 proto ra metric 100") == .Some("eno1")
+    assert address_after("dev", "default dev") is .None
+    assert addresses_in("1: lo:\n    inet6 ::1/128 scope host\n    inet 1.2.3.4/8\n    inet6 4:5::1/64 scope global\n") == ["::1", "4:5::1"]
+    assert master_in("[{\"ifname\":\"vh-a\",\"master\":\"br-a\",\"linkinfo\":{}}]") == "br-a"
+    for no in ["[{}]", "[]", "", "x"] { assert master_in(no) == "" }
+}
+
+test "net: an address of a card for each user and machine" {
+    let a = mac_of("host-a", "builder")
+    assert a.len() == 17
+    assert a == mac_of("host-a", "builder")
+    assert a != mac_of("host-b", "builder")
+    assert a != mac_of("host-a", "alice")
+    let first = number_from_hex(a[0..2].clone())
+    assert first & 3 == 2
+    // The first bytes of BLAKE3 of nothing are af 13 49.
+    assert mac_of("", "").starts_with("ae:13:49:")
+}
+
+test "net: the first half of an address" {
+    for (a, n) in [("48d:b31c:7e8e:174e:8647:9ff:fe99:8696", "48d:b31c:7e8e:174e::"), ("2a02:1810::5", "2a02:1810::"), ("2a02:0:0:5:1:2:3:4", "2a02:0:0:5::"), ("x", "x::")] { assert net_of(a) == n }
+}
+
+test "net: what the network announces" {
+    let routes = "2a02:1810::/64 proto ra metric 100\n48d:b31c:7e8e:174e::/64 proto ra\n"
+    assert announced_net("e", "2: e inet6 9:9::1/64 scope global\n2: e inet6 48d:b31c:7e8e:174e::5/64 scope global proto kernel_ra\n", "")? == "48d:b31c:7e8e:174e::"
+    assert announced_net("e", "2: e inet6 9:9::1/64 scope global\n2: e inet6 2a02:1810::5/64 scope global\n", routes)? == "2a02:1810::"
+    if (try announced_net("e", "", routes)) is .Err(t) { assert t.message.starts_with("interface 'e' has no global IPv6 address — ") } else { assert false }
+    if (try announced_net("e", "2: e inet6 9:9::1/64 scope global\n", routes)) is .Err(t) { assert t.message.contains("was not assigned by Router Advertisement") } else { assert false }
+}

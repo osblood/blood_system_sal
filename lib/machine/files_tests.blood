@@ -1,0 +1,207 @@
+namespace machine
+
+/// The files of a test are in memory. Rights and owners are not kept there; the tests of the service look at those.
+pub layer Disk.OfMemory: Disk needs { std.sys.Fs } {
+    fn look(path: str, follow: bool) -> Seen fails { std.sys.IoError } {
+        let s = if follow { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } else { std.sys.Fs.lstat(path)? }
+        Seen { kind: s.kind, len: s.len, mode: s.mode.to_u32() & 0o7777, modified: s.modified.ns / 1000000000 }
+    }
+    fn set_mode(path: str, mode: u32) fails { std.sys.IoError } { let _ = std.sys.Fs.lstat(path)?; () }
+    fn set_owner(path: str, uid: u32, gid: u32) fails { std.sys.IoError } { let _ = std.sys.Fs.lstat(path)?; () }
+    fn remove_dir(path: str) fails { std.sys.IoError } { if !std.sys.Fs.list(path)?.is_empty() { fail std.sys.IoError { kind: .NotEmpty, path: path.clone() } }; std.sys.Fs.remove_tree(path)? }
+}
+
+priv fn nowhere() -> Where { Where { home: "/h", root: "/h/hero", code: "/h/hero/code", var: "/h/hero/var", build: "/h/b", cfg: "/h/c", bin: "/h/bin", sockets: "/h/s", path: "/bin", env: [], own: "/h/hero/var/me" } }
+
+priv fn fill() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for d in ["/h/a/sub/deep", "/h/a/.git/info", "/h/a/target", "/h/hero/var/me", "/h/secret"] { std.sys.Fs.make_dir_all(d)? }
+    for (p, t) in [("/h/a/one.txt", "one\ntwo needle\nthree\nfour\n"), ("/h/a/two.rs", "fn needle() {}\r\n"), ("/h/a/.hidden", "needle"), ("/h/a/sub/deep/x.rs", "a\nb\nneedle needle\n"), ("/h/a/target/out.rs", "needle"), ("/h/a/.gitignore", "target\n*.log\n!keep.log\n"), ("/h/a/a.log", "needle"), ("/h/a/keep.log", "needle"), ("/h/a/bin", "a\0needle"), ("/h/hero/var/me/key", "needle"), ("/h/secret/s", "needle")] { std.sys.write_text(p, t)? }
+}
+
+priv fn all() -> Policy needs { Places, std.sys.Fs } { Policy.new(["/h"], ["/h/secret"]) }
+priv fn why(t: Trouble) -> str { "${t.code.word()} ${t.message}" }
+
+test "a part of a file, and who asks too much" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let (b, size) = read_part("/h/a/one.txt", 4, .Some(3), 100)?
+        assert std.text.from_utf8(b)? == "two"
+        assert size == 26
+        let (rest, _) = read_part("/h/a/one.txt", 21, .None, 100)?
+        assert std.text.from_utf8(rest)? == "four\n"
+        let (none, _) = read_part("/h/a/one.txt", 99, .None, 100)?
+        assert none.is_empty()
+        let e = ""
+        let _ = read_part("/h/a/one.txt", 0, .None, 5) catch { t => { e = why(t); (std.bytes.of_str(""), size) } }
+        assert e.starts_with("invalid_input requested 26 bytes")
+        let _ = read_part("/h/a", 0, .None, 5) catch { t => { e = why(t); (std.bytes.of_str(""), size) } }
+        assert e == "invalid_input /h/a is a directory"
+    } }
+}
+
+test "a list has an order and pages" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let (page, total) = list("/h/a", false, .Kind, false, 0, 3)?
+        assert total == 7
+        assert [x.name.clone() for x in page] == ["sub", "target", "a.log"]
+        let (big, _) = list("/h/a", true, .Size, true, 0, 1)?
+        assert big[0].name == "one.txt"
+        let (last, n) = list("/h/a", true, .Name, false, 9, 5)?
+        assert n == 10
+        assert [x.name.clone() for x in last] == ["two.rs"]
+        assert list("/h/a", true, .Name, false, 50, 5)?.0.is_empty()
+    } }
+}
+
+test "write new, over, and at the end" {
+    provide { std.sys.MemFs, std.sys.Random.Live, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let e = ""
+        let _ = write("/h/n/f", std.bytes.of_str("1"), .Over, false, false, .None) catch { t => { e = why(t); stat("/h/a", false)? } }
+        assert e == "not_found parent directory /h/n does not exist"
+        let _ = write("/h/n/f", std.bytes.of_str("1"), .New, true, false, .None)?
+        let _ = write("/h/n/f", std.bytes.of_str("1"), .New, true, false, .None) catch { t => { e = why(t); stat("/h/a", false)? } }
+        assert e.starts_with("already_exists /h/n/f")
+        let _ = write("/h/n/f", std.bytes.of_str("2"), .Append, false, false, .None)?
+        assert std.sys.Fs.read_text("/h/n/f")? == "12"
+        let s = write("/h/n/f", std.bytes.of_str("abc"), .Over, false, true, .None)?
+        assert s.size == 3
+        // Nothing of the way there is left.
+        assert std.sys.Fs.list("/h/n")?.len() == 1
+    } }
+}
+
+test "a copy leaves out what is excluded and what is denied" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let e = ""
+        let _ = copy(all(), "/h/a", "/h/b", false, false, false, []) catch { t => { e = why(t); Moved {} } }
+        assert e.contains("set recursive to copy it")
+        let _ = copy(all(), "/h/a", "/h/a/sub/again", true, false, false, []) catch { t => { e = why(t); Moved {} } }
+        assert e == "invalid_input cannot copy a directory into itself"
+        let r = copy(all(), "/h/a", "/h/b", true, false, false, ["target", "*.log", ".git"])?
+        assert (r.files, r.dirs, r.skipped) == (6, 3, 4)
+        assert std.sys.Fs.exists("/h/b/sub/deep/x.rs")?
+        assert !std.sys.Fs.exists("/h/b/target")?
+        let _ = copy(all(), "/h/a/one.txt", "/h/b", false, false, false, []) catch { t => { e = why(t); Moved {} } }
+        assert e == "already_exists /h/b/one.txt already exists (set overwrite)"
+        // Our own files are not even read.
+        let h = copy(all(), "/h/hero", "/h/c", true, false, false, [])?
+        assert h.skipped == 1
+        assert !std.sys.Fs.exists("/h/c/var/me")?
+    } }
+}
+
+test "move and remove, and what may not go" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let e = ""
+        assert move_to(all(), "/h/a/one.txt", "/h/a/sub", false)?.files == 1
+        assert std.sys.Fs.exists("/h/a/sub/one.txt")?
+        let _ = move_to(all(), "/h/a", "/h/a/sub/x", false) catch { t => { e = why(t); Moved {} } }
+        assert e.contains("into itself")
+        let _ = move_to(all(), "/h/a/sub", "/h/a", true) catch { t => { e = why(t); Moved {} } }
+        assert e.contains("in it")
+        assert std.sys.Fs.exists("/h/a/two.rs")?
+        let _ = remove(all(), "/h/a", false, false) catch { t => { e = why(t); Moved {} } }
+        assert e.starts_with("conflict /h/a is a non-empty directory")
+        let _ = remove(all(), "/h/hero", true, false) catch { t => { e = why(t); Moved {} } }
+        assert e.starts_with("path_denied")
+        assert std.sys.Fs.exists("/h/hero/var/me/key")?
+        let r = remove(all(), "/h/a", true, false)?
+        assert (r.files, r.dirs) == (9, 6)
+        assert !std.sys.Fs.exists("/h/a")?
+        assert remove(all(), "/h/a", true, true)?.files == 0
+    } }
+}
+
+test "a link is copied and removed as a link" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let s = link("one.txt", "/h/a/l", false)?
+        assert s.leads == .Some("one.txt")
+        let e = ""
+        let _ = link("two.rs", "/h/a/l", false) catch { t => { e = why(t); s } }
+        assert e == "already_exists /h/a/l already exists"
+        let _ = link("two.rs", "/h/a/sub", true) catch { t => { e = why(t); s } }
+        assert e.starts_with("conflict")
+        let _ = remove(all(), "/h/a/l", true, false)?
+        assert std.sys.Fs.exists("/h/a/one.txt")?
+    } }
+}
+
+priv fn found(q: FindAsk) -> Vec<str> needs { Report, Places, Disk, std.sys.Fs } fails { Trouble } { [x.path[5..x.path.len()].clone() for x in find(all(), "/h/a", q) { _ => () }?.matches] }
+
+test "find by name, depth, kind and what git ignores" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        assert found(FindAsk { names: ["*.rs"] })? == ["sub/deep/x.rs", "target/out.rs", "two.rs"]
+        assert found(FindAsk { names: ["*.rs"], hunt: Hunt { exclude: ["target"] } })? == ["sub/deep/x.rs", "two.rs"]
+        assert found(FindAsk { hunt: Hunt { gitignore: true, depth: .Some(1) } })? == ["bin", "keep.log", "one.txt", "sub", "two.rs"]
+        assert found(FindAsk { name_regex: "^[ot]", hunt: Hunt { depth: .Some(1) } })? == ["one.txt", "target", "two.rs"]
+        assert found(FindAsk { path_regex: "^sub/", kind: .Some(.File) })? == ["sub/deep/x.rs"]
+        assert found(FindAsk { least_depth: 3 })? == ["sub/deep/x.rs"]
+        assert found(FindAsk { least: .Some(20), kind: .Some(.File) })? == ["one.txt"]
+        let r = find(all(), "/h/a", FindAsk { limit: 2 }) { _ => () }?
+        assert r.cut
+        assert r.matches.len() == 2
+        // What nobody may read is not found either.
+        let own = find(all(), "/h/hero", FindAsk {}) { _ => () }?
+        assert [x.path.clone() for x in own.matches] == ["/h/hero/var"]
+    } }
+}
+
+test "a circle of links ends" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        std.sys.Fs.make_dir_all("/h/r/a")?
+        std.sys.Fs.symlink("..", "/h/r/a/up")?
+        std.sys.Fs.symlink("nothing", "/h/r/lost")?
+        let r = find(all(), "/h/r", FindAsk { hunt: Hunt { follow: true } }) { _ => () }?
+        assert [x.name.clone() for x in r.matches] == ["a"]
+        assert r.errors.len() == 2
+    } }
+}
+
+test "text in files, with the lines around it" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        let r = grep(all(), "/h/a", GrepAsk { pattern: "needle" }) { _ => () }?
+        assert [(x.path[5..x.path.len()].clone(), x.line_no) for x in r.matches] == [("a.log", 1), ("keep.log", 1), ("one.txt", 2), ("sub/deep/x.rs", 3), ("target/out.rs", 1), ("two.rs", 1)]
+        assert (r.scanned, r.files) == (6, 6)
+        // The line end of Windows is no part of the line.
+        assert r.matches[5].line == "fn needle() {}"
+        let c = grep(all(), "/h/a/one.txt", GrepAsk { pattern: "NEEDLE", any_case: true, context: 1 }) { _ => () }?
+        assert c.matches[0].before == ["one"]
+        assert c.matches[0].after == ["three"]
+        let l = grep(all(), "/h/a", GrepAsk { pattern: "needle()", literal: true, limit: 1 }) { _ => () }?
+        assert l.matches.len() == 1
+        assert !l.cut
+        assert grep(all(), "/h/a", GrepAsk { pattern: "needle", limit: 2 }) { _ => () }?.cut
+    } }
+}
+
+test "lines longer than what is read at once" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        let text = "first\n"
+        for _ in 0..300 { text.push("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") }
+        text.push(" tail\nlast\n")
+        std.sys.Fs.make_dir_all("/h/l")?
+        std.sys.write_text("/h/l/f", text)?
+        assert grep(all(), "/h/l", GrepAsk { pattern: "tail" }) { _ => () }?.matches.is_empty()
+        assert grep(all(), "/h/l", GrepAsk { pattern: "last" }) { _ => () }?.matches[0].line_no == 3
+        assert grep(all(), "/h/l", GrepAsk { pattern: "^x" }) { _ => () }?.matches[0].line.len() == 65536
+    } }
+}
+
+test "sums, and how much there is" {
+    provide { std.sys.MemFs, Places.At(nowhere()), Report.Quiet } { provide { Disk.OfMemory } {
+        fill()?
+        assert hash("/h/a/.hidden", .Md5)?.0 == std.enc.hex_str(std.crypto.md5(std.bytes.of_str("needle")))
+        assert hash("/h/a/.hidden", .Sha256)? == (std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("needle"))), 6)
+        let (sum, per) = weigh(all(), "/h/a/sub", 1)?
+        assert (sum.files, sum.bytes) == (1, 18)
+        assert [(w.path.clone(), w.files) for w in per] == [("/h/a/sub", 1), ("/h/a/sub/deep", 1)]
+        assert weigh(all(), "/h/a", 0)?.1.len() == 1
+    } }
+}

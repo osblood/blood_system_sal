@@ -1,0 +1,70 @@
+name        = "blood_os"
+description = "Blood OS: near-black ground, blood red, mono letters, thin rules"
+mode        = "dark"
+
+[page]
+size          = "A4"
+margin_top    = "20mm"
+margin_bottom = "18mm"
+margin_left   = "20mm"
+margin_right  = "20mm"
+
+[fonts]
+body    = "Inter"
+heading = "IBM Plex Mono"
+mono    = "IBM Plex Mono"
+
+[colors]
+background = "#0a0a0a"
+text       = "#d8d5cf"
+muted      = "#94918b"
+primary    = "#f4f2ee"
+secondary  = "#ff4258"
+accent     = "#161618"
+border     = "#343230"
+
+[typography.body]
+size        = 10
+color       = "#d8d5cf"
+line_height = 1.55
+
+[typography.h1]
+page_break_before = true
+size         = 23
+color        = "#ff4258"
+space_after  = "12pt"
+line_height  = 1.2
+
+[typography.h2]
+size         = 14
+color        = "#f4f2ee"
+space_before = "16pt"
+space_after  = "6pt"
+line_height  = 1.25
+
+[typography.h3]
+size         = 11
+color        = "#ff4258"
+space_before = "10pt"
+space_after  = "4pt"
+
+[typography.code]
+size        = 8.5
+color       = "#f4f2ee"
+line_height = 1.45
+
+[header]
+enabled = true
+left    = "BLOOD OS"
+right   = "{{document.title}}"
+
+[footer]
+enabled = true
+left    = "Incubaid NV, Belgium · Apache 2.0"
+right   = "{{page.number}} / {{page.total}}"
+
+[table]
+header_background = "#dc1f3a"
+header_text       = "#ffffff"
+border            = "#343230"
+cell_padding      = "5pt"

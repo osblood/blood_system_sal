@@ -114,8 +114,7 @@ fn denied(message: str) -> Trouble { trouble(.PathDenied, message) }
 
 /// A path that is resolved already.
 pub fn Policy.judge(p: Policy, path: str, access: Access) fails { Trouble } {
-    let inside = false
-    for a in p.allow { if is_under(path, a) { inside = true; break } }
+    let inside = for a in p.allow { if is_under(path, a) { break true } } else { false }
     if !inside { fail denied("$path is outside the allowed roots").hinted("see config key path.allow") }
     for d in p.never { if is_under(path, d) { fail denied("$path is always denied, reads included (SAL internals, ~/.ssh, the signing keys)") } }
     if access == .Write { for d in p.deny { if is_under(path, d) { fail denied("$path is in a denied root").hinted("see config key path.deny") } } }

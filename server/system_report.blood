@@ -1,0 +1,36 @@
+/// The full report of a benchmark, as `report_json` has it: its names and shapes are those of the reports that were kept
+/// so far, so old and new ones can be compared.
+namespace sal.system
+
+@derive(std.Json, std.Copy) pub struct Took { pub secs: u64, pub nanos: u32 }
+pub fn took(ns: u64) -> Took { Took { secs: ns / 1000000000, nanos: (ns % 1000000000).to_u32() } }
+/// At least one nanosecond: a rate is divided by it.
+pub fn seconds(ns: u64) -> f64 { std.num.max(ns, 1).to_f64() / 1000000000.0 }
+
+@derive(std.Json) pub struct BenchProfile { pub hostname: str, pub os_name: str, pub os_version: str, pub kernel_version: str, pub cpu_model: str, pub cpu_cores: u32, pub cpu_threads: u32, pub memory_total_bytes: u64, pub numa_nodes: Option<u32> }
+
+@derive(std.Json, std.Copy) pub struct BenchSingle { pub integer_score: f64, pub float_score: f64, pub combined_score: f64, pub duration: Took }
+@derive(std.Json, std.Copy) pub struct BenchMulti { pub threads: u32, pub total_score: f64, pub per_thread_score: f64, pub duration: Took }
+@derive(std.Json, std.Copy) pub struct BenchScaling { pub threads: u32, pub scaling_efficiency: f64, pub speedup: f64, pub ideal_speedup: f64 }
+@derive(std.Json, std.Copy) pub struct BenchCache { pub l1_miss_rate: f64, pub l2_miss_rate: f64, pub l3_miss_rate: f64 }
+@derive(std.Json) pub struct BenchCpu { pub single_thread: BenchSingle, pub multi_thread: Option<BenchMulti>, pub scaling: Option<BenchScaling>, pub cache_misses: Option<BenchCache> }
+
+@derive(std.Json, std.Copy) pub struct BenchMemory { pub read_bandwidth_gbps: f64, pub write_bandwidth_gbps: f64, pub copy_bandwidth_gbps: f64, pub buffer_size_bytes: u64, pub iterations: u32 }
+
+@derive(std.Json, std.Copy) pub struct BenchSequential { pub throughput_mbps: f64, pub total_bytes: u64, pub duration: Took }
+@derive(std.Json, std.Copy) pub struct BenchRandom { pub throughput_mbps: f64, pub iops: f64, pub block_size: u32, pub total_operations: u64 }
+@derive(std.Json, std.Copy) pub struct BenchIops { pub read_iops: f64, pub write_iops: f64, pub mixed_iops: f64, pub block_size: u32 }
+@derive(std.Json, std.Copy) pub struct BenchLatency { pub read_latency_p50_us: f64, pub read_latency_p95_us: f64, pub read_latency_p99_us: f64, pub write_latency_p50_us: f64, pub write_latency_p95_us: f64, pub write_latency_p99_us: f64 }
+@derive(std.Json) pub struct BenchDisk { pub path: str, pub sequential_read: BenchSequential, pub sequential_write: BenchSequential, pub random_read: BenchRandom, pub random_write: BenchRandom, pub iops: BenchIops, pub latency: BenchLatency }
+
+@derive(std.Json) pub struct IperfConfig {
+    pub server: str, pub port: u16 = 5201, pub duration: Took, pub parallel_streams: u32 = 1, pub window_size: Option<u32> = .None, pub protocol: str = "Tcp", pub bandwidth_limit: Option<u64> = .None, pub reverse: bool = false,
+}
+@derive(std.Json) pub struct BenchTraffic { pub config: IperfConfig, pub bandwidth_bps: f64, pub retransmits: Option<u32> = .None, pub jitter_ms: Option<f64> = .None, pub packet_loss_percent: Option<f64>, pub duration: Took }
+@derive(std.Json) pub struct BenchTrip { pub host: str, pub min_ms: f64, pub max_ms: f64, pub avg_ms: f64, pub stddev_ms: f64, pub packet_loss_percent: f64, pub samples: u32 }
+
+@derive(std.Json) pub struct BenchReport {
+    pub schema_version: str = "1.0.0", pub system_profile: Option<BenchProfile>, pub network_results: Vec<BenchTraffic> = [], pub latency_results: Vec<BenchTrip> = [], pub disk_results: Vec<BenchDisk> = [],
+    pub memory_results: Vec<BenchMemory> = [], pub cpu_results: Vec<BenchCpu> = [], pub timestamp: str, pub duration: Took, pub benchmark_id: str,
+    pub environment: Option<str> = .None, pub git_commit: Option<str> = .None, pub tags: Map<str, str> = Map.new(),
+}

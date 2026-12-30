@@ -1,0 +1,125 @@
+/// The machine is looked at every 2 seconds, from the start of the service on: so who opens a view later still sees the
+/// minutes before it.
+namespace sal.system
+
+/// Somebody who follows the machine live. `seen` is the number of the last sample that was sent.
+pub struct Follower { pub topic: str, pub seen: Option<u64> = .None, pub since_ms: u64 }
+
+/// What the tasks share of it.
+pub struct Watched {
+    pub now: Option<SystemNow> = .None,
+    pub past: Vec<SystemSample> = [],
+    /// How many samples there were.
+    pub count: u64 = 0,
+    pub followers: Vec<Follower> = [],
+    /// Since when the disk is measured now.
+    pub measuring: Option<i64> = .None,
+    /// Somebody asked for a measurement.
+    pub asked: bool = false,
+    /// Who waits for a path to be watched, and how many are.
+    pub asks: Vec<sal.path.WatchAsk> = [],
+    pub watches: u64 = 0,
+    /// What the list of processes said the last time.
+    pub processes: Map<u32, sal.process.Before> = Map.new(),
+}
+
+/// Keeps a sample, and says what in it needs attention.
+pub fn Watched.remember(mut w: Watched, sample: SystemNow) {
+    let n = sample.clone()
+    w.past.push(sample_of(n))
+    n.attention = attention_of(n, w.past)
+    let most = KEPT_S * 1000 / EVERY_MS
+    if w.past.len() > most { w.past = w.past.slice(w.past.len() - most, w.past.len()) }
+    w.now = .Some(n)
+    w.count += 1
+}
+
+/// The samples of the last while, the oldest first.
+pub fn Watched.history(w: Watched, now: i64, window_ms: Option<u64>, points: Option<u32>) -> Vec<SystemSample> {
+    let secs = std.num.max(std.num.min((window_ms ?? 600000) / 1000, KEPT_S), EVERY_MS / 1000)
+    let most = std.num.max(std.num.min((points ?? 300).to_u64(), 2000), 2)
+    thinned([s.clone() for s in w.past if s.at.secs >= now - secs.to_i64()], most)
+}
+
+/// The newest sample. Right after the start there is none, and then one is taken here.
+pub fn newest() -> SystemNow needs { machine.VolumeSys, sal.engine.Engine, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } {
+    let found: Option<SystemNow> = .None
+    sal.engine.Engine.watched() { mut w => found = w.now.clone() }
+    if found is .Some(n) { return n.clone() }
+    let looker = Looker.new()
+    let first = looker.look(HeroRuns {}, sal.engine.now_s(), 0)
+    sal.engine.Engine.watched() { mut w => if w.now is .None { w.remember(first) }; found = w.now.clone() }
+    found ?? first
+}
+
+pub fn short_of(n: SystemNow) -> SystemStats {
+    SystemStats {
+        at: n.at, uptime_ms: n.uptime_ms, load1: n.load1, load5: n.load5, load15: n.load15, cpu_percent: n.cpu_percent, mem_used: n.memory.used, mem_available: n.memory.available,
+        swap_used: n.memory.swap_used, processes: n.processes, attention: .Some(n.attention.clone()),
+    }
+}
+
+/// hero_proc is asked this often: its answer costs more than a look.
+priv const RUNS_EVERY_MS: u64 = 10000
+
+/// Until the server stops.
+priv fn keep_looking() needs { machine.VolumeSys, sal.engine.Engine, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks } {
+    let k = Looker.new()
+    let runs = HeroRuns {}
+    let asked: u64 = 0
+    let spent: u64 = 0
+    while (try std.tasks.sleep(std.time.millis((EVERY_MS - std.num.min(spent, EVERY_MS)).to_i64()))) is .Ok(_) {
+        let begun = std.sys.Clock.now() / 1000000
+        if asked == 0 || begun > asked + RUNS_EVERY_MS { runs = hero_runs(); asked = std.sys.Clock.now() / 1000000 }
+        let n = k.look(runs, sal.engine.now_s(), std.sys.Clock.now() / 1000000)
+        sal.engine.Engine.watched() { mut w => w.remember(n) }
+        spent = std.sys.Clock.now() / 1000000 - begun
+    }
+}
+
+/// The task beside the calls: it looks at the machine, and measures the disk.
+pub fn watch_machine() needs { machine.VolumeSys, sal.engine.Engine, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    scope {
+        let disk = fork { keep_measuring() }
+        keep_looking()
+        std.tasks.Task.cancel(move disk)
+    }
+}
+
+pub fn follow_machine() -> rpcbin.Follow needs { sal.engine.Engine, std.sys.Clock, std.sys.Random } {
+    let topic = sal.engine.new_id("system")
+    let ms = sal.engine.now_ms()
+    sal.engine.Engine.watched() { mut w => w.followers.push(Follower { topic: topic.clone(), since_ms: ms }) }
+    rpcbin.Follow { topic }
+}
+
+/// Each new sample to who follows: whole as `system.now`, and short as `system.stats`. Who just came gets the short one at once.
+pub fn feed_followers(ms: u64) needs { sal.engine.Engine, sal.engine.Audience, rpcbin.Live } {
+    let (all, now, count): (Vec<Follower>, Option<SystemNow>, u64) = ([], .None, 0)
+    sal.engine.Engine.watched() { mut w =>
+        if !w.followers.is_empty() {
+            count = w.count
+            let news = false
+            for f in w.followers { if (f.seen ?? (count + 1)) != count { news = true } }
+            all = w.followers.clone()
+            if news { now = w.now.clone() }
+        }
+    }
+    if all.is_empty() { return }
+    let gone: Vec<str> = []
+    let sent: Vec<str> = []
+    for f in all {
+        if !sal.engine.Audience.hears(f.topic) { if ms >= f.since_ms + sal.engine.COMES_MS { gone.push(f.topic.clone()) }; continue }
+        let .Some(n) = now else { continue }
+        if f.seen is .Some(s) && s == count { continue }
+        rpcbin.Live.publish(f.topic, "system.stats", std.json.encode(short_of(n)))
+        if f.seen is .Some(_) { rpcbin.Live.publish(f.topic, "system.now", std.json.encode(n)) }
+        sent.push(f.topic.clone())
+    }
+    if gone.is_empty() && sent.is_empty() { return }
+    sal.engine.Engine.watched() { mut w =>
+        let left: Vec<Follower> = []
+        for f in w.followers { if !gone.contains(f.topic) { let x = f.clone(); if sent.contains(f.topic) { x.seen = .Some(count) }; left.push(x) } }
+        w.followers = left
+    }
+}

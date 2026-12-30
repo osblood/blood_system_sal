@@ -1,0 +1,73 @@
+namespace sal.btrfs
+
+priv fn line(argv: Vec<str>) -> str { std.text.join(argv, " ") }
+
+test "btrfs: the commands" {
+    assert line(show_filesystem("/a b")) == "btrfs filesystem show /a b"
+    assert line(show_usage("/a")) == "btrfs --format json filesystem df --raw /a"
+    assert line(list_subvolumes("/a")) == "btrfs subvolume list -t /a"
+    assert line(show_subvolume("/a")) == "btrfs subvolume show /a"
+    assert line(create_subvolume("/a")) == "btrfs subvolume create /a"
+    assert line(delete_subvolume("/a")) == "btrfs subvolume delete /a"
+    assert line(snapshot("/a", "/b", false)) == "btrfs subvolume snapshot /a /b"
+    assert line(snapshot("/a", "/b", true)) == "btrfs subvolume snapshot -r /a /b"
+    assert line(enable_quota("/a")) == "btrfs quota enable /a"
+    assert line(read_quota("/a")) == "btrfs --format json qgroup show --raw /a"
+    assert line(limit_quota(.Some(5), "0/257", "/a")) == "btrfs qgroup limit 5 0/257 /a"
+    assert line(limit_quota(.None, "0/257", "/a")) == "btrfs qgroup limit none 0/257 /a"
+}
+
+test "btrfs: mounts" {
+    let m = mounts_in("{\"filesystems\":[{\"target\":\"/\",\"source\":\"/dev/nvme0n1p2[/@]\",\"uuid\":\"a1\",\"label\":null,\"fsroot\":\"/@\"},{\"target\":\"/data\",\"source\":\"/dev/sdb\",\"uuid\":\"\",\"label\":\"data\",\"fsroot\":\"/\"}]}")?
+    assert m.len() == 2
+    assert (m[0].device.clone(), m[0].subvolume.clone(), m[0].uuid.clone(), m[0].label.clone()) == ("/dev/nvme0n1p2", "/@", Option.Some("a1"), Option.None)
+    assert (m[1].mount_path.clone(), m[1].uuid.clone(), m[1].label.clone()) == ("/data", Option.None, Option.Some("data"))
+    assert mounts_in(" \n")?.is_empty()
+    assert (try mounts_in("x")) is .Err(_)
+}
+
+test "btrfs: space, with one kind in two profiles" {
+    let u = usage_in("{\"__header\":{\"version\":\"1\"},\"filesystem-df\":[{\"bg-type\":\"Data\",\"bg-profile\":\"single\",\"total\":100,\"used\":40},{\"bg-type\":\"Data\",\"bg-profile\":\"RAID1\",\"total\":10,\"used\":5},{\"bg-type\":\"Metadata\",\"bg-profile\":\"DUP\",\"total\":7,\"used\":3},{\"bg-type\":\"Other\",\"bg-profile\":\"x\",\"total\":1,\"used\":1}]}", "/a")?
+    assert (u.data.profile.clone(), u.data.total, u.data.used) == ("RAID1", 110, 45)
+    assert (u.metadata.profile.clone(), u.metadata.total, u.system.total) == ("DUP", 7, 0)
+    assert (try usage_in("{}", "/a")) is .Err(_)
+}
+
+test "btrfs: a list of subvolumes" {
+    let v = subvolumes_in("ID\tgen\ttop level\tpath\t\n--\t---\t---------\t----\t\n256\t10\t5\t@home\n257\t11\t256\ta b\n258\t1\t5\n")
+    assert v.len() == 2
+    assert (v[1].id, v[1].generation, v[1].top_level, v[1].path.clone()) == (257, 11, 256, "a b")
+}
+
+test "btrfs: one subvolume" {
+    let shown = "@home\n\tName: \t\t\t@home\n\tUUID: \t\t\t1-2\n\tParent UUID: \t\t-\n\tCreation time: \t\t2026-01-02 03:04:05 +0000\n\tSubvolume ID: \t\t256\n\tGeneration: \t\t99\n\tGen at creation: \t7\n\tParent ID: \t\t5\n\tTop level ID: \t\t5\n\tFlags: \t\t\t-\n\tSnapshot(s):\n"
+    if subvolume_in(shown, "/x") is .Ok(s) {
+        assert (s.id, s.generation, s.top_level_id) == (256, 99, 5)
+        assert (s.path.clone(), s.name.clone()) == ("/x", "@home")
+        assert (s.uuid.clone(), s.parent_id, s.gen_at_creation, s.created.clone()) == (Option.Some("1-2"), Option.Some(5), Option.Some(7), Option.Some("2026-01-02 03:04:05 +0000"))
+    } else { assert false }
+    assert subvolume_in("", "/x") is .Err("Missing subvolume name in output")
+    assert subvolume_in("a\nGeneration: 1\n", "/x") is .Err("Missing Subvolume ID in output")
+    assert subvolume_in("a\nSubvolume ID: 1\n", "/x") is .Err("Missing Generation in output")
+}
+
+test "btrfs: quotas, with limits as text and as numbers" {
+    let q = quotas_in("{\"qgroup-show\":[{\"qgroupid\":\"0/5\",\"referenced\":16,\"max_referenced\":\"none\",\"exclusive\":8,\"max_exclusive\":\"-\",\"path\":\"-\",\"parents\":[],\"children\":[]},{\"qgroupid\":\"0/256\",\"referenced\":1,\"max_referenced\":1000,\"exclusive\":1,\"max_exclusive\":\"20\",\"path\":\"a\",\"parents\":[],\"children\":[]}]}")?
+    assert (q[0].path.clone(), q[0].max_referenced, q[0].max_exclusive, q[0].referenced) == (Option.None, Option.None, Option.None, 16)
+    assert (q[1].path.clone(), q[1].max_referenced, q[1].max_exclusive) == (Option.Some("a"), Option.Some(1000), Option.Some(20))
+}
+
+priv fn said(kind: Failure, text: str) -> machine.Trouble { trouble_of("btrfs x", BtrfsFault { kind, text: text.clone() }) }
+
+test "btrfs: what a caller is told" {
+    assert said(.Missing, "gone").text() == "tool_missing: btrfs x: cannot run the btrfs tools: gone"
+    assert said(.Path, "p").text() == "invalid_input: btrfs x: p"
+    assert said(.QuotaOff, "q").text() == "conflict: btrfs x: q"
+    assert said(.Unreadable, "u").text() == "internal: btrfs x: u"
+    let t = said(.Command, "Command 'sudo' failed")
+    assert t.text() == "process_failed: btrfs x: Btrfs command failed: Command 'sudo' failed"
+    assert t.step == "btrfs x"
+    assert t.hint.starts_with("the SAL needs root")
+    assert said(.Quota, "Operation not permitted").hint == "the SAL's user may not change this subvolume"
+    assert said(.Quota, "else").hint == ""
+}

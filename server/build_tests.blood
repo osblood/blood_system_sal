@@ -1,0 +1,16 @@
+namespace sal.build
+
+priv fn an_op(state: sal.shared.OpState, result: str) -> sal.op.OpInfo fails { std.json.Bad } {
+    let i = std.json.decode<sal.op.OpInfo>("{\"op_id\":\"01\",\"kind\":\"build.build_run\",\"title\":\"build /r\",\"state\":\"queued\",\"tags\":[\"x\",\"build.repo:/r\"],\"caller\":\"\",\"created_at\":0,\"archived\":false,\"log_lines\":0,\"log_dropped\":0}")?
+    i.state = state
+    i.result_json = if result == "" { .None } else { .Some(result.clone()) }
+    i
+}
+priv const RESULT: str = "{\"id\":\"01\",\"repo\":\"/repo\",\"reused\":true,\"builder\":\"me\",\"warnings\":[\"w\"],\"reports\":[{\"id\":\"r\",\"outcome\":\"ok\",\"path\":\"/repo\",\"branch\":\"development\",\"commit\":\"abc\",\"dirty\":true,\"started_at\":1,\"finished_at\":2,\"targets\":[]}]}"
+
+test "build: the state of one that runs, and of one that is done" {
+    let runs = status_of("01", an_op(.Running, "")?)
+    assert (runs.repo ?? "") == "/r" && runs.commit is .None && runs.reused is .None
+    let done = status_of("01", an_op(.Succeeded, RESULT)?)
+    assert (done.repo ?? "") == "/repo" && (done.commit ?? "") == "abc" && (done.branch ?? "") == "development" && done.dirty is .Some(true) && done.reused is .Some(true) && (done.builder ?? "") == "me" && (done.warnings ?? []).len() == 1
+}

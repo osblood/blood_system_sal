@@ -1,0 +1,128 @@
+/// How the tools run that read and change accounts: as root, through `sudo` when we are not, or as the account itself. In
+/// the log stands what they print, as of `sal.tool`.
+namespace sal.user
+
+/// Longer no tool may take.
+priv const TOOL_MS: u64 = 900000
+priv const MISSING: str = "No such file or directory (os error 2)"
+
+/// `quiet`: nothing of it is shown, and nobody stops it. For what can hold a key.
+pub layer ToolReport.Lines(quiet: bool): machine.Report needs { machine.Report } {
+    fn say(level: machine.Level, src: str, msg: str) { () }
+    fn output(origin: machine.Origin, src: str, line: str) { if !quiet { machine.Report.output(origin, src, line) } }
+    fn progress(step: str, done: u64, total: u64) { () }
+    fn item(kind: str, json: str) { () }
+    fn is_cancelled() -> bool { !quiet && machine.Report.is_cancelled() }
+    fn hide(secret: str) { machine.Report.hide(secret) }
+    fn group(pid: i32, on: bool) { machine.Report.group(pid, on) }
+    fn input() -> (Vec<u8>, bool) { ([], true) }
+    fn input_over() { () }
+}
+
+/// For a call that is no operation: what we say goes to the log of the service, and what tools print goes nowhere.
+pub layer ToolReport.Journal: machine.Report needs { sal.engine.Engine, std.sys.Clock } {
+    fn say(level: machine.Level, src: str, msg: str) { sal.engine.tell(level, src, msg, []) }
+    fn output(origin: machine.Origin, src: str, line: str) { () }
+    fn progress(step: str, done: u64, total: u64) { () }
+    fn item(kind: str, json: str) { () }
+    fn is_cancelled() -> bool { false }
+    fn hide(secret: str) { () }
+    fn group(pid: i32, on: bool) { () }
+    fn input() -> (Vec<u8>, bool) { ([], true) }
+    fn input_over() { () }
+}
+
+pub fn say(msg: str) needs { machine.Report } { machine.Report.say(.Info, "sal.server", msg) }
+pub fn warn(msg: str) needs { machine.Report } { machine.Report.say(.Warning, "sal.server", msg) }
+
+/// The same failure, with what we were at before it.
+pub fn at(t: machine.Trouble, what: str) -> machine.Trouble { machine.Trouble { message: "$what: ${t.message}", ..t.clone() } }
+
+pub fn is_root() -> bool { std.os.current_euid() == .Some(0u32) }
+
+/// `-n`: without a rule for it `sudo` fails at once, and never waits for a password.
+pub fn rooted(argv: Vec<str>, root: bool) -> Vec<str> {
+    let out: Vec<str> = if root { [] } else { ["sudo", "-n"] }
+    out.append_cloned(argv)
+    out
+}
+
+/// As the account `name`. Root has no need of a rule in sudoers for that.
+pub fn as_person(name: str, uid: str, gid: str, argv: Vec<str>, root: bool) -> Vec<str> {
+    let out: Vec<str> = if root { ["setpriv", "--reuid=$uid", "--regid=$gid", "--init-groups", "--"] } else { ["sudo", "-n", "-u", name.clone(), "--"] }
+    out.append_cloned(argv)
+    out
+}
+
+/// Runs a tool to its end. Only that it does not start, is stopped or takes too long is a failure here.
+pub fn run_tool(argv: Vec<str>, input: Option<str>, quiet: bool) -> machine.Outcome needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let program = argv[0].clone()
+    let stdin: Option<Vec<u8>> = if input is .Some(t) { .Some(std.bytes.of_str(t)) } else { .None }
+    let spec = machine.Spec { program: program.clone(), args: argv.slice(1, argv.len()), stdin, timeout_ms: TOOL_MS, src: "sal.tool", silent: quiet }
+    let ran = provide { ToolReport.Lines(quiet) } { try machine.run(spec) }
+    match ran {
+        .Err(t) => fail if t.code == machine.Code.ToolMissing { machine.internal(MISSING) } else { t.clone() },
+        .Ok(o) => {
+            if !o.cancelled && !o.timed_out { return o.clone() }
+            // What `sudo` started is of root: our own SIGKILL does not reach it, and `sudo` cannot pass that on.
+            if program == "sudo" && o.signal == .Some(machine.SIGKILL) { let _ = probe(["sudo", "-n", "kill", "-KILL", "--", "-${o.pid}"]) }
+            fail if o.cancelled { machine.trouble(.Cancelled, "$program stopped: cancelled") } else { machine.trouble(.Timeout, "$program stopped: ran past its time limit") }
+        }
+    }
+}
+
+/// Asks something, and shows nothing of it. `.None`: it did not run.
+pub fn probe(argv: Vec<str>) -> Option<machine.Outcome> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    match try run_tool(argv, .None, true) { .Ok(o) => .Some(o.clone()), .Err(_) => .None }
+}
+pub fn probe_ok(argv: Vec<str>) -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { if probe(argv) is .Some(o) { is_good(o) } else { false } }
+/// What it printed, also when it failed.
+pub fn probe_text(argv: Vec<str>) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { if probe(argv) is .Some(o) { o.stdout() } else { "" } }
+
+pub fn is_good(o: machine.Outcome) -> bool { o.code == .Some(0i32) }
+
+pub fn how_it_ended(o: machine.Outcome) -> str { if o.code is .Some(c) { "exit status: $c" } else { "signal: ${o.signal ?? 0}" } }
+
+pub fn as_root(argv: Vec<str>) -> machine.Outcome needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { run_tool(rooted(argv, is_root()), .None, false)? }
+
+/// Whether it went well as root; that it could not run counts as no.
+pub fn root_ok(argv: Vec<str>) -> bool needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { match try as_root(argv) { .Ok(o) => is_good(o), .Err(_) => false } }
+pub fn root_text(argv: Vec<str>) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { match try as_root(argv) { .Ok(o) => o.stdout(), .Err(_) => "" } }
+
+/// A step without which the rest makes no sense. `what` names it in the error.
+pub fn must(what: str, argv: Vec<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = as_root(argv) catch { t => fail at(t, what) }
+    if !is_good(o) { fail machine.internal("$what failed") }
+}
+
+/// A step that may fail: the work goes on, and the log says so.
+pub fn best(argv: Vec<str>) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    match try as_root(argv) {
+        .Ok(o) => if !is_good(o) { warn("${argv[0]} exited with ${how_it_ended(o)}; continuing") },
+        .Err(t) => warn("${argv[0]} could not run: ${t.message}; continuing"),
+    }
+}
+
+priv fn person(name: str, argv: Vec<str>) -> Vec<str> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if !is_root() { return as_person(name, "", "", argv, false) }
+    as_person(name, probe_text(["id", "-u", name.clone()]).trim(), probe_text(["id", "-g", name.clone()]).trim(), argv, true)
+}
+
+/// As the account itself: a link that it put in its home then reaches only what it could change anyway.
+pub fn as_user(name: str, what: str, argv: Vec<str>, quiet: bool) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = run_tool(person(name, argv), .None, quiet) catch { t => fail at(t, what) }
+    if !is_good(o) { fail machine.internal("$what failed: ${o.stderr().trim()}") }
+    o.stdout()
+}
+
+/// Writes with `tee`, which prints all that it writes: so nothing of it goes to the log.
+priv fn write_with(argv: Vec<str>, text: str, what: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = run_tool(argv, .Some(text.clone()), true) catch { t => fail at(t, what) }
+    if !is_good(o) { fail machine.internal("$what failed: ${o.stderr().trim()}") }
+}
+pub fn write_as_root(path: str, text: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { write_with(rooted(write_file(path, false), is_root()), text, "sudo tee $path")? }
+pub fn write_as_user(name: str, path: str, text: str, append: bool) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { write_with(person(name, write_file(path, append)), text, "tee $path as $name")? }
+
+/// Whether we see it there. What lies in a folder that we may not enter is not there for us.
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(_) }
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } { match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(s) => s.kind is .Dir, .Err(_) => false } }

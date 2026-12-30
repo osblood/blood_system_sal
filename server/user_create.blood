@@ -1,0 +1,105 @@
+/// Makes an account in which a Hero can live: the account, its shell, its rights, its password, its keys, and when asked a
+/// network of its own. All that can be refused is refused before the account is there. What fails after that leaves the
+/// account behind and says so: to remove it here could remove one that was there before.
+namespace sal.user
+
+priv const PASSWORD: u64 = 32
+
+pub fn make_user(r: HeroUserCreateInput, again: bool) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random } fails { machine.Trouble } {
+    let name = r.name.clone()
+    check_limits(r.memory, r.cpu)?
+    if name == "root" { fail machine.internal("cannot create user 'root'") }
+    check_name(name)?
+    refuse_unmanaged(name)?
+    // `.Some(.Some(card))`: the network announces the address there. `.Some(.None)`: a daemon here gives it.
+    let way: Option<Option<str>> = .None
+    if r.mycelium { way = .Some(way_to_address(OVERLAY)?) }
+    if again || r.reset {
+        if exists(name) || is_there(home_of(name)) {
+            say("--reset: deleting existing $name before recreating")
+            remove_user(name)?
+            say("")
+        } else { say("--reset: no existing $name — nothing to delete") }
+    }
+    let old = exists(name)
+    say("\nSetting up user '$name' with home ${home_of(name)}")
+    if old {
+        say("  User already exists — updating shell")
+        must("usermod", set_shell(name))?
+    } else {
+        must("useradd", add_account(name))?
+        say("  User created")
+    }
+    furnish(r, old, way) catch { t => { if !old { say_half_made(name) }; fail t } }
+    set_limits(name, r.memory, r.cpu)?
+}
+
+priv fn say_half_made(name: str) needs { machine.Report } {
+    say("")
+    say("  ── Incomplete: user '$name' still exists ──")
+    say("  Provisioning failed after the account was created, and nothing was rolled back.")
+    say("  Remove it with        : lab user delete $name")
+    say("  Or retry from scratch : lab user create $name --reset")
+}
+
+/// All that comes after the account itself.
+priv fn furnish(r: HeroUserCreateInput, old: bool, way: Option<Option<str>>) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random } fails { machine.Trouble } {
+    let (name, home) = (r.name.clone(), home_of(r.name))
+    if !root_ok(can_run(LOGIN_SHELL)) { fail machine.internal("login shell $LOGIN_SHELL is missing or not executable on this host — install it (e.g. `apt-get install -y bash` / `pacman -S bash`) before provisioning users.") }
+    // Never in a home that was there: a user can have put a link in it to a file of somebody else.
+    if !old { must("chown homedir", own_home(name))?; say("  Ownership set to $name") }
+    let net: Option<UserNet> = .None
+    if way is .Some(card) { net = .Some(connect(name, card)?) }
+    let text = profile(if net is .Some(n) { net_variables(n) } else { [] })
+    write_as_user(name, "$home/.profile", text, false)?
+    write_as_user(name, "$home/.bashrc", text, false)?
+    say("  Bash profile configured")
+    if r.sudo {
+        write_as_root(sudo_file(name), sudo_rule(name))?
+        must("chmod sudoers", set_mode("0440", sudo_file(name)))?
+        say("  Sudo: passwordless")
+    } else { remove_sudo(name); say("  Sudo: no") }
+    if r.password is .Some(p) { set_password(name, p)?; say("  Password: set") }
+    else if old { say("  Password: unchanged") }
+    else { set_password(name, new_password()?)?; say("  Password: random (discarded — login via SSH key)") }
+    open_ssh(r) catch { t => fail at(t, "provisioning SSH access") }
+    say("\nDone. User '$name' is ready.")
+    say("  Home:   $home")
+    say("  Shell:  $LOGIN_SHELL")
+    if net is .Some(n) { say_net(name, n) }
+}
+
+priv fn connect(name: str, card: Option<str>) -> UserNet needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let n = match card {
+        .Some(c) => net_by_announcement(name, c) catch { t => fail at(t, "provisioning mycelium namespace (ra/SLAAC mode)") },
+        .None => net_by_daemon(name, OVERLAY) catch { t => fail at(t, "provisioning mycelium namespace") },
+    }
+    say("  User address (mycelium, ${n.mode} mode): ${n.address}")
+    say("")
+    n
+}
+
+/// What its shells know of the network.
+pub fn net_variables(n: UserNet) -> Vec<str> { ["export MYCELIUM_BRIDGE=\"${n.bridge}\"", "export MYCELIUM_IP=\"${n.address}\"", "export MYCELIUM_NETNS=\"${n.netns}\"", "export MYCELIUM_MODE=\"${n.mode}\""] }
+
+priv fn say_net(name: str, n: UserNet) needs { machine.Report } {
+    say("")
+    say("  ── Mycelium address for $name (${n.mode} mode) ──")
+    say("  Namespace : ${n.netns}")
+    say(if n.gateway == "" { "  Uplink    : ${n.bridge}  (SLAAC — no gateway to manage)" } else { "  Bridge    : ${n.bridge}  gateway: ${n.gateway}/64" })
+    say("  Address   : ${n.address}    ← user-facing mycelium IPv6")
+    say("  Config    : MYCELIUM_* in this user's settings (hero_router)")
+}
+
+/// Through the input of the tool: arguments can be seen by everybody on the machine.
+priv fn set_password(name: str, password: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let line = password_line(name, password)?
+    let o = run_tool(rooted(["chpasswd"], is_root()), .Some("$line\n"), false) catch { t => fail at(t, "sudo chpasswd") }
+    if !is_good(o) { fail machine.internal("chpasswd failed for $name: ${how_it_ended(o)}") }
+}
+
+pub fn new_password() -> str needs { std.sys.Random } fails { machine.Trouble } {
+    let out = ""
+    while out.len() < PASSWORD { out.push(letters_of(std.sys.Random.bytes(64) catch { _ => fail machine.internal("OS CSPRNG unavailable") }, PASSWORD - out.len())) }
+    out
+}

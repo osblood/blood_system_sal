@@ -1,0 +1,110 @@
+namespace sal.install
+
+priv const DROP: str = "0407216fc9b9260c35f5f402451e4fb7c867b6c4e6b1d0cc"
+
+test "a name without an owner is tried with ours" {
+    assert candidates("lhumina_code/hero_proc.git") == ["lhumina_code/hero_proc"]
+    assert candidates(" hero_proc ") == ["lhumina_code/hero_proc", "geomind_code/hero_proc"]
+    assert (channel_of(.None), channel_of(.Some(" main ")), channel_of(.Some(""))) == ("development", "main", "development")
+    assert with_other_owners("old/x") == ["old/x", "lhumina_code/x", "geomind_code/x"]
+}
+
+test "the core is not moved" {
+    assert (try repo_of(" .git")) is .Err(_)
+    assert is_core("lhumina_code/hero_router.git")
+    assert !is_core("hero_routers")
+    let t = try repo_of("lhumina_code/hero_lab")
+    if t is .Err(e) { assert e.message == "hero_lab is a core repo (hero_lab, hero_proc, hero_router, hero_reflex, hero_system_sal): the service does not move, check or remove it; `lab service hero_lab update` does" } else { assert false }
+}
+
+test "the farm in the setting" {
+    let k = "BB3565be4ef4cf5e26bdc22830e0bb2428e276a94eb67aed743c21da6ae8d120"
+    assert first_key(" , $k ,$k")? == k.lower()
+    for bad in ["", "n14", "$k,abc"] { assert (try first_key(bad)) is .Err(_) }
+}
+
+test "which build serves a platform" {
+    let answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[{\"sid\":\"d\",\"state\":\"done\",\"tags\":[\"x/latest-development\"],\"request\":{\"repo\":\"o/x\",\"commit\":\"c1\",\"profile\":\"debug\",\"n\":1},\"install_reports\":[{\"platform\":\"p\",\"drop\":\" d1 \"},{\"platform\":\"q\",\"drop\":\"\"}]},{\"sid\":\"r\",\"tags\":[\"latest-development\"],\"request\":{\"repo\":\"o/x\",\"commit\":\"c2\",\"profile\":\"release\"},\"install_reports\":[{\"platform\":\"p\",\"drop\":\"d2\"}]},{\"sid\":\"other\",\"tags\":[\"latest-development\"],\"request\":{\"repo\":\"o/y\"}}]}"
+    let all = builds_in(answer)?
+    assert all.len() == 3
+    assert serving(all, "o/x", "latest-development", ["p", "q"]) == [Offer { sid: "r", repo: "o/x", commit: "c2", platform: "p", report: "d2" }]
+    assert serving([all[0].clone()], "o/x", "latest-development", ["p"])[0].sid == "d"
+    if (try builds_in("{\"error\":{\"code\":-1,\"message\":\"no\"}}")) is .Err(t) { assert t.message == "hero_build_master build.build_lookup on the farm: no" } else { assert false }
+}
+
+test "the policy has a setting of its own" {
+    assert policy_key("lhumina_code/hero_router") == "HERO_ROUTER_UPDATE"
+    assert available_key("hero_router") == "HERO_ROUTER_UPDATE_AVAILABLE"
+    assert (policy_in(""), policy_in(" Manual "), policy_in("weekly")) == (UpdatePolicy.Auto, UpdatePolicy.Manual, UpdatePolicy.Auto)
+}
+
+test "a record and a report of the same build" {
+    let rec = record_in("owner = \"o\"\nrepo = \"x\"\nreport = \"o__x/1\"\nreport_drop = \"\"\ncommit = \"abc\"\ninstalled_at = \"2026-12-28T13:37:43+00:00\"\n[[files]]\nname = \"x_server\"\nkind = \"bin\"\ndrop = \"p1\"\nsha256 = \"s\"\npath = \"/b/x\"\n") ?? Record {}
+    assert rec.full() == "o/x"
+    let text = "id = \"o__x/1\"\nplatform = \"linux\"\nbuild_nr = 0\nmanifest = \"[[services]]\\n[[services.binaries]]\\nname = 'x_server'\\n[[services.binaries]]\\nname = 'x_cli'\\n\"\n[source]\nrepo = \"o/x\"\ncommit = \"abc\"\n[[files]]\nname = \"x_server\"\nkind = \"bin\"\ndrop = \"\"\npacked = \"p1\"\n"
+    let r = report_in(text, DROP, "linux")?
+    assert is_same(rec, r, DROP)
+    assert !is_same(Record { commit: "other", ..rec.clone() }, r, DROP)
+    assert is_same(Record { commit: "other", report_drop: DROP.clone(), ..rec.clone() }, r, DROP)
+    assert promised(r.manifest) == ["x_server", "x_cli"]
+    if (try report_in(text, DROP, "mac")) is .Err(t) { assert t.message == "build report $DROP is for linux, this host runs mac" } else { assert false }
+}
+
+test "what is not a whole program" {
+    assert flaw_of([]) == "the file is empty"
+    assert flaw_of(std.bytes.of_str("<html>").view_of()) == "not an executable (no ELF, Mach-O, PE or #! header)"
+    assert flaw_of(std.bytes.of_str("#!/bin/sh\n").view_of()) == ""
+    let elf: Vec<u8> = Vec.filled(64, 0)
+    let head: [u8; 6] = [0x7f, 'E', 'L', 'F', 2, 1]
+    for i in 0..6u64 { elf[i] = head[i] }
+    assert flaw_of(elf.view_of()) == "ELF: missing section headers"
+    elf[0x28] = 64
+    elf[0x3a] = 64
+    elf[0x3c] = 1
+    assert flaw_of(elf.view_of()) == "ELF: missing section headers: they end at 128, the file has 64 bytes (truncated)"
+    let whole = elf.clone()
+    for _ in 0..64u64 { whole.push(0) }
+    assert flaw_of(whole.view_of()) == ""
+}
+
+test "a packed file is one frame that names its size" {
+    if (try size_in(std.bytes.of_str("abcdef").view_of())) is .Err(t) { assert t.message == "not a packed file: it is not a zstd frame" } else { assert false }
+    if (try unpack([1, 2, 3], DROP)) is .Err(t) { assert t.message.starts_with("the packed file hashes to ") } else { assert false }
+}
+
+test "a program out of an archive" {
+    let w = tar.Writer.new()
+    let plain: Vec<u8> = []
+    w.write_entry(tar.Header.file("sccache-v1/README", 2), std.bytes.of_str("no").view_of(), mut plain)?
+    w.write_entry(tar.Header.file("sccache-v1/sccache", 4), std.bytes.of_str("prog").view_of(), mut plain)?
+    tar.Writer.finish(move w, mut plain)?
+    let packed = std.compress.gzip.compress(plain.view_of())
+    assert std.text.from_utf8_lossy(from_archive(packed, "sccache", "a")?.view_of()) == "prog"
+    if (try from_archive(packed, "dx", "a")) is .Err(t) { assert t.message == "a: holds no dx" } else { assert false }
+}
+
+test "headers of the last answer, and a checksum" {
+    let h = headers_in("HTTP/1.1 302 Found\r\nX-Hero-Drop: old\r\n\r\nHTTP/2 200\r\nX-Hero-Commit: abc\r\n\r\nx-status: 200\n")
+    assert (h.lookup("x-hero-commit"), h.lookup("x-hero-drop"), h.lookup("x-status")) == (.Some("abc"), .None, .Some("200"))
+    let sum = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+    assert checksum_in("$sum  rustup-init\n") == sum.lower()
+    assert checksum_in("<html>") == ""
+}
+
+test "a place for a program is checked" {
+    let r = ReleasePlaceReq { repo: "lhumina_code/hero_lab", binary: "lab", dest_dir: "/usr/local/bin/" }
+    let w = wish_of(r)?
+    assert (w.owner.clone(), w.name.clone(), w.dest.clone(), w.channel.clone()) == ("lhumina_code", "hero_lab", "/usr/local/bin", "development")
+    assert wish_of(ReleasePlaceReq { dest_dir: "/", ..r.clone() })?.dest == "/"
+    for (repo, binary, dest) in [("hero_lab", "lab", "/usr/local/bin"), ("o/r", "../x", "/usr/local/bin"), ("o/r", "lab", "usr/local/bin"), ("o/r", "lab", "/usr/../etc"), ("o/r", "lab", "/tmp/a b"), ("o/r", "lab", "/x';rm -rf /;'"), ("o/r", "-lab", "/usr/local/bin")] {
+        assert (try wish_of(ReleasePlaceReq { repo: repo.clone(), binary: binary.clone(), dest_dir: dest.clone() })) is .Err(_)
+    }
+    let s = finish_script(w, "/usr/local/bin/.lab.new", ".up", "ab")
+    assert s.starts_with("set -u\nD='/usr/local/bin'; B='lab'; NEW='/usr/local/bin/.lab.new'; SRC='.up'; WANT='ab'\nSUDO=\"\"\n")
+    assert s.ends_with("echo \"PLACED=$$D/$$B\"\n")
+    assert finish_failed(w, "h", .Some(21), "x").code == machine.Code.Forbidden
+}
+
+test "the steps to Rust" { assert rust_steps("x86_64")[3] == ["target", "add", "--toolchain", "1.99", "x86_64-unknown-linux-musl"] }
+
+test "the calls to hero_router have the ids of the interface" { for (_, _, id) in sal.secrets.IDS { assert id.len() == 16 } }

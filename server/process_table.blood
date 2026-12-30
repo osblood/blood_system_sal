@@ -1,0 +1,159 @@
+/// The table of processes, from /proc. Threads of the kernel are left out: nobody can do anything with them.
+namespace sal.process
+
+/// A process as it was seen, and what tells it from a later one with the same number.
+pub struct Row { pub info: ProcessInfo, pub began: u64, pub ticks: u64 }
+/// Of the last time that somebody looked: from which its use of the processors follows.
+@derive(Copy) pub struct Before { pub began: u64, pub ticks: u64, pub at_ms: u64 }
+
+pub fn state_of(letter: str) -> ProcState { match letter { "R" => .Running, "S" | "D" => .Sleeping, "T" | "t" => .Stopped, "Z" | "X" | "x" => .Zombie, "I" => .Idle, _ => .Unknown } }
+
+/// The words behind the name in /proc/<pid>/stat, and the name. The name can hold blanks and brackets.
+priv fn split_stat(line: str) -> Option<(str, Vec<str>)> {
+    let from = line.find("(") catch { _ => return .None }
+    let to = line.rfind(")") catch { _ => return .None }
+    if to <= from { return .None }
+    let f = std.text.split_whitespace(line[to + 1..line.len()])
+    if f.len() < 22 { .None } else { .Some((line[from + 1..to].clone(), f)) }
+}
+
+/// What the texts of /proc say of one process. None: it is gone, or a thread of the kernel.
+pub fn row_of(pid: u32, stat: str, status: str, cmdline: str, boot: i64) -> Option<Row> {
+    let .Some((name, f)) = split_stat(stat) else { return .None }
+    let n = [std.num.parse_u64(x) ?? 0 for x in f]
+    if n[6] & 0x200000 != 0 { return .None }
+    let cmd = cmdline.split("\0")
+    if cmd.len() > 0 && cmd[cmd.len() - 1] == "" { let _: Option<str> = try cmd.pop() }
+    let info = ProcessInfo {
+        pid, ppid: if n[1] == 0 { .None } else { .Some(n[1].to_u32()) }, name, cmd, uid: try std.num.parse_u32(field_in(status, "Uid:")), state: state_of(f[0]),
+        started_at: rpcbin.Time { secs: boot + (n[19] / 100).to_i64() }, rss_bytes: n[21] * 4096, virt_bytes: n[20], threads: .Some(n[17].to_u32()),
+    }
+    .Some(Row { info, began: n[19], ticks: n[11] + n[12] })
+}
+
+/// The first word behind a name at the start of a line.
+priv fn field_in(text: str, name: str) -> str {
+    for l in text.lines() { if l.starts_with(name) { let w = std.text.split_whitespace(l[name.len()..l.len()]); return if w.is_empty() { "" } else { w[0].clone() } } }
+    ""
+}
+/// When the machine started, in seconds since 1970.
+priv fn boot_time() -> i64 needs { std.sys.Fs } { std.num.parse_i64(field_in(text_at("/proc/stat"), "btime")) ?? 0 }
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) catch { _ => return "" }) }
+
+priv fn read_row(pid: u32, names: machine.Names, boot: i64) -> Option<Row> needs { std.sys.Fs } {
+    let stat = text_at("/proc/$pid/stat")
+    let .Some(found) = row_of(pid, stat, text_at("/proc/$pid/status"), text_at("/proc/$pid/cmdline"), boot) else { return .None }
+    let r = found.clone()
+    r.info.exe = try std.sys.Fs.read_link("/proc/$pid/exe")
+    r.info.cwd = try std.sys.Fs.read_link("/proc/$pid/cwd")
+    if r.info.uid is .Some(u) { r.info.user = names.users.lookup(u) }
+    .Some(r)
+}
+
+/// 100 is one processor. Since the time before; the first time there is nothing to compare with.
+pub fn cpu_since(old: Option<Before>, r: Row, at_ms: u64) -> f32 {
+    let .Some(b) = old else { return 0.0 }
+    if b.began != r.began || r.ticks <= b.ticks || at_ms <= b.at_ms { return 0.0 }
+    // A tick is 10 ms.
+    ((r.ticks - b.ticks).to_f64() * 1000.0 / (at_ms - b.at_ms).to_f64()).to_f32()
+}
+
+priv fn pids() -> Vec<u32> needs { std.sys.Fs } {
+    let out: Vec<u32> = []
+    for e in std.sys.Fs.list("/proc") catch { _ => return out } { out.push(std.num.parse_u32(e.name) catch { _ => continue }) }
+    out.sort()
+    out
+}
+
+/// All processes, by their number. Without their use of the processors.
+pub fn all_rows() -> Vec<Row> needs { std.sys.Fs } {
+    let (names, boot) = (machine.read_names(), boot_time())
+    let out: Vec<Row> = []
+    for p in pids() { if read_row(p, names, boot) is .Some(r) { out.push(r.clone()) } }
+    out
+}
+pub fn infos() -> Vec<ProcessInfo> needs { std.sys.Fs } { [r.info.clone() for r in all_rows()] }
+
+/// Puts in their use of the processors, and remembers them for the next time.
+priv fn with_cpu(move rows: Vec<Row>, all: bool) -> Vec<ProcessInfo> needs { sal.engine.Engine, std.sys.Clock } {
+    let out: Vec<ProcessInfo> = []
+    let at_ms = std.sys.Clock.now() / 1000000
+    sal.engine.Engine.watched() { mut w =>
+        let kept: Map<u32, Before> = if all { Map.new() } else { w.processes.clone() }
+        for r in rows {
+            let i = r.info.clone()
+            i.cpu_percent = cpu_since(w.processes.lookup(i.pid), r, at_ms)
+            kept.insert(i.pid, Before { began: r.began, ticks: r.ticks, at_ms })
+            out.push(i)
+        }
+        w.processes = kept
+    }
+    out
+}
+
+pub fn one(pid: u32) -> ProcessInfo needs { sal.engine.Engine, std.sys.Fs, std.sys.Clock } fails { machine.Trouble } {
+    let .Some(r) = read_row(pid, machine.read_names(), boot_time()) else { fail machine.missing("no process $pid") }
+    with_cpu([r.clone()], false)[0].clone()
+}
+
+/// Those that fit the filter.
+pub fn chosen(all: Vec<ProcessInfo>, f: ProcessFilter) -> Vec<ProcessInfo> fails { machine.Trouble } {
+    let name: Option<regex.Matcher> = if f.name_regex is .Some(r) { .Some(machine.compile_regex(r, false)?) } else { .None }
+    let cmd: Option<regex.Matcher> = if f.cmd_regex is .Some(r) { .Some(machine.compile_regex(r, false)?) } else { .None }
+    let pids = f.pids.clone() ?? []
+    let out: Vec<ProcessInfo> = []
+    for p in all {
+        if name is .Some(m) && !machine.has_match(m, p.name) { continue }
+        if cmd is .Some(m) && !machine.has_match(m, std.text.join(p.cmd, " ")) { continue }
+        if f.user is .Some(u) && p.user != .Some(u.clone()) { continue }
+        if f.parent_pid is .Some(n) && p.ppid != .Some(n) { continue }
+        if !pids.is_empty() && !pids.contains(p.pid) { continue }
+        out.push(p.clone())
+    }
+    match f.sort ?? ProcSort.Pid {
+        .Cpu => out.sort_by { a, b => if a.cpu_percent > b.cpu_percent { .Less } else if a.cpu_percent < b.cpu_percent { .Greater } else { a.pid.cmp(b.pid) } },
+        .Memory => out.sort_by { a, b => b.rss_bytes.cmp(a.rss_bytes) },
+        .Pid => out.sort_by { a, b => a.pid.cmp(b.pid) },
+        .Started => out.sort_by { a, b => b.started_at.secs.cmp(a.started_at.secs) },
+    }
+    out.slice(0, std.num.min(out.len(), std.num.clamp((f.limit ?? 500).to_u64(), 1, 100000)))
+}
+
+pub fn listed(f: ProcessFilter) -> Vec<ProcessInfo> needs { sal.engine.Engine, std.sys.Fs, std.sys.Clock } fails { machine.Trouble } { chosen(with_cpu(all_rows(), true), f)? }
+
+/// Parents before their children. `root` None: all.
+pub fn tree_of(all: Vec<ProcessInfo>, root: Option<u32>) -> Vec<ProcessNode> fails { machine.Trouble } {
+    let (at, below): (Map<u32, u64>, Map<u32, Vec<u32>>) = (Map.new(), Map.new())
+    for i in 0..all.len() { at.insert(all[i].pid, i) }
+    for p in all { if p.ppid is .Some(up) { let v = below.lookup(up) ?? []; v.push(p.pid); below.insert(up, v) } }
+    let waiting: Vec<u32> = []
+    if root is .Some(r) {
+        if !at.contains(r) { fail machine.missing("no process $r") }
+        waiting.push(r)
+    } else {
+        for p in all { let known = if p.ppid is .Some(up) { at.contains(up) } else { false }; if !known { waiting.push(p.pid) } }
+        waiting.reverse()
+    }
+    let seen: Set<u32> = Set.new()
+    let out: Vec<ProcessNode> = []
+    while !waiting.is_empty() {
+        let p = waiting.pop() ?? 0
+        if !seen.insert(p) { continue }
+        let kids = below.lookup(p) ?? []
+        kids.sort()
+        out.push(ProcessNode { info: all[at.lookup(p) ?? 0].clone(), children: kids.clone() })
+        kids.reverse()
+        for k in kids { waiting.push(k) }
+    }
+    out
+}
+
+/// The process, and with `tree` all below it, the deepest first.
+pub fn targets_in(all: Vec<ProcessInfo>, pid: u32, tree: bool) -> Vec<u32> {
+    if !tree { return [pid] }
+    let nodes = tree_of(all, .Some(pid)) catch { _ => return [pid] }
+    let out = [n.info.pid for n in nodes]
+    out.reverse()
+    out
+}

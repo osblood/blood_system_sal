@@ -1,16 +1,50 @@
-/// What the domain `process` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The processes of the machine and their sockets.
 namespace sal.process
 
-pub layer ProcessApi.Live: ProcessApi {
-    fn process_list(filter: ProcessFilter) -> std.Vec<ProcessInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_list")? }
-    fn process_get(pid: u32) -> ProcessInfo fails { rpcbin.Fault } { rpcbin.not_made("process_get")? }
-    fn process_tree(pid: std.Option<u32>) -> std.Vec<ProcessNode> fails { rpcbin.Fault } { rpcbin.not_made("process_tree")? }
-    fn process_signal(req: SignalInput) -> std.Vec<u32> fails { rpcbin.Fault } { rpcbin.not_made("process_signal")? }
-    fn process_kill(req: KillInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("process_kill")? }
-    fn process_kill_result(op_id: str) -> KillResult fails { rpcbin.Fault } { rpcbin.not_made("process_kill_result")? }
-    fn process_wait_exit(req: WaitExitInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("process_wait_exit")? }
-    fn process_wait_exit_result(op_id: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("process_wait_exit_result")? }
-    fn process_sockets(pid: u32) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_sockets")? }
-    fn process_by_port(port: u32) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_by_port")? }
-    fn process_by_socket(path: str) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { rpcbin.not_made("process_by_socket")? }
+/// Anything else would be a group of processes, or all of them.
+priv fn real(pid: u32) -> u32 fails { rpcbin.Fault } { if pid == 0 || pid > MOST_PID { fail sal.engine.fault(machine.invalid("bad pid $pid")) }; pid }
+priv fn guard(pid: u32) needs { std.sys.Fs } fails { rpcbin.Fault } { check_targets(infos(), [pid]) catch { t => fail sal.engine.fault(t) } }
+
+pub layer ProcessApi.Live: ProcessApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    fn process_list(filter: ProcessFilter) -> std.Vec<ProcessInfo> fails { rpcbin.Fault } { listed(filter) catch { t => fail sal.engine.fault(t) } }
+    fn process_get(pid: u32) -> ProcessInfo fails { rpcbin.Fault } { let p = real(pid)?; one(p) catch { t => fail sal.engine.fault(t) } }
+    fn process_tree(pid: std.Option<u32>) -> std.Vec<ProcessNode> fails { rpcbin.Fault } {
+        if pid is .Some(p) { let _ = real(p)? }
+        let all = listed(ProcessFilter { limit: .Some(100000) }) catch { t => fail sal.engine.fault(t) }
+        tree_of(all, pid) catch { t => fail sal.engine.fault(t) }
+    }
+    fn process_signal(req: SignalInput) -> std.Vec<u32> fails { rpcbin.Fault } {
+        let pid = real(req.pid)?
+        let done = signal(pid, sal.cmd.number_of(req.signal), req.tree) catch { t => fail sal.engine.fault(t) }
+        sal.engine.tell(.Notice, "sal.process", "signal ${sal.cmd.number_of(req.signal)} to $done caller=${sal.engine.caller()}", sal.engine.trail())
+        done
+    }
+    fn process_kill(req: KillInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        if req.pid.is_some() == req.name_regex.is_some() { fail sal.engine.fault(machine.invalid("set exactly one of pid / name_regex")) }
+        // One by its number is looked at now, for a quick answer. All are, when it runs.
+        if req.pid is .Some(p) { guard(real(p)?)? }
+        let name = req.name_regex.clone() ?? ""
+        if req.name_regex is .Some(r) { let _ = machine.compile_regex(r, false) catch { t => fail sal.engine.fault(t) } }
+        let grace_ms = req.grace_ms ?? sal.engine.setting("exec.kill_grace_ms")
+        sal.engine.submit(sal.engine.Order {
+            kind: "process.process_kill", title: if req.pid is .Some(p) { "kill $p" } else { "kill /$name/" }, options: req.op.clone(),
+            work: .Process(ProcessWork.Kill { pid: req.pid, name, tree: req.tree, grace_ms }),
+        })
+    }
+    fn process_kill_result(op_id: str) -> KillResult fails { rpcbin.Fault } { sal.engine.result<KillResult>(op_id, "process.process_kill")? }
+    fn process_wait_exit(req: WaitExitInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let pid = real(req.pid)?
+        sal.engine.submit(sal.engine.Order {
+            kind: "process.process_wait_exit", title: "wait for $pid to exit", options: req.op.clone(), work: .Process(ProcessWork.WaitExit { pid, ms: std.num.min(req.timeout_ms, 86400000) }),
+        })
+    }
+    fn process_wait_exit_result(op_id: str) -> bool fails { rpcbin.Fault } { sal.engine.result<bool>(op_id, "process.process_wait_exit")? }
+    fn process_sockets(pid: u32) -> std.Vec<SocketInfo> fails { rpcbin.Fault } { sockets(.Some(real(pid)?)) }
+    fn process_by_port(port: u32) -> std.Vec<SocketInfo> fails { rpcbin.Fault } {
+        [s.clone() for s in sockets(.None) if !(s.proto is .Unix) && (port_of(s.local) == .Some(port) || port_of(s.remote ?? "") == .Some(port))]
+    }
+    fn process_by_socket(path: str) -> std.Vec<SocketInfo> fails { rpcbin.Fault } {
+        let real_path = sal.engine.path(path, .Read)?
+        [s.clone() for s in sockets(.None) if s.proto is .Unix && (s.local == real_path || s.local == path)]
+    }
 }

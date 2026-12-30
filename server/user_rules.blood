@@ -1,0 +1,202 @@
+/// Which accounts are ours, and what a name, a limit and a password may be. Only text comes in here, so all of it is tested
+/// without touching an account.
+namespace sal.user
+
+/// A row of `/etc/passwd`.
+@derive(std.Eq, std.Show)
+pub struct Account { pub name: str, pub uid: u32, pub gid: u32, pub home: str, pub shell: str }
+
+/// The login shell that hosts from before bash still have. It stays known for ever: who has it is a Hero user.
+pub const OLD_SHELL: str = "hero/bin/nu"
+pub const LOGIN_SHELL: str = "/bin/bash"
+priv const LEAST_UID: u32 = 1000
+/// `template` belongs to the image of the machine. It looks like a Hero user, and must never be removed as one.
+priv const RESERVED: Vec<str> = ["root", "template"]
+
+/// As `Debug` of Rust writes a text: it stands in messages that callers know.
+pub fn quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let u: u32 = c
+        match u {
+            0 => out.push("\\0"), 9 => out.push("\\t"), 10 => out.push("\\n"), 13 => out.push("\\r"), 34 => out.push("\\\""), 92 => out.push("\\\\"),
+            _ => if u < 32 || u == 127 { out.push("\\u{${hex_of(u.to_u64())}}") } else { out.push_char(c) },
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// Without leading zeros.
+pub fn hex_of(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let left = n
+    while true {
+        let d = left % 16
+        out = "${digits[d..d + 1]}$out"
+        left = left / 16
+        if left == 0 { return out }
+    }
+    out
+}
+
+/// Only digits, with the `+` that Rust allows before them.
+pub fn whole(s: str) -> Option<u64> {
+    let t = if s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() }
+    if t == "" { return .None }
+    for i in 0..t.len() { if t.byte(i) < '0' || t.byte(i) > '9' { return .None } }
+    let n: Option<u64> = .None
+    try { n = .Some(std.num.parse_u64(t)?) } catch { _ => return .None }
+    n
+}
+
+priv fn small(s: str) -> Option<u32> { if whole(s) is .Some(n) && n <= 4294967295 { .Some(n.to_u32()) } else { .None } }
+
+/// What `useradd` takes as a name.
+pub fn check_name(name: str) fails { machine.Trouble } {
+    let ok = name != "" && name.len() <= 32
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || c == '_'
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '-')) { ok = false }
+    }
+    if !ok { fail machine.invalid("invalid user name ${quoted(name)}: lowercase letters, digits, '_' and '-', starting with a letter") }
+}
+
+/// A row with a number that is one. Remarks and short rows are none.
+pub fn account_of(line: str) -> Option<Account> {
+    let row = std.text.trim_end(line)
+    if row == "" || row.starts_with("#") { return .None }
+    let f = row.split(":")
+    if f.len() < 7 { return .None }
+    let .Some(uid) = small(f[2]) else { return .None }
+    .Some(Account { name: f[0].clone(), uid, gid: small(f[3]) ?? 0, home: f[5].clone(), shell: f[6].clone() })
+}
+
+pub fn accounts_in(passwd: str) -> Vec<Account> {
+    let out: Vec<Account> = []
+    for l in passwd.lines() { if account_of(l) is .Some(a) { out.push(a) } }
+    out
+}
+
+/// The accounts of people: what `user_list` shows.
+pub fn people_in(passwd: str) -> Vec<Account> { [a.clone() for a in accounts_in(passwd) if a.uid >= LEAST_UID && a.name != "nobody"] }
+
+/// `name:x:gid:a,b`, each name once: a directory service can give a group twice.
+pub fn groups_in(text: str) -> Vec<OsGroup> {
+    let out: Vec<OsGroup> = []
+    let seen: Set<str> = Set.new()
+    for l in text.lines() {
+        let f = l.split(":")
+        if f.len() < 4 { continue }
+        let .Some(gid) = small(f[2]) else { continue }
+        if !seen.insert(f[0].clone()) { continue }
+        out.push(OsGroup { name: f[0].clone(), gid, members: [m.clone() for m in f[3].split(",") if m != ""] })
+    }
+    out
+}
+
+pub fn os_user(a: Account, groups: Vec<OsGroup>) -> OsUser {
+    let names: Vec<str> = []
+    for g in groups { if g.gid == a.gid || g.members.contains(a.name) { names.push(g.name.clone()) } }
+    names.sort()
+    names.dedup()
+    OsUser { name: a.name.clone(), uid: a.uid, gid: a.gid, home: a.home.clone(), shell: a.shell.clone(), groups: names }
+}
+
+pub fn os_users(passwd: str, groups: Vec<OsGroup>) -> Vec<OsUser> {
+    let out: Vec<OsUser> = []
+    let seen: Set<str> = Set.new()
+    for a in accounts_in(passwd) { if seen.insert(a.name.clone()) { out.push(os_user(a, groups)) } }
+    out.sort_by() { a, b => if a.uid == b.uid { std.text.cmp(a.name, b.name) } else { a.uid.cmp(b.uid) } }
+    out
+}
+
+/// With the accounts whose first group it is.
+pub fn os_groups(passwd: str, groups: Vec<OsGroup>) -> Vec<OsGroup> {
+    let out: Vec<OsGroup> = []
+    let all = os_users(passwd, [])
+    for g in groups {
+        let members = g.members.clone()
+        for u in all { if u.gid == g.gid && !members.contains(u.name) { members.push(u.name.clone()) } }
+        members.sort()
+        out.push(OsGroup { name: g.name.clone(), gid: g.gid, members })
+    }
+    out.sort_by() { a, b => if a.gid == b.gid { std.text.cmp(a.name, b.name) } else { a.gid.cmp(b.gid) } }
+    out
+}
+
+/// `/home` itself is nobody's home.
+priv fn is_below_home(home: str) -> bool { home.starts_with("/home/") && home.len() > 6 && home.byte(6) != '/' }
+
+/// Whether a Hero lives in this account. The shell of today does not count: anybody has bash. `has_hero`: there is a folder
+/// `hero` in its home.
+pub fn is_hero(a: Account, has_hero: bool) -> bool {
+    !RESERVED.contains(a.name) && a.uid >= LEAST_UID && is_below_home(a.home) && (a.shell.contains(OLD_SHELL) || has_hero)
+}
+
+/// Why this account is not to be changed or removed; "" when it may be. Ours is never touched: to remove it ends this
+/// service, and to write it anew locks its owner out.
+pub fn untouchable(a: Account, own: u32) -> str {
+    if RESERVED.contains(a.name) { "a reserved account" }
+    else if a.uid < LEAST_UID { "a system account (uid below 1000)" }
+    else if a.home != "/home/${a.name}" { "not a Hero account (home is not /home/<name>)" }
+    else if a.uid == own { "the account the SAL runs as" }
+    else { "" }
+}
+
+/// `2G`, `512M`, `1024K`, or bytes.
+pub fn size_of(size: str) -> u64 fails { machine.Trouble } {
+    let bad = machine.internal("cannot parse size '$size': use forms like 2G, 512M, 1024K, or a bare byte count")
+    let s = size.trim().lower()
+    if s == "" { fail bad }
+    let unit: u64 = match s.byte(s.len() - 1) { 'g' => 1073741824, 'm' => 1048576, 'k' => 1024, 'b' => 1, _ => 0 }
+    let .Some(n) = whole(if unit == 0 { s.clone() } else { s[0..s.len() - 1].clone() }) else { fail bad }
+    let times = std.num.max(unit, 1)
+    if n > std.u64.MAX / times { fail bad }
+    n * times
+}
+
+/// Whole percents, and nothing else: it goes into a file that root writes.
+pub fn quota_of(quota: str) -> str fails { machine.Trouble } {
+    let q = quota.trim()
+    if q.ends_with("%") && q.len() <= 8 && !q.starts_with("+") && whole(q[0..q.len() - 1].clone()) is .Some(n) && n > 0 { return "$n%" }
+    fail machine.internal("cpu quota ${quoted(quota)} is not a whole percentage like \"200%\"")
+}
+
+/// Before anything changes, so that a wrong limit never leaves half an account.
+pub fn check_limits(memory: Option<str>, cpu: Option<str>) fails { machine.Trouble } {
+    if given(memory) is .Some(m) { let _ = size_of(m) catch { t => fail machine.invalid("memory: ${t.message}") } }
+    if given(cpu) is .Some(c) { let _ = quota_of(c) catch { t => fail machine.invalid("cpu: ${t.message}") } }
+}
+
+/// An empty text is as if it was not said.
+pub fn given(x: Option<str>) -> Option<str> { if x is .Some(s) && s != "" { .Some(s.clone()) } else { .None } }
+
+/// What is wrong with a login shell; "" when nothing is.
+pub fn shell_fault(shell: str, runs: bool) -> str {
+    if shell.trim() == "" { "no login shell set" }
+    else if shell.contains(OLD_SHELL) { "legacy nushell login shell" }
+    else if !runs { "login shell missing or not executable" }
+    else { "" }
+}
+
+/// The one line that `chpasswd` gets. It takes a pair from every line, so a line end in a password would set that of
+/// somebody else too.
+pub fn password_line(name: str, password: str) -> str fails { machine.Trouble } {
+    check_name(name)?
+    if password.contains("\n") || password.contains("\r") || password.contains(":") { fail machine.internal("password must not contain a newline or ':'") }
+    "$name:$password"
+}
+
+priv const LETTERS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+/// Bytes from here on are left out: with them the first letters would come more often.
+priv const FAIR: u8 = 248
+
+/// Letters from random bytes, at most `most`.
+pub fn letters_of(bytes: Vec<u8>, most: u64) -> str {
+    let out = ""
+    for b in bytes { if b < FAIR && out.len() < most { let i = (b % 62).to_u64(); out.push(LETTERS[i..i + 1]) } }
+    out
+}

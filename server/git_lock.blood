@@ -1,0 +1,148 @@
+/// The lock of a repository. All programs of a Hero that write in one take the same file, with a note beside it that says who
+/// they are: `lab`, the Rust service and this one never write in the same repository at the same time.
+namespace sal.git
+
+/// A lock that a caller keeps between calls. It ends by itself.
+pub struct Held { pub lock: str, pub note: str, pub until_ms: u64, pub fd: i32 }
+
+/// The lock of one call.
+priv struct Guard { priv fd: i32, priv note: str }
+priv fn Guard.end(g: Guard) needs { std.sys.Fs, std.os.Libc } { let _ = try std.sys.Fs.remove(g.note); let_go(g.fd) }
+
+/// So long a call waits for another writer.
+priv const WAIT_MS: u64 = 30000
+priv const LEASE_MS: u64 = 60000
+priv const MOST_MS: u64 = 3600000
+
+/// Who else works here is asked for by this folder: the one that holds the files, or the git folder that was named.
+pub fn Repo.lock_dir(r: Repo) -> str { if r.explicit { r.git_dir.clone() } else { r.root.clone() } }
+
+/// The git folder of `dir`, also when `.git` is a file that names it. `.None`: it has none.
+priv fn git_folder(dir: str) -> Option<str> needs { std.sys.Fs } {
+    if is_dir("$dir/.git") { return .Some("$dir/.git") }
+    for line in (std.sys.Fs.read_text("$dir/.git") ?? "").split("\n") {
+        if !line.trim().starts_with("gitdir:") { continue }
+        let named = line.trim()[7..line.trim().len()].trim()
+        let path = if named.starts_with("/") { named } else { "$dir/$named" }
+        return if is_dir(path) { .Some(path) } else { .None }
+    }
+    .None
+}
+priv fn lock_file(dir: str) -> str needs { std.sys.Fs } { if git_folder(dir) is .Some(g) { "$g/lab-repo.lock" } else { "$dir/.lab-repo.lock" } }
+priv fn note_file(dir: str) -> str needs { std.sys.Fs } { "${git_folder(dir) ?? dir}/lab-lease.json" }
+
+priv fn open_lock(file: str) -> i32 needs { std.os.Libc } fails { machine.Trouble } {
+    std.os.Libc.open(file, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC | std.os.O_CLOEXEC, 0o666u32) catch { e => fail machine.invalid("$file: ${std.os.Errno.message(e)} (os error ${e.code}); try again later") }
+}
+priv fn try_lock(fd: i32) -> bool needs { std.os.Libc } { (try std.os.Libc.flock(fd, std.os.LOCK_EX | std.os.LOCK_NB)) is .Ok(_) }
+/// To close the file is to give the lock back.
+priv fn let_go(fd: i32) needs { std.os.Libc } { std.os.close_quiet(std.os.from_raw(fd)) }
+
+priv fn wait_for(dir: str, wait_ms: u64) -> i32 needs { Tools } fails { machine.Trouble } {
+    let file = lock_file(dir)
+    let fd = open_lock(file)?
+    let begun = std.sys.Clock.now() / 1000000
+    while true {
+        if try_lock(fd) { return fd }
+        if std.sys.Clock.now() / 1000000 - begun >= wait_ms || machine.Report.is_cancelled() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let_go(fd)
+    machine.go_on()?
+    fail machine.invalid("$dir is locked: ${read_note(dir) ?? "another writer holds it"}; try again later")
+}
+
+/// Runs `f` while nobody else writes in the repository. With a lease the lock is there already.
+pub fn Repo.locked<T>(r: Repo, lease: Option<str>, f: () -> T from { f } fails E) -> T needs { Tools } fails { machine.Trouble, E } {
+    let dir = r.lock_dir()
+    if some(lease) is .Some(id) {
+        if !lease_holds(dir, id) { fail machine.invalid("lease $id does not hold $dir (expired, released, or for another repo)") }
+        return f()?
+    }
+    let g = Guard { fd: wait_for(dir, WAIT_MS)?, note: note_file(dir) }
+    // Whoever waits would like to know for whom.
+    defer g.end()
+    r.write_note(g.note, "hero_system_sal", "")
+    f()?
+}
+
+priv fn variable(key: str, other: str) -> str needs { machine.Places } {
+    let v = other.clone()
+    for x in machine.Places.all().env { if x.starts_with("$key=") { v = x[key.len() + 1..x.len()].clone() } }
+    v.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+priv fn Repo.write_note(r: Repo, file: str, cmd: str, lease: str) needs { Tools } {
+    let base: Option<str> = if r.head_ref() is .Some(full) { r.object_of("refs/remotes/origin/${short_ref(full)}") ?? .None } else { .None }
+    let text = "{\n  \"holder\": \"${variable("USER", "unknown")}\",\n  \"host\": \"${variable("HOSTNAME", "")}\",\n  \"pid\": ${std.os.current_pid()},\n  \"cmd\": \"$cmd\",\n  \"lib\": \"${sal.NAME} ${sal.VERSION}\",\n  \"started\": \"unix:${sal.engine.now_s()}\",\n  \"base\": ${if base is .Some(b) { "\"$b\"" } else { "null" }}"
+    if lease != "" { text.push(",\n  \"lease\": \"$lease\"") }
+    text.push("\n}\n")
+    let _ = try std.sys.write_text(file, text)
+}
+
+/// One value of a note. The writers are several programs, so only the names are relied on.
+pub fn note_field(body: str, key: str) -> Option<str> {
+    let at = body.find("\"$key\"") catch { _ => return .None }
+    let rest = body[at + key.len() + 2..body.len()].clone()
+    let colon = rest.find(":") catch { _ => return .None }
+    let value = rest[colon + 1..rest.len()].trim_start()
+    if value.starts_with("\"") { let end = value.find_from("\"", 1) catch { _ => return .None }; return .Some(value[1..end].clone()) }
+    let end: u64 = 0
+    while end < value.len() && value.byte(end) != ',' && value.byte(end) != '\n' && value.byte(end) != '}' { end += 1 }
+    let word = value[0..end].trim()
+    if word == "" { .None } else { .Some(word) }
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn how_long(s: u64) -> str {
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m${two(s % 60)}s" } else { "${s / 3600}h${two(s % 3600 / 60)}m" }
+}
+
+pub fn number(s: str) -> Option<u64> { let n: Option<u64> = try std.text.parse_u64(s); n }
+
+/// Who holds the lock, in words.
+pub fn holder_of(body: str, now: u64) -> str {
+    let started = note_field(body, "started") ?? ""
+    let ago = ""
+    if started.starts_with("unix:") && number(started[5..started.len()]) is .Some(at) { ago = ", for ${how_long(if now > at { now - at } else { 0 })}" } else if started != "" { ago = ", since $started" }
+    "held by pid ${note_field(body, "pid") ?? "?"} (${note_field(body, "holder") ?? "someone"}, `${note_field(body, "cmd") ?? "lab"}`$ago)"
+}
+priv fn read_note(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } { let body = std.sys.Fs.read_text(note_file(dir)) catch { _ => return .None }; .Some(holder_of(body, sal.engine.now_s().to_u64())) }
+
+/// Gives back what is over its time.
+pub fn free_late(ms: u64) needs { sal.engine.Engine, std.sys.Fs, std.os.Libc } {
+    let late: Vec<Held> = []
+    sal.engine.Engine.book() { mut b => for (id, h) in b.leases.entries() { if h.until_ms <= ms { late.push(h.clone()); let _ = b.leases.remove(id) } } }
+    for h in late { h.free() }
+}
+priv fn Held.free(h: Held) needs { std.sys.Fs, std.os.Libc } { let _ = try std.sys.Fs.remove(h.note); let_go(h.fd) }
+
+/// A lease of ours, or one that another program gave: its note counts only while somebody holds the lock. The upkeep gives back
+/// what is over its time.
+priv fn lease_holds(dir: str, id: str) -> bool needs { Tools } {
+    let file = lock_file(dir)
+    if note_field(std.sys.Fs.read_text(note_file(dir)) ?? "", "lease") != .Some(id.clone()) { return false }
+    let fd = open_lock(file) catch { _ => return false }
+    let free = try_lock(fd)
+    let_go(fd)
+    !free
+}
+
+pub fn take_lease(q: GitLockAcquireReq) -> GitLease needs { sal.engine.Engine, Tools } fails { machine.Trouble } {
+    let r = open(q.at)?
+    let dir = r.lock_dir()
+    let ttl = q.ttl_ms ?? 0
+    ttl = std.num.min(if ttl == 0 { LEASE_MS } else { ttl }, MOST_MS)
+    let fd = wait_for(dir, std.num.min(q.wait_ms ?? WAIT_MS, MOST_MS))?
+    let id = "lease-${std.text.fmt_hex_u64(std.sys.Clock.wall().ns.to_u64(), 0)}-${std.text.fmt_hex_u64(std.os.current_pid().to_u64(), 0)}-${std.text.fmt_hex_u64(fd.to_u64(), 0)}"
+    let held = Held { lock: lock_file(dir), note: note_file(dir), until_ms: sal.engine.now_ms() + ttl, fd }
+    r.write_note(held.note, "hero_system_sal lease", id)
+    sal.engine.Engine.book() { mut b => b.leases.insert(id.clone(), held.clone()) }
+    GitLease { lease: id, path: dir, expires_at: rpcbin.Time { secs: sal.engine.now_s() + (ttl / 1000).to_i64() } }
+}
+
+pub fn give_back(id: str) -> bool needs { sal.engine.Engine, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    free_late(sal.engine.now_ms())
+    let mine: Option<Held> = .None
+    sal.engine.Engine.book() { mut b => mine = b.leases.lookup(id); let _ = b.leases.remove(id) }
+    if mine is .Some(h) { h.free(); true } else { false }
+}

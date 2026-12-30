@@ -1,9 +1,73 @@
-/// The operations of `net`: what a worker does for each of them.
+/// The operations of `net`, and the requests to the web.
 namespace sal.net
 
-pub enum NetWork { Nothing }
+pub enum NetWork {
+    Wait { check: HttpCheckInput, total_ms: u64, every_ms: u64 },
+    Download { req: DownloadInput, dest: str, policy: machine.Policy },
+}
+
+priv const SNIPPET: u64 = 512
+/// The first characters of a body, and `…` when there is more.
+pub fn snippet_of(body: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(body)
+    let (at, n): (u64, u64) = (0, 0)
+    while at < text.len() && n < SNIPPET { at += 1; while !text.is_char_boundary(at) { at += 1 }; n += 1 }
+    if at < text.len() { "${text[0..at]}…" } else { text }
+}
+
+pub fn is_expected(status: u32, wanted: Option<Vec<u32>>) -> bool { let w = wanted ?? []; if w.is_empty() { status >= 200 && status < 400 } else { w.contains(status) } }
+
+/// One request. That it fails stands in the answer; only a cancel is a failure.
+pub fn http_check(c: HttpCheckInput) -> HttpCheck needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let begun = std.sys.Clock.now()
+    let ask = machine.Ask { url: c.url.clone(), method: c.method.clone() ?? "GET", headers: c.headers.clone() ?? Map.new(), timeout_ms: std.num.clamp(c.timeout_ms ?? 10000, 100, 300000) }
+    let a = machine.web_ask(ask) catch { t => { if t.code == machine.Code.Cancelled { fail t }; return HttpCheck { error: .Some(t.message.clone()) } } }
+    HttpCheck { ok: is_expected(a.status, c.expect_status), status: .Some(a.status), latency_ms: .Some((std.sys.Clock.now() - begun) / 1000000), body_snippet: .Some(snippet_of(a.body)) }
+}
+
+priv fn wait_for(check: HttpCheckInput, total_ms: u64, every_ms: u64) -> HttpCheck needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let until = std.sys.Clock.now() / 1000000 + total_ms
+    let n: u64 = 0
+    while true {
+        n += 1
+        let r = http_check(check)?
+        let code = "HTTP ${r.status ?? 0}"
+        if r.ok { machine.info("net.http_wait", "ok after $n attempt(s): $code"); return r }
+        machine.info("net.http_wait", "attempt $n: ${r.error ?? code}")
+        if std.sys.Clock.now() / 1000000 + every_ms > until { break }
+        let next = std.sys.Clock.now() / 1000000 + every_ms
+        while std.sys.Clock.now() / 1000000 < next { machine.go_on()?; std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    fail machine.trouble(.Timeout, "${machine.shown_url(check.url)} not ok within $total_ms ms")
+}
+
+/// The name of the file in an address.
+pub fn file_in(url: str) -> str { let w = url.split("/"); w[w.len() - 1].split("?")[0].split("#")[0].clone() }
+
+priv fn get(req: DownloadInput, dest: str, policy: machine.Policy) -> DownloadResult needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let ask = machine.Ask { url: req.url.clone(), headers: req.headers.clone() ?? Map.new(), timeout_ms: 86400000 }
+    if !req.extract {
+        let (bytes, sha256) = machine.download(ask, dest, req.sha256, req.min_size)?
+        return DownloadResult { path: dest.clone(), bytes, sha256 }
+    }
+    // Into the folder itself, which the policy allows and this work has for itself.
+    machine.make_dirs(dest)?
+    let name = file_in(req.url)
+    let file = "$dest/.$name.sal-dl"
+    let (bytes, sha256) = machine.download(ask, file, req.sha256, req.min_size)?
+    let done = try {
+        let how = machine.format_of(name, false) catch { _ => machine.format_of(file, true)? }
+        machine.unpack(policy, file, how, dest, 0, req.overwrite)?
+    }
+    let _ = try std.sys.Fs.remove(file)
+    let p = done?
+    DownloadResult { path: dest.clone(), bytes, sha256, extracted: .Some(sal.archive.ArchiveResult { files: p.files, dirs: p.dirs, bytes: p.bytes }) }
+}
 
 /// Does it, and gives the result as JSON.
-pub fn do_net(w: NetWork) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
-    match w { .Nothing => "null" }
+pub fn do_net(w: NetWork) -> str needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    match w {
+        .Wait { check, total_ms, every_ms } => std.json.encode(wait_for(check, total_ms, every_ms)?),
+        .Download { req, dest, policy } => std.json.encode(get(req, dest, policy)?),
+    }
 }

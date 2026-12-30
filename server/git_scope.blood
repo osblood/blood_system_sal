@@ -1,0 +1,117 @@
+/// Which part of a repository a call is about: below one folder, and without what fits a pattern.
+namespace sal.git
+
+pub struct Scope { pub below: str = "", pub without: Vec<Glob> = [] }
+
+/// A pattern, by the parts of a path. `**` alone is any number of folders.
+pub struct Glob { pub parts: Vec<str> }
+
+pub fn scope_of(s: Option<GitScope>) -> Scope fails { machine.Trouble } {
+    let .Some(g) = s else { return Scope {} }
+    let below = (g.below ?? "").trim()
+    let out = Scope { below: if below == "" || below == "." { "" } else { inner_path(below)? } }
+    for raw in g.exclude ?? [] { if glob_of(raw)? is .Some(x) { out.without.push(x) } }
+    out
+}
+
+pub fn Scope.is_all(s: Scope) -> bool { s.below == "" && s.without.is_empty() }
+
+/// A pattern that fits a folder takes all that is in it.
+pub fn Scope.leaves_out(s: Scope, path: str) -> bool {
+    if s.without.is_empty() { return false }
+    let parts = path.split("/")
+    for g in s.without { for n in 1..parts.len() + 1 { if fits_from(g.parts, 0, parts, 0, n) { return true } } }
+    false
+}
+pub fn Scope.keeps(s: Scope, path: str) -> bool { within(path, s.below) && !s.leaves_out(path) }
+
+priv fn inner_path(p: str) -> str fails { machine.Trouble } {
+    let out: Vec<str> = []
+    if p.starts_with("/") || p.split("/").contains("..") { fail machine.invalid("'$p' must be a relative path inside the repository, without '..'") }
+    for x in p.split("/") { if x != "" && x != "." { out.push(x.clone()) } }
+    std.text.join(out, "/")
+}
+
+/// The ways in which git writes an exclusion are taken too: `:(exclude)x`, `:!x`, `:^x`.
+pub fn glob_of(raw: str) -> Option<Glob> fails { machine.Trouble } {
+    let p = raw.trim()
+    if p.starts_with(":(") { let at = p.find(")") ?? p.len() - 1; p = p[at + 1..p.len()].clone() } else if p.starts_with(":!") || p.starts_with(":^") { p = p[2..p.len()].clone() }
+    let anchored = p.starts_with("/")
+    while p.starts_with("/") { p = p[1..p.len()].clone() }
+    while true {
+        let q = p.clone()
+        while q.ends_with("/") { q = q[0..q.len() - 1].clone() }
+        if q.ends_with("/**") { q = q[0..q.len() - 3].clone() }
+        if q == p { break }
+        p = q
+    }
+    while p.starts_with("./") { p = p[2..p.len()].clone() }
+    if p == "" || p == "**" { if raw.trim() == "" { return .None }; fail machine.invalid("exclude pattern '$raw' matches everything") }
+    let full = if !anchored && !p.contains("/") { "**/$p" } else { p }
+    if wrong_with(full) is .Some(why) { fail machine.invalid("exclude pattern '$raw': $why") }
+    .Some(Glob { parts: full.split("/") })
+}
+
+/// What is wrong with a pattern, in the words of the Rust library.
+priv fn wrong_with(p: str) -> Option<str> {
+    let at: u64 = 0
+    for part in p.split("/") {
+        let letters = letters_of(part)
+        let i: u64 = 0
+        while i < letters.len() {
+            if letters[i] == "*" {
+                let n: u64 = 0
+                while i + n < letters.len() && letters[i + n] == "*" { n += 1 }
+                if n > 2 { return .Some("Pattern syntax error near position ${at + i + 2}: wildcards are either regular `*` or recursive `**`") }
+                if n == 2 && letters.len() > 2 { return .Some("Pattern syntax error near position ${at + i}: recursive wildcards must form a single path component") }
+                i += n
+            } else if letters[i] == "[" {
+                let end = class_end(letters, i) catch { _ => return .Some("Pattern syntax error near position ${at + i}: invalid range pattern") }
+                i = end + 1
+            } else { i += 1 }
+        }
+        at += letters.len() + 1
+    }
+    .None
+}
+
+/// Where the `]` of a class is. One right behind the `[` or `[!` is a letter of it.
+priv fn class_end(p: Vec<str>, at: u64) -> u64 fails { std.NotFound } {
+    let i = if at + 1 < p.len() && p[at + 1] == "!" { at + 3 } else { at + 2 }
+    while i < p.len() { if p[i] == "]" { return i }; i += 1 }
+    fail std.NotFound {}
+}
+
+/// The pattern from part `i` against the first `n` parts of a path from part `j`.
+priv fn fits_from(p: Vec<str>, i: u64, path: Vec<str>, j: u64, n: u64) -> bool {
+    if i == p.len() { return j == n }
+    if p[i] == "**" { for k in j..n + 1 { if fits_from(p, i + 1, path, k, n) { return true } }; return false }
+    j < n && name_fits(p[i], path[j]) && fits_from(p, i + 1, path, j + 1, n)
+}
+
+/// `*`, `?` and `[a-z]` in one name.
+pub fn name_fits(pattern: str, name: str) -> bool { letters_fit(letters_of(pattern), 0, letters_of(name), 0) }
+
+priv fn letters_fit(p: Vec<str>, i: u64, n: Vec<str>, j: u64) -> bool {
+    if i == p.len() { return j == n.len() }
+    if p[i] == "*" { for k in j..n.len() + 1 { if letters_fit(p, i + 1, n, k) { return true } }; return false }
+    if j == n.len() { return false }
+    if p[i] == "?" { return letters_fit(p, i + 1, n, j + 1) }
+    if p[i] == "[" && (try class_end(p, i)) is .Ok(end) { return in_class(p, i, end, n[j]) && letters_fit(p, end + 1, n, j + 1) }
+    p[i] == n[j] && letters_fit(p, i + 1, n, j + 1)
+}
+
+priv fn in_class(p: Vec<str>, at: u64, end: u64, letter: str) -> bool {
+    let no = p[at + 1] == "!"
+    let i = if no { at + 2 } else { at + 1 }
+    let hit = false
+    while i < end {
+        if i + 2 < end && p[i + 1] == "-" { if std.text.cmp(p[i], letter) != .Greater && std.text.cmp(letter, p[i + 2]) != .Greater { hit = true }; i += 3 } else { if p[i] == letter { hit = true }; i += 1 }
+    }
+    hit != no
+}
+
+priv fn letters_of(s: str) -> Vec<str> { let out: Vec<str> = []; for c in s.chars() { let one = ""; std.text.push_char(mut one, c); out.push(one) }; out }
+
+/// The wildcards of `repo_discover`: only `*` and `?`. A bracket is changed on both sides to what no name holds.
+pub fn simple_fit(pattern: str, name: str) -> bool { name_fits(pattern.replace("[", "\0"), name.replace("[", "\0")) }

@@ -1,17 +1,73 @@
-/// What the domain `package` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The package manager of the system: what is there, what can be had, and the changes, here or on a host over SSH.
 namespace sal.package
 
-pub layer PackageApi.Live: PackageApi {
-    fn package_manager() -> PackageManagerInfo fails { rpcbin.Fault } { rpcbin.not_made("package_manager")? }
-    fn package_list() -> std.Vec<PackageInfo> fails { rpcbin.Fault } { rpcbin.not_made("package_list")? }
-    fn package_search(query: str) -> std.Vec<PackageInfo> fails { rpcbin.Fault } { rpcbin.not_made("package_search")? }
-    fn package_is_installed(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("package_is_installed")? }
-    fn package_install(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_install")? }
-    fn package_install_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { rpcbin.not_made("package_install_result")? }
-    fn package_remove(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_remove")? }
-    fn package_remove_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { rpcbin.not_made("package_remove_result")? }
-    fn package_update(op: sal.shared.OpOptions) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_update")? }
-    fn package_update_result(op_id: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("package_update_result")? }
-    fn package_upgrade(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("package_upgrade")? }
-    fn package_upgrade_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { rpcbin.not_made("package_upgrade_result")? }
+priv fn is_letter(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// A plain name. Refused is what the manager would read as more than that: an option (`-y`), a removal (`nginx-`), a file
+/// (`./x.deb`) or a version (`x=1.2`). `g++`, `openssl@3` and `libc6:i386` are names.
+pub fn check_name(name: str) fails { machine.Trouble } {
+    let good = name != "" && name.len() <= 256 && is_letter(name.byte(0)) && !name.ends_with("-")
+    for b in std.bytes.of_str(name) { if !is_letter(b) && b != '+' && b != '-' && b != '.' && b != '_' && b != '@' && b != ':' { good = false } }
+    if !good { fail machine.invalid("invalid package name ${std.json.encode(name)}: a plain package name, no path, version or option") }
+}
+
+priv fn info(e: Entry, installed: bool) -> PackageInfo { PackageInfo { name: e.name.clone(), version: e.version.clone(), installed, description: e.description.clone() } }
+
+priv fn listed() -> Vec<PackageInfo> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let all = provide { machine.Report.Quiet } { all_installed(kind()?)? }
+    all.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let out: Vec<PackageInfo> = []
+    for e in all { if out.is_empty() || out[out.len() - 1].name != e.name { out.push(info(e, true)) } }
+    out
+}
+
+priv fn found(query: str) -> Vec<PackageInfo> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if query.trim() == "" || query.starts_with("-") { fail machine.invalid("query must be a non-empty search term") }
+    provide { machine.Report.Quiet } {
+        let k = kind()?
+        let hits = find(k, query)?
+        let here: Map<str, bool> = Map.new()
+        for e in all_installed(k)? { here.insert(e.name.clone(), true) }
+        [info(e, here.contains(e.name)) for e in hits]
+    }
+}
+
+/// The checks before an operation, in the order in which a caller hears of them.
+priv fn order(a: Action, r: PackagesInput) -> sal.engine.Order needs { sal.engine.Engine, std.sys.Fs } fails { machine.Trouble } {
+    let to = sal.system.target(r.ssh, r.ssh_key)?
+    if to is .None { let _ = kind()? }
+    for n in r.names { check_name(n)? }
+    if r.names.is_empty() && !(a is .Upgrade) { fail machine.invalid("names is empty") }
+    let label = sal.system.label_of(to)
+    sal.engine.Order {
+        kind: "package.package_${verb(a)}", title: "${verb(a)} ${if r.names.is_empty() { "all packages" } else { std.text.join(r.names, " ") }}${if label == "" { "" } else { " on $label" }}", options: r.op.clone(),
+        // The managers hold a lock of their own: two at once would only fail.
+        locks: [sal.engine.Lock { key: if label == "" { "package" } else { "package:$label" }, alone: true }],
+        work: .Package(PackageWork.Apply { to, action: a, names: r.names.clone(), refresh: r.update_index ?? false }),
+    }
+}
+
+priv fn begin(a: Action, r: PackagesInput) -> sal.shared.OpRef needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { rpcbin.Fault } {
+    sal.engine.submit(order(a, r) catch { t => fail sal.engine.fault(t) })
+}
+
+pub layer PackageApi.Live: PackageApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn package_manager() -> PackageManagerInfo fails { rpcbin.Fault } { provide { machine.Report.Quiet } { about_manager()? } catch { t => fail sal.engine.fault(t) } }
+    fn package_list() -> std.Vec<PackageInfo> fails { rpcbin.Fault } { listed() catch { t => fail sal.engine.fault(t) } }
+    fn package_search(query: str) -> std.Vec<PackageInfo> fails { rpcbin.Fault } { found(query) catch { t => fail sal.engine.fault(t) } }
+    fn package_is_installed(name: str) -> bool fails { rpcbin.Fault } {
+        check_name(name) catch { t => fail sal.engine.fault(t) }
+        (provide { machine.Report.Quiet } { version_of("is installed", kind()?, name)? } catch { t => fail sal.engine.fault(t) }) is .Some(_)
+    }
+    fn package_install(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { begin(.Install, req)? }
+    fn package_install_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { sal.engine.result<PackageOpResult>(op_id, "package.package_install")? }
+    fn package_remove(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { begin(.Remove, req)? }
+    fn package_remove_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { sal.engine.result<PackageOpResult>(op_id, "package.package_remove")? }
+    fn package_update(op: sal.shared.OpOptions) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let _ = kind() catch { t => fail sal.engine.fault(t) }
+        sal.engine.submit(sal.engine.Order { kind: "package.package_update", title: "refresh the package index", options: .Some(op.clone()), locks: [sal.engine.Lock { key: "package", alone: true }], work: .Package(PackageWork.Refresh) })
+    }
+    fn package_update_result(op_id: str) -> bool fails { rpcbin.Fault } { sal.engine.result<bool>(op_id, "package.package_update")? }
+    fn package_upgrade(req: PackagesInput) -> sal.shared.OpRef fails { rpcbin.Fault } { begin(.Upgrade, req)? }
+    fn package_upgrade_result(op_id: str) -> PackageOpResult fails { rpcbin.Fault } { sal.engine.result<PackageOpResult>(op_id, "package.package_upgrade")? }
 }

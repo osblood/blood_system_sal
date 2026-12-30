@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 480" width="960" height="480" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="Who calls Blood System SAL, and what it works on">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="480" fill="#0a0a0a"/>
+<rect x="20" y="20" width="85" height="24" fill="#ff4258"/>
+<text x="28" y="37" font-size="14" fill="#0a0a0a" font-weight="600">WHO ASKS</text>
+<rect x="20" y="56" width="270" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="82" font-size="15" fill="#f4f1ee" font-weight="600">Services of this Hero</text>
+<text x="34" y="105" font-size="13" fill="#c9c3bc">on the socket rpc_bin.sock</text>
+<rect x="20" y="160" width="270" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="186" font-size="15" fill="#f4f1ee" font-weight="600">Admins, flows, agents</text>
+<text x="34" y="209" font-size="13" fill="#c9c3bc">through hero_router, which</text>
+<text x="34" y="229" font-size="13" fill="#c9c3bc">says who they are</text>
+<rect x="350" y="86" width="260" height="128" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
+<text x="364" y="112" font-size="15" fill="#f4f1ee" font-weight="600">hsal --server</text>
+<text x="364" y="135" font-size="13" fill="#c9c3bc">333 methods in 17 domains</text>
+<text x="364" y="155" font-size="13" fill="#c9c3bc">checks who calls, and</text>
+<text x="364" y="175" font-size="13" fill="#c9c3bc">which path it may touch</text>
+<polyline points="290,98 320,98 320,126 348,126" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="290,202 320,202 320,174 348,174" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="670" y="20" width="128" height="24" fill="#ff4258"/>
+<text x="678" y="37" font-size="14" fill="#0a0a0a" font-weight="600">WHAT IT KEEPS</text>
+<rect x="670" y="56" width="270" height="188" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="684" y="82" font-size="15" fill="#f4f1ee" font-weight="600">One SQLite file</text>
+<text x="684" y="105" font-size="13" fill="#c9c3bc">settings that were changed</text>
+<text x="684" y="125" font-size="13" fill="#c9c3bc">operations that failed</text>
+<text x="684" y="145" font-size="13" fill="#c9c3bc">or that you wanted to keep</text>
+<text x="684" y="165" font-size="13" fill="#c9c3bc">its log</text>
+<text x="684" y="185" font-size="13" fill="#c9c3bc">what runs now, for after</text>
+<text x="684" y="205" font-size="13" fill="#c9c3bc">a crash</text>
+<polyline points="610,150 668,150" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="20" y="290" width="154" height="24" fill="#ff4258"/>
+<text x="28" y="307" font-size="14" fill="#0a0a0a" font-weight="600">WHAT IT WORKS ON</text>
+<rect x="20" y="360" width="215" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="386" font-size="15" fill="#f4f1ee" font-weight="600">By itself</text>
+<text x="34" y="409" font-size="13" fill="#c9c3bc">files, archives,</text>
+<text x="34" y="429" font-size="13" fill="#c9c3bc">processes, sockets</text>
+<polyline points="480,214 480,335 127,335 127,358" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<rect x="255" y="360" width="215" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="269" y="386" font-size="15" fill="#f4f1ee" font-weight="600">The engine</text>
+<text x="269" y="409" font-size="13" fill="#c9c3bc">Docker or Podman,</text>
+<text x="269" y="429" font-size="13" fill="#c9c3bc">over its socket</text>
+<polyline points="480,214 480,335 362,335 362,358" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<rect x="490" y="360" width="215" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="504" y="386" font-size="15" fill="#f4f1ee" font-weight="600">Your programs</text>
+<text x="504" y="409" font-size="13" fill="#c9c3bc">git, curl, ip, btrfs,</text>
+<text x="504" y="429" font-size="13" fill="#c9c3bc">package manager</text>
+<polyline points="480,214 480,335 597,335 597,358" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<rect x="725" y="360" width="215" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="739" y="386" font-size="15" fill="#f4f1ee" font-weight="600">Elsewhere</text>
+<text x="739" y="409" font-size="13" fill="#c9c3bc">other machines,</text>
+<text x="739" y="429" font-size="13" fill="#c9c3bc">over ssh</text>
+<polyline points="480,214 480,335 832,335 832,358" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+</svg>

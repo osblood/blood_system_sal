@@ -1,0 +1,159 @@
+/// A host reached over SSH. All of SSH is hero_proc's own client: a script runs there as a job of hero_proc, and here we wait
+/// for the job and read what it said. The scripts are for `sh`: a small image has no bash.
+namespace sal.system
+
+pub struct SshAddr { pub user: str, pub host: str, pub port: u16 }
+
+priv fn bad_address(given: str, why: str) -> machine.Trouble { machine.invalid("ssh address '$given': $why").hinted("expected [user@]host[:port], e.g. root@10.20.0.12:2222") }
+
+/// `root@10.20.0.12:2222`, `host`, `user@host`, `host:2222`, `user@[fe80::1]:22`
+pub fn SshAddr.parse(given: str) -> SshAddr fails { machine.Trouble } {
+    let s = given.trim().clone()
+    while s.starts_with("ssh://") { s = s[6..s.len()].clone() }
+    let (user, rest) = ("root", s.clone())
+    let at: Option<u64> = try s.rfind("@")
+    if at is .Some(i) { if i == 0 { fail bad_address(given, "empty user") }; user = s[0..i].clone(); rest = s[i + 1..s.len()].clone() }
+    let (host, port): (str, Option<str>) = (rest.clone(), .None)
+    let first: Option<u64> = try rest.find(":")
+    if rest.starts_with("[") {
+        let end = rest.find("]") catch { _ => fail bad_address(given, "unclosed '['") }
+        host = rest[1..end].clone()
+        let tail = rest[end + 1..rest.len()]
+        if tail.starts_with(":") { port = .Some(tail[1..tail.len()].clone()) } else if tail != "" { fail bad_address(given, "text after ']'") }
+    } else if first is .Some(i) {
+        // A bare IPv6 address has no port.
+        if (rest.rfind(":") ?? i) == i { host = rest[0..i].clone(); port = .Some(rest[i + 1..rest.len()].clone()) }
+    }
+    if host == "" { fail bad_address(given, "empty host") }
+    let n = if port is .Some(p) { std.num.parse_u16(p) catch { _ => fail bad_address(given, "bad port") } } else { 22 }
+    if n == 0 { fail bad_address(given, "bad port") }
+    SshAddr { user, host, port: n }
+}
+
+/// It parses back to the same.
+pub fn SshAddr.shown(a: SshAddr) -> str { "${a.user}@${if a.host.contains(":") { "[${a.host}]" } else { a.host.clone() }}:${a.port}" }
+
+/// The host as a part of a name.
+pub fn SshAddr.plain_name(a: SshAddr) -> str {
+    let out = ""
+    for c in a.host.chars() { let one = ""; one.push_char(c); let b = one.byte(0); out.push(if one.len() == 1 && (b == '-' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { one } else { "_" }) }
+    if a.port == 22 { out } else { "${out}_${a.port}" }
+}
+
+/// `key` is the name of a key of hero_proc; None is its default one.
+pub struct Remote { pub addr: SshAddr, pub key: Option<str> = .None }
+
+/// The host that `ssh` names. None: this one.
+pub fn target(ssh: Option<str>, key: Option<str>) -> Option<Remote> fails { machine.Trouble } {
+    let s = (ssh.clone() ?? "").trim().clone()
+    if s == "" { return .None }
+    let k = (key.clone() ?? "").trim().clone()
+    .Some(Remote { addr: SshAddr.parse(s)?, key: if k == "" { .None } else { .Some(k) } })
+}
+pub fn label_of(r: Option<Remote>) -> str { if r is .Some(x) { x.addr.shown() } else { "" } }
+
+/// In single quotes, for `sh`.
+pub fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// What a script did.
+pub struct Ran { pub ok: bool = false, pub code: Option<i32> = .None, pub out: Vec<str> = [], pub err: Vec<str> = [] }
+
+/// The value of the first line `KEY=value`.
+pub fn Ran.marker(r: Ran, key: str) -> Option<str> { let all = r.markers(key); if all.is_empty() { .None } else { .Some(all[0].clone()) } }
+pub fn Ran.markers(r: Ran, key: str) -> Vec<str> { [l.trim_end()[key.len() + 1..l.trim_end().len()].clone() for l in r.out if l.trim_end().starts_with("$key=")] }
+
+/// The last lines that it wrote, as one reason.
+pub fn Ran.why(r: Ran) -> str {
+    let all = [l.trim().clone() for l in r.err if l.trim() != ""]
+    if all.is_empty() { all = [l.trim().clone() for l in r.out if l.trim() != ""] }
+    let last = std.text.join(all.slice(if all.len() > 3 { all.len() - 3 } else { 0 }, all.len()), " / ")
+    match r.code { .Some(c) => if last == "" { "exit $c" } else { "exit $c: $last" }, .None => if last == "" { "no output" } else { last } }
+}
+
+/// How ssh, or the client of hero_proc, says that it was not let in.
+priv const REFUSALS: Vec<str> = ["host key verification failed", "remote host identification has changed", "permission denied (publickey", "permission denied (password", "authentication failed", "too many authentication failures", "ssh authentication as", "changed: recorded"]
+pub fn is_refusal(text: str) -> bool { let t = text.lower(); for r in REFUSALS { if t.contains(r) { return true } }; false }
+
+priv const CHECK_KEY: str = "check the host key (hero_proc ssh known hosts) and that the key is authorised on the host"
+
+pub fn proc_trouble(f: rpcbin.Fault) -> machine.Trouble {
+    let m = "hero_proc: ${f.text}"
+    if is_refusal(m) { machine.trouble(.Forbidden, m).hinted(CHECK_KEY) } else { machine.trouble(.DependencyUnavailable, m).hinted("is hero_proc running? hero_proc system ping") }
+}
+
+/// Until a job of hero_proc is over. Who cancels the work here, and the time limit, stop the job too.
+priv fn wait_job(sid: str, limit_s: u64) -> sal.hero_proc.Job needs { machine.Report, sal.hero_proc.JobsCalls, std.sys.Clock } fails { machine.Trouble } {
+    let begun = std.sys.Clock.now() / 1000000
+    let pause: u64 = 200
+    let over: Option<sal.hero_proc.Job> = .None
+    while over is .None {
+        let j = (sal.hero_proc.JobsCalls.job_info(sid) catch { f => fail proc_trouble(f) }).job.clone()
+        match j.status { .Succeeded | .Failed | .Cancelled => { over = .Some(j); break }, _ => () }
+        let late = std.sys.Clock.now() / 1000000 - begun > (limit_s + 30) * 1000
+        if machine.Report.is_cancelled() || late {
+            let _ = try sal.hero_proc.JobsCalls.job_stop(sid)
+            fail if late { machine.trouble(.Timeout, "ssh job $sid did not finish in ${limit_s}s") } else { machine.trouble(.Cancelled, "ssh job $sid cancelled") }
+        }
+        std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        pause = std.num.min(pause * 2, 1000)
+    }
+    over ?? fail machine.internal("ssh job $sid is lost")
+}
+
+priv fn job_lines(sid: str) -> (Vec<str>, Vec<str>) needs { sal.hero_proc.JobsCalls } fails { machine.Trouble } {
+    let (out, err): (Vec<str>, Vec<str>) = ([], [])
+    for l in sal.hero_proc.JobsCalls.job_logs(sal.hero_proc.JobLogsArgs { sid: sid.clone(), lines: .Some(5000) }) catch { f => fail proc_trouble(f) } { if l.stream is .Stderr { err.push(l.line.clone()) } else { out.push(l.line.clone()) } }
+    (out, err)
+}
+
+/// Why a session never opened, or "": then the script itself ran and failed.
+pub fn never_opened(r: Ran, error: str) -> str {
+    if r.code is .Some(c) && c == 255 {
+        for l in r.out { if l.lower().starts_with("ssh connect") || is_refusal(l) { return l.trim().clone() } }
+        for l in r.err { if l.lower().starts_with("ssh connect") || is_refusal(l) { return l.trim().clone() } }
+    }
+    if r.out.is_empty() && r.err.is_empty() { error.clone() } else { "" }
+}
+
+/// Runs a script on the host, as a job with this name. A script that ran and failed is an answer, not a failure. With
+/// `tell` its lines go to the log of the operation.
+pub fn run_there(r: Remote, name: str, script: str, limit_s: u64, tell: bool) -> Ran needs { machine.Report, machine.Places, std.sys.Net, std.sys.Clock } fails { machine.Trouble } {
+    let peer = hero_proc()
+    provide { sal.hero_proc.SshCalls.Remote(peer), sal.hero_proc.JobsCalls.Remote(peer) } {
+        let sid = sal.hero_proc.SshCalls.ssh_exec(sal.hero_proc.SshExecArgs { host: r.addr.host.clone(), port: .Some(r.addr.port), user: .Some(r.addr.user.clone()), ssh_key: r.key.clone(), name: .Some(name.clone()), interpreter: .Some("sh"), script: script.clone(), timeout_ms: .Some(limit_s * 1000) }) catch { f => fail proc_trouble(f) }
+        let job = wait_job(sid, limit_s)?
+        let (out, err) = job_lines(sid)?
+        let ran = Ran { ok: job.status == sal.hero_proc.Status.Succeeded, code: job.exit_code, out, err }
+        let why = if ran.ok { "" } else { never_opened(ran, job.error) }
+        if why != "" {
+            let text = "ssh ${r.addr.shown()}: $why"
+            fail if is_refusal(why) { machine.trouble(.Forbidden, text).hinted(CHECK_KEY) } else { machine.trouble(.DependencyUnavailable, text).hinted("is the host up and its SSH port open? hero_proc ssh test") }
+        }
+        if tell { for l in ran.out { machine.Report.output(.Stdout, "ssh", l) }; for l in ran.err { machine.Report.output(.Stderr, "ssh", l) } }
+        ran
+    }
+}
+
+/// Brings a file to the host. A path that does not begin with `/` is below the folder of the login.
+pub fn send_file(r: Remote, name: str, file: str, to: str, limit_s: u64) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Clock } fails { machine.Trouble } {
+    let peer = hero_proc()
+    provide { sal.hero_proc.SshCalls.Remote(peer), sal.hero_proc.JobsCalls.Remote(peer) } {
+        let sid = sal.hero_proc.SshCalls.ssh_copy(sal.hero_proc.SshCopyArgs { host: r.addr.host.clone(), port: .Some(r.addr.port), user: .Some(r.addr.user.clone()), ssh_key: r.key.clone(), name: .Some(name.clone()), mode: .Upload, local_path: file.clone(), remote_path: to.clone() }) catch { f => fail proc_trouble(f) }
+        let job = wait_job(sid, limit_s)?
+        if job.status == sal.hero_proc.Status.Succeeded { return }
+        let (out, err): (Vec<str>, Vec<str>) = job_lines(sid) catch { _ => ([], []) }
+        let last = ""
+        for l in out { if l.trim() != "" { last = l.trim().clone() } }
+        for l in err { if l.trim() != "" { last = l.trim().clone() } }
+        let why = if last == "" { job.error.clone() } else if job.error == "" { last } else { "${job.error}: $last" }
+        fail machine.trouble(if is_refusal(why) { .Forbidden } else { .DependencyUnavailable }, "upload $file to ${r.addr.shown()}:$to failed: $why").hinted("hero_proc job logs of the ssh_copy job say more")
+    }
+}
+
+/// Runs a script with `sh` on this machine.
+pub fn run_here(script: str, limit_s: u64, tell: bool) -> Ran needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = machine.run(machine.Spec { program: "sh", args: ["-c", script.clone()], timeout_ms: limit_s * 1000, most_bytes: 1048576, src: "host", grace_ms: 2000, silent: !tell })?
+    if o.cancelled { fail machine.cancelled() }
+    if o.timed_out { fail machine.trouble(.Timeout, "`sh` timed out after ${limit_s}s") }
+    Ran { ok: (o.code ?? -1) == 0, code: o.code, out: std.text.lines(o.stdout()), err: std.text.lines(o.stderr()) }
+}

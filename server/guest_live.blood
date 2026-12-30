@@ -1,12 +1,92 @@
-/// What the domain `guest` does. This file is yours: `oschema` made it once, and never writes it again.
+/// The domain `guest`: Heroes that another router runs on the engine here. That router gets this domain and never
+/// `container`. Each method is safe for a caller that nobody trusts: it reaches only guests and operations of its own.
 namespace sal.guest
 
-pub layer GuestApi.Live: GuestApi {
-    fn guest_engine_info() -> sal.container.EngineInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_engine_info")? }
-    fn guest_create(req: GuestCreateReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("guest_create")? }
-    fn guest_start(req: GuestRef) -> bool fails { rpcbin.Fault } { rpcbin.not_made("guest_start")? }
-    fn guest_inspect(req: GuestRef) -> GuestInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_inspect")? }
-    fn guest_remove(req: GuestRemoveReq) -> bool fails { rpcbin.Fault } { rpcbin.not_made("guest_remove")? }
-    fn guest_op_get(op_id: str) -> sal.op.OpInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_op_get")? }
-    fn guest_op_wait(req: sal.op.OpWaitReq) -> sal.op.OpInfo fails { rpcbin.Fault } { rpcbin.not_made("guest_op_wait")? }
+priv const KIND: str = "guest.guest_create"
+
+/// The key of the router that calls, "" when it is this Hero itself or nobody who has one.
+priv fn caller_key() -> str needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    let key = (who.router_key.clone() ?? "").lower()
+    if who.box || !is_key(key) { "" } else { key }
+}
+priv fn need_key() -> str needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let key = caller_key()
+    if key == "" { fail sal.engine.fault(machine.trouble(.Forbidden, "the guest domain is for another router's calls (X-Hero-Peer); this call has no router key")) }
+    key
+}
+
+/// Fails, as for an operation that never was, when it is not a guest that this caller made. The key of the caller is a tag
+/// of it that only `guest_create` gives.
+priv fn need_own(op_id: str) needs { sal.engine.Engine, rpcbin.Caller, sql.Db, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    let key = need_key()?
+    let i = provide { sal.op.OpApi.Live } { try sal.op.OpApi.op_get(op_id) }
+    if i is .Ok(x) && x.kind == KIND && x.tags.contains("guest_owner:$key") { return }
+    fail sal.engine.fault(sal.engine.unknown(op_id))
+}
+
+priv fn bad(t: machine.Trouble) -> rpcbin.Fault { sal.engine.fault(t) }
+
+pub layer GuestApi.Live: GuestApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
+    fn guest_engine_info() -> sal.container.EngineInfo fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = sal.container.here(.None)?; c.info() catch { t => fail bad(t) } } }
+    fn guest_create(req: GuestCreateReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let owner = need_key()?
+        req.check() catch { t => fail bad(t) }
+        // Refused at once where that is known already. The operation looks again, when it has the name for itself.
+        provide { machine.Report.Quiet } {
+            let c = sal.container.here(.None)?
+            if (own_guest(c, req.name, owner) catch { t => fail bad(t) }) is .None { let _ = check_place(c, req, owner) catch { t => fail bad(t) } }
+        }
+        let title = "guest create ${req.name} from ${req.image}"
+        sal.container.audit(title)
+        let ms = sal.engine.setting("container.op_timeout_ms")
+        let keys: Vec<str> = ["container:${req.name}", "guest_owner:$owner"]
+        sal.engine.submit(sal.engine.Order {
+            kind: KIND, title, options: .Some(sal.shared.OpOptions { tags: .Some(keys.clone()) }), locks: [sal.engine.Lock { key: k.clone(), alone: true } for k in keys], timeout_ms: ms,
+            work: .Guest(GuestWork { socket: sal.container.socket_of(.None)?, ms: ms + sal.engine.setting("exec.kill_grace_ms"), req: req.clone(), owner }),
+        })
+    }
+    fn guest_start(req: GuestRef) -> bool fails { rpcbin.Fault } {
+        let owner = need_key()?
+        check_name(req.name) catch { t => fail bad(t) }
+        sal.container.audit("guest start ${req.name}")
+        provide { machine.Report.Quiet } {
+            let c = sal.container.here(.None)?
+            let d = own_guest(c, req.name, owner) catch { t => fail bad(t) }
+            let .Some(g) = d else { fail bad(machine.missing("no guest ${req.name}")) }
+            c.switch(g.summary.id, "start", "") catch { t => fail bad(t) }
+        }
+    }
+    fn guest_inspect(req: GuestRef) -> GuestInfo fails { rpcbin.Fault } {
+        check_name(req.name) catch { t => fail bad(t) }
+        let owner = caller_key()
+        if owner == "" { return GuestInfo { name: req.name.clone() } }
+        provide { machine.Report.Quiet } {
+            let c = sal.container.here(.None)?
+            let d = own_guest(c, req.name, owner) catch { t => fail bad(t) }
+            let .Some(g) = d else { return GuestInfo { name: req.name.clone() } }
+            let log = c.logs(g.summary.id, .Some(500), .None, true) catch { _ => sal.container.ContainerLogs {} }
+            GuestInfo { name: req.name.clone(), exists: true, state: std.json.encode(g.summary.state).replace("\"", ""), running: g.summary.state is .Running, ready_key: ready_key(log) }
+        }
+    }
+    fn guest_remove(req: GuestRemoveReq) -> bool fails { rpcbin.Fault } {
+        let owner = need_key()?
+        check_name(req.name) catch { t => fail bad(t) }
+        sal.container.audit("guest remove ${req.name} volume=${req.volume}")
+        provide { machine.Report.Quiet } {
+            let c = sal.container.here(.None)?
+            let gone = false
+            if (own_guest(c, req.name, owner) catch { t => fail bad(t) }) is .Some(g) { gone = c.remove(g.summary.id, true, false) catch { t => fail bad(t) } }
+            if req.volume && (own_volume(c, req.name, owner) catch { t => fail bad(t) }) is .Some(true) { gone = c.remove_volume(volume_name(req.name), false) catch { t => fail bad(t) } }
+            gone
+        }
+    }
+    fn guest_op_get(op_id: str) -> sal.op.OpInfo fails { rpcbin.Fault } {
+        need_own(op_id)?
+        provide { sal.op.OpApi.Live } { sal.op.OpApi.op_get(op_id)? }
+    }
+    fn guest_op_wait(req: sal.op.OpWaitReq) -> sal.op.OpInfo fails { rpcbin.Fault } {
+        need_own(req.op_id)?
+        provide { sal.op.OpApi.Live } { sal.op.OpApi.op_wait(req)? }
+    }
 }

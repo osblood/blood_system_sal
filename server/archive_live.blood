@@ -1,10 +1,37 @@
-/// What the domain `archive` does. This file is yours: `oschema` made it once, and never writes it again.
+/// Archives: make one of a folder, unpack one, and see what is in it.
 namespace sal.archive
 
-pub layer ArchiveApi.Live: ArchiveApi {
-    fn archive_create(req: ArchiveCreateReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("archive_create")? }
-    fn archive_create_result(op_id: str) -> ArchiveResult fails { rpcbin.Fault } { rpcbin.not_made("archive_create_result")? }
-    fn archive_extract(req: ArchiveExtractReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("archive_extract")? }
-    fn archive_extract_result(op_id: str) -> ArchiveResult fails { rpcbin.Fault } { rpcbin.not_made("archive_extract_result")? }
-    fn archive_list(req: ArchiveListReq) -> std.Vec<ArchiveEntry> fails { rpcbin.Fault } { rpcbin.not_made("archive_list")? }
+priv fn alone(path: str) -> sal.engine.Lock { sal.engine.Lock { key: "path:$path", alone: true } }
+
+priv fn format_in(f: ArchiveFormat, path: str, existing: bool) -> machine.Format needs { std.sys.Fs } fails { rpcbin.Fault } {
+    match f { .Tar => .Tar, .TarGz => .TarGz, .TarZst => .TarZst, .Zip => .Zip, .Auto => machine.format_of(path, existing) catch { t => fail sal.engine.fault(t) } }
+}
+
+pub layer ArchiveApi.Live: ArchiveApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn archive_create(req: ArchiveCreateReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let dest = sal.engine.path(req.dest, .Write)?
+        let root = sal.engine.path(req.root, .Read)?
+        let format = format_in(req.format, dest, false)?
+        sal.engine.submit(sal.engine.Order {
+            kind: "archive.archive_create", title: "archive $root -> $dest", options: req.op.clone(), locks: [alone(dest)],
+            work: .Archive(ArchiveWork.Pack { policy: sal.engine.policy(), dest, format, root, include: req.include.clone() ?? [], exclude: req.exclude.clone() ?? [], over: req.overwrite }),
+        })
+    }
+    fn archive_create_result(op_id: str) -> ArchiveResult fails { rpcbin.Fault } { sal.engine.result<ArchiveResult>(op_id, "archive.archive_create")? }
+    fn archive_extract(req: ArchiveExtractReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        let dest = sal.engine.path(req.dest, .Write)?
+        let format = format_in(req.format, src, true)?
+        sal.engine.submit(sal.engine.Order {
+            kind: "archive.archive_extract", title: "extract $src -> $dest", options: req.op.clone(), locks: [alone(dest)],
+            work: .Archive(ArchiveWork.Unpack { policy: sal.engine.policy(), src, format, dest, strip: (req.strip_components ?? 0).to_u64(), over: req.overwrite }),
+        })
+    }
+    fn archive_extract_result(op_id: str) -> ArchiveResult fails { rpcbin.Fault } { sal.engine.result<ArchiveResult>(op_id, "archive.archive_extract")? }
+    fn archive_list(req: ArchiveListReq) -> std.Vec<ArchiveEntry> fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        let format = format_in(req.format, src, true)?
+        let all = machine.members(src, format, std.num.clamp((req.limit ?? 10000).to_u64(), 1, 1000000)) catch { t => fail sal.engine.fault(t) }
+        [ArchiveEntry { path: m.path.clone(), kind: sal.path.kind_out(m.kind), size: m.size, mode: m.mode, modified: if m.modified is .Some(t) { .Some(rpcbin.Time { secs: t }) } else { .None } } for m in all]
+    }
 }
