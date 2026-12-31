@@ -11,7 +11,7 @@ server/                 the program hsal
 ├── op_book.blood       who waits, for which lock and slot
 ├── upkeep.blood        time limits, streams, sweeping, and what a crash left
 └── gen/                made from the schemas, not in Git
-lib/machine/            files, archives, programs, the path policy; used without the service too
+lib/machine/            from blood_lib: files, archives, programs, the path policy; used without the service too
 services/hero_system_sal/   the contract, a copy of that of the Rust repo
 ```
 
@@ -37,7 +37,7 @@ A file is never whole in memory. Archives are read and written in parts of a meg
 
 | | |
 |---|---|
-| `lib/machine/*_tests.blood` | the library, with files in memory |
+| `lib/machine/*_tests.blood` in blood_lib | the library, with files in memory |
 | `server/*_tests.blood` | the rules of the service |
 | `integration_test/` | the running service: commands, each call that this manual shows, streams, locks, a stop, a crash |
 | `compatibility_test/` | each call to both services, answer against answer |
