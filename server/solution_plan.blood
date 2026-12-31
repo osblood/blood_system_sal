@@ -1,0 +1,169 @@
+/// What a build of the solutions consists of: its settings, the services in each image, and the jobs in their order.
+namespace sal.container
+
+priv const BUILD_KEY: str = "default_build"
+priv const CORE: Vec<str> = ["hero_proc", "hero_router", "hero_lab"]
+priv const STARTER_MORE: Vec<str> = ["hero_system_sal", "hero_forge_client", "hero_code", "hero_agent", "hero_reflex", "hero_doc_generator", "hero_db", "hero_indexer", "hero_memory"]
+priv const PROVIDER_MORE: Vec<str> = ["hero_provider_embedder", "hero_provider_voice"]
+
+/// The services that every image of this base has.
+pub fn base_set(base: Option<HeroImage>) -> Vec<str> {
+    let out = [s.clone() for s in CORE]
+    match base ?? .Core { .Starter => for s in STARTER_MORE { out.push(s.clone()) }, .Provider => for s in PROVIDER_MORE { out.push(s.clone()) }, _ => () }
+    out
+}
+priv fn base_role(base: Option<HeroImage>) -> str { match base ?? .Core { .Starter => "starter", .Provider => "provider", _ => "core" } }
+
+/// The settings that a build has from its begin to its end.
+@derive(std.Json) pub struct SolveSettings { pub forge_url: str = "https://forge.ourworld.tf", pub org: str = "lhumina_code", pub quality: str = "development", pub base_image: str = "alpine:latest", pub uid: u32 = 1000, pub router_host_port: u32 = 19998, pub min_free_bytes: u64 = 21474836480 }
+
+priv fn wrong(key: str, value: str, want: str) -> machine.Trouble { machine.invalid("$key ${std.json.encode(value)}: $want").hinted("config_set $key to a valid value") }
+pub fn SolveSettings.check(s: SolveSettings) fails { machine.Trouble } {
+    if !is_repo_name(s.org) { fail wrong("solutions.org", s.org, "a Forge org name, [a-z0-9_-]") }
+    if !is_repo_name(s.quality) { fail wrong("solutions.quality", s.quality, "a quality, [a-z0-9_-]") }
+    if !is_image_ref(s.base_image) { fail wrong("solutions.base_image", s.base_image, "an image reference such as alpine:3.22") }
+    let odd = !machine.is_web(s.forge_url)
+    for b in std.bytes.of_str(s.forge_url) { if std.text.is_ascii_space(b) { odd = true } }
+    if odd { fail wrong("FORGE_URL", s.forge_url, "an http(s) URL") }
+}
+pub fn SolveSettings.lab_url(s: SolveSettings) -> str { "${s.forge_url}/api/v1/repos/${s.org}/hero_lab/raw/scripts/lab_install.sh" }
+
+/// The repo of a service that is given as `repo` or `org/repo`.
+priv fn repo_of(entry: str) -> str { let e = entry.trim(); let at = e.find("/") catch { _ => return e }; e[at + 1..e.len()].clone() }
+
+/// What `lab build` is given for a repo: with its org when a custom image names one.
+pub fn build_target(r: SolutionBuildReq, repo: str) -> str {
+    for c in r.custom.clone() ?? [] { for e in c.services { if e.contains("/") && repo_of(e) == repo { return e.trim() } } }
+    repo.clone()
+}
+
+/// Every service of the build once, hero_proc first and then the rest of the core.
+pub fn plan_services(r: SolutionBuildReq) -> Vec<str> {
+    let all = [s.clone() for s in CORE]
+    for s in r.services { all.push(s.trim()) }
+    for c in r.custom.clone() ?? [] { for s in base_set(c.base) { all.push(s.clone()) }; for e in c.services { all.push(repo_of(e)) } }
+    let out: Vec<str> = []
+    for s in all { if !out.contains(s) { out.push(s.clone()) } }
+    out
+}
+
+/// The request as the stages use it: all services named, and without the login, which is never on the disk.
+pub fn planned(r: SolutionBuildReq) -> SolutionBuildReq {
+    let p = r.clone()
+    p.services = plan_services(r)
+    p.auth = .None
+    if (p.custom.clone() ?? []).is_empty() { p.custom = .None }
+    let push = (r.push.clone() ?? "").trim()
+    while push.ends_with("/") { push = push[0..push.len() - 1].clone() }
+    p.push = if push == "" { .None } else { .Some(push) }
+    p
+}
+
+priv fn custom_named(r: SolutionBuildReq, role: str) -> Option<SolutionCustom> {
+    if !role.starts_with("custom_") { return .None }
+    for c in r.custom.clone() ?? [] { if c.name.trim() == role[7..role.len()] { return .Some(c.clone()) } }
+    .None
+}
+
+/// The image of a role, without its tag.
+pub fn image_repo(role: str) -> str {
+    if role.starts_with("custom_") { return role[7..role.len()].clone() }
+    for (r, repo) in IMAGES { if r == role { return repo.clone() } }
+    "hero_os_unknown"
+}
+
+/// All services in the image of this role, and the role that it is made from.
+pub fn runtime_plan(r: SolutionBuildReq, role: str) -> (Vec<str>, str) fails { machine.Trouble } {
+    match role {
+        "core" => return (base_set(.Some(.Core)), "alpine"),
+        "starter" => return (base_set(.Some(.Starter)), "core"),
+        "provider" => return (base_set(.Some(.Provider)), "core"),
+        _ => (),
+    }
+    let .Some(c) = custom_named(r, role) else { fail machine.invalid("${image_repo(role)} is not a custom image of this build") }
+    let set = base_set(c.base)
+    for e in c.services { let s = repo_of(e); if !set.contains(s) { set.push(s) } }
+    (set, base_role(c.base))
+}
+
+/// Whether an image brings its own way to start the router, and then whether that is the open one of a test box.
+pub fn router_mode(r: SolutionBuildReq, role: str) -> Option<bool> {
+    if role == "core" { return .Some(false) }
+    if custom_named(r, role) is .Some(c) && (c.test_box ?? false) { .Some(true) } else { .None }
+}
+
+/// The options of `lab build`, and the word for them.
+pub fn mode_flags(compile: bool, quality: str) -> (str, str) { if compile { ("--install --release --ql $quality", "compile") } else { ("--download --install --ql $quality", "download") } }
+
+/// What others need comes first.
+pub fn start_order(services: Vec<str>) -> Vec<str> {
+    let first: Vec<str> = ["hero_db", "hero_indexer"]
+    let out = [s.clone() for s in first if services.contains(s)]
+    for s in services { if !first.contains(s) { out.push(s.clone()) } }
+    out
+}
+
+/// Of texts in their order: 24 hex digits.
+pub fn sum_of(parts: Vec<str>) -> str {
+    let h = std.crypto.Sha256.new()
+    for p in parts { h.update(std.bytes.of_str(p).view_of()); h.update([0]) }
+    std.enc.hex_32(h.finish())[0..24].clone()
+}
+
+/// The platform as the engine names it, and as `lab` does.
+pub fn platform_of(arch: str) -> (str, str) fails { machine.Trouble } {
+    match arch {
+        "arm64" | "aarch64" => ("linux/arm64", "linux-musl-arm64"),
+        "amd64" | "x86_64" => ("linux/amd64", "linux-musl-x86_64"),
+        _ => fail machine.unsupported("platform ${std.json.encode("linux/$arch")}: only linux/arm64 and linux/amd64 are supported"),
+    }
+}
+
+/// A step of the run: what it is called, and what must be good before it.
+priv struct Step { priv name: str, priv after: Vec<str>, priv about: str }
+
+priv fn steps_of(r: SolutionBuildReq, quality: str) -> Vec<Step> {
+    let out: Vec<Step> = [
+        Step { name: "alpine", after: [], about: "hero_os_alpine: alpine + basics, user hero" },
+        Step { name: "builder", after: ["alpine"], about: "hero_os_builder: tools, C toolchain, lab, rust" },
+        Step { name: "complete_prepare", after: ["builder"], about: "box from hero_os_builder for the complete build" },
+    ]
+    let last = "complete_prepare"
+    for s in r.services { out.push(Step { name: "svc_$s", after: [last.clone()], about: "lab build $s in the complete box" }); last = "svc_$s" }
+    out.push(Step { name: "complete_collect", after: [last], about: "binaries to the host, commit hero_os_builder_complete" })
+    out.push(Step { name: "core", after: ["complete_collect"], about: "hero_os_core: proc + router + admin, boots on hero_proc --server" })
+    out.push(Step { name: "starter", after: ["core"], about: "hero_os_starter: core + the starter services" })
+    out.push(Step { name: "provider", after: ["core"], about: "hero_os_provider: core + embedder + voice" })
+    let ends: Vec<str> = ["starter", "provider"]
+    for c in r.custom.clone() ?? [] {
+        let name = "custom_${c.name.trim()}"
+        out.push(Step { name: name.clone(), after: [base_role(c.base)], about: "${c.name.trim()}:$quality: ${base_role(c.base)} + ${std.text.join(c.services, " ")}" })
+        ends.push(name)
+    }
+    if r.push is .Some(_) { out.push(Step { name: "push", after: ends, about: "push the runtime images to the registry" }) }
+    out
+}
+
+/// The run as hero_proc takes it. `cli` is this program: each job calls it for one stage.
+pub fn run_spec(r: SolutionBuildReq, cli: str, quality: str) -> str {
+    let jobs: Vec<str> = []
+    for s in steps_of(r, quality) {
+        let after = [ "{\"dep_type\":\"requires\",\"job\":${std.json.encode(a)}}" for a in s.after ]
+        jobs.push("{\"name\":${std.json.encode(s.name)},\"script\":${std.json.encode("$cli solutions stage ${s.name}")},\"interpreter\":\"exec\",\"description\":${std.json.encode(s.about)},\"tags\":[\"hero_system_sal\",\"solutions\"],\"timeout_ms\":0,\"stop_signal\":\"SIGTERM\",\"stop_timeout_ms\":30000,\"log_level_max\":5,\"dir\":\"\",\"env\":{},\"health_checks\":[],\"is_process\":false,\"singleton\":false,\"tty\":false,\"depends_on\":[${std.text.join(after, ",")}]}")
+    }
+    let inputs = sal.engine.without_nulls(std.json.encode(r))
+    "{\"name\":${std.json.encode(RUN)},\"jobs\":[${std.text.join(jobs, ",")}],\"max_concurrency\":1,\"tags\":[\"hero_system_sal\",\"solutions\"],\"archive_on_finish\":false,\"cleanup_on_success\":false,\"dependencies\":[],\"inputs\":${std.json.encode(inputs)}}"
+}
+
+/// The programs that `hero_repo.toml` names. None: it is no service.
+pub fn programs_in(manifest: str) -> Option<Vec<str>> {
+    let v = toml.parse(manifest) catch { _ => return .None }
+    let j = std.json.Value.parse(toml.encode_json(v, false)) catch { _ => return .None }
+    let (bins, pages): (Vec<str>, bool) = ([], false)
+    for s in objects(j, "services") {
+        for b in objects(s, "binaries") { let n = text(b, "name"); if n != "" { bins.push(n) } }
+        if !objects(s, "dioxuswidgets").is_empty() { pages = true }
+    }
+    if bins.is_empty() && !pages { .None } else { .Some(bins) }
+}
+priv fn objects(v: std.json.Value, path: str) -> Vec<std.json.Value> { each_of(v, path) { x => x.clone() } }

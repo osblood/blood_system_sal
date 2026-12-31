@@ -1,0 +1,174 @@
+/// What the stages of the solutions build run inside their containers. The images have only `sh` until the builder, so these
+/// are for `sh`. A word such as `@UID@` is filled in.
+namespace sal.container
+
+priv const BOX_HOME: str = "/home/hero"
+
+/// Text as one word for a shell.
+priv fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+priv const TOOLS_SCRIPT: str = r#"apk update
+apk upgrade --no-cache
+apk add --no-cache @PKGS@
+if ! id hero >/dev/null 2>&1; then
+  getent group @UID@ >/dev/null 2>&1 || addgroup -g @UID@ hero
+  adduser -D -s @SHELL@ -u @UID@ -G "$(getent group @UID@ | cut -d: -f1)" hero
+fi
+[ "$(id -u hero)" = "@UID@" ] || { echo "user hero has uid $(id -u hero), want @UID@"; exit 1; }
+install -d -o @UID@ -g @UID@ /home/hero /home/hero/hero /home/hero/hero/bin /home/hero/hero/code /home/hero/hero/var /home/hero/hero/build /home/hero/hero/rust /home/hero/.local /home/hero/.local/bin /home/hero/.hero_solution
+cat /etc/alpine-release"#
+
+pub fn tools_script(pkgs: Vec<str>, uid: u32) -> str { TOOLS_SCRIPT.replace("@PKGS@", std.text.join(pkgs, " ")).replace("@SHELL@", if pkgs.contains("bash") { "/bin/bash" } else { "/bin/sh" }).replace("@UID@", "$uid") }
+
+/// Ends the programs of the Hero in the box and takes away what must not be in an image.
+priv const CLEAN_SCRIPT: str = r#"hero_pids() {
+  for d in /proc/[0-9]*; do
+    case "$(readlink "$d/exe" 2>/dev/null)" in /home/hero/hero/bin/*|/home/hero/.local/bin/*) echo "${d#/proc/}" ;; esac
+  done
+}
+p=$(hero_pids); [ -n "$p" ] && kill -TERM $p 2>/dev/null || true
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -z "$(hero_pids)" ] && break; sleep 1; done
+p=$(hero_pids); [ -n "$p" ] && kill -KILL $p 2>/dev/null || true
+rm -rf /tmp/* /var/tmp/* /var/cache/apk/* /root/.ash_history /root/.bash_history \
+  /home/hero/.ash_history /home/hero/.bash_history /home/hero/.cache/sccache \
+  /home/hero/.hero_solution/logs /home/hero/hero/var/sockets /home/hero/hero/var/proc \
+  /home/hero/hero/var/hero_proc_server.out /home/hero/hero/var/logs /home/hero/hero/cfg/routerdata \
+  /home/hero/.lab-build.lock
+find / -xdev -name 'orbstack*.crt' -delete 2>/dev/null || true
+update-ca-certificates >/dev/null 2>&1 || true
+echo cleaned"#
+
+priv const BUILDER_SCRIPT: str = r#"apk update
+apk add --no-cache @PKGS@
+sed -i 's#^\(hero:.*\):/bin/sh$#\1:/bin/bash#' /etc/passwd
+chown -R @UID@:@UID@ /home/hero
+bash --version | head -n1"#
+pub fn builder_script(pkgs: Vec<str>, uid: u32) -> str { BUILDER_SCRIPT.replace("@PKGS@", std.text.join(pkgs, " ")).replace("@UID@", "$uid") }
+
+/// `lab_install.sh` was put there by the service: the repo that it comes from is not open to everybody.
+priv const LAB_SCRIPT: str = r#"cd /home/hero
+bash .hero_solution/lab_install.sh
+hash -r
+lab --version"#
+
+priv const PROC_UP_SCRIPT: str = r#"if hero_proc system ping >/dev/null 2>&1; then echo "hero_proc already answering"; exit 0; fi
+VAR=/home/hero/hero/var
+# by executable: a pgrep -f would match this script's own text
+running=0
+for d in /proc/[0-9]*; do case "$(readlink "$d/exe" 2>/dev/null)" in /home/hero/hero/bin/hero_proc|/home/hero/hero/bin/hero_proc_server) running=1;; esac; done
+if [ "$running" = 0 ]; then
+  rm -f "$VAR/proc/hero_proc_server/hero_proc_server.pid" "$VAR/sockets/local/hero_proc/rpc.sock"
+fi
+mkdir -p "$VAR"
+nohup hero_proc --server >>"$VAR/hero_proc_server.out" 2>&1 </dev/null &
+for i in $(seq 1 60); do
+  hero_proc system ping >/dev/null 2>&1 && { echo "hero_proc up after ${i}s"; exit 0; }
+  sleep 1
+done
+echo "hero_proc --server does not answer after 60s:"; tail -n 30 "$VAR/hero_proc_server.out" || true
+exit 1"#
+
+/// Prints `<repo> TAB <its hero_repo.toml>` for each checkout that has one.
+priv const MANIFESTS_SCRIPT: str = r#"for s in @LIST@; do p=$(lab cd "$s" 2>/dev/null | tail -n1); [ -f "$p/hero_repo.toml" ] && printf '%s\t%s\n' "$s" "$p/hero_repo.toml"; done; true"#
+
+priv const ROUTER_SPEC: str = "/home/hero/.hero_solution/hero_router.json"
+priv const ROUTER_PROBE: str = "curl -s -o /dev/null --max-time 3 http://127.0.0.1:9998/"
+
+priv const ROUTER_PART: str = r#"out=$(curl -s --max-time 30 --unix-socket "$VAR/sockets/local/hero_proc/rpc.sock" -X POST http://localhost/api/jobs/rpc \
+  -H 'content-type: application/json' --data-binary @/home/hero/.hero_solution/hero_router.json)
+case "$out" in *'"error"'*|'') echo "registering hero_router failed: $out"; exit 1 ;; esac
+hero_proc service remove hero_router_server >/dev/null 2>&1 || true
+hero_proc service stop hero_router >/dev/null 2>&1 || true
+hero_proc service start hero_router
+echo "hero_router registered (exec): hero_router --server @ARGS@"
+"#
+
+priv const REGISTER_SCRIPT: str = r#"VAR=/home/hero/hero/var
+mkdir -p "$VAR"
+if ! hero_proc system ping >/dev/null 2>&1; then
+  rm -f "$VAR/proc/hero_proc_server/hero_proc_server.pid" "$VAR/sockets/local/hero_proc/rpc.sock"
+  nohup hero_proc --server >>/tmp/hero_proc_server.out 2>&1 </dev/null &
+fi
+up=0
+for i in $(seq 1 60); do hero_proc system ping >/dev/null 2>&1 && { up=1; break; }; sleep 1; done
+[ "$up" = 1 ] || { echo "hero_proc --server does not answer:"; tail -n 30 /tmp/hero_proc_server.out; exit 1; }
+echo "hero_proc up"
+@ROUTER@for s in @SERVICES@; do
+  echo "== lab service $s start"
+  lab service "$s" start || { echo "lab service $s start failed"; hero_proc service list || true; exit 1; }
+done
+ok=0
+for i in $(seq 1 60); do @PROBE@ && { ok=1; break; }; sleep 1; done
+[ "$ok" = 1 ] || { echo "hero_router does not answer on :9998"; hero_proc service list || true; exit 1; }
+echo "hero_router answers on :9998"
+hero_proc service list || true"#
+
+/// Starts hero_proc, gives it the router when the image is the one that brings it, and starts the services in this order.
+pub fn register_script(router: Option<str>, services: Vec<str>) -> str {
+    let part = if router is .Some(args) { ROUTER_PART.replace("@ARGS@", args) } else { "" }
+    REGISTER_SCRIPT.replace("@ROUTER@", part).replace("@SERVICES@", std.text.join(services, " ")).replace("@PROBE@", ROUTER_PROBE)
+}
+
+/// Of `~/hero/var` an image keeps the store of hero_proc, with the services in it, and the pages.
+priv const VAR_SCRIPT: str = r#"cd /home/hero/hero/var || exit 0
+for e in * .[!.]*; do
+  [ -e "$e" ] || continue
+  case "$e" in hero_proc.db|hero_proc.db-wal|hero_proc.db-shm|www) ;; *) rm -rf "$e" ;; esac
+done
+ls -A"#
+
+priv const UPX: str = "upx --best"
+priv const PACK_SCRIPT: str = r#"apk add --no-cache upx >/dev/null
+set --
+for f in @FILES@; do [ -f "$f" ] && [ ! -L "$f" ] && set -- "$@" "$f"; done
+[ "$#" -gt 0 ] || { echo "packed 0 files"; apk del upx >/dev/null; exit 0; }
+before=$(cat "$@" | wc -c)
+printf '%s\n' "$@" | xargs -P "$(nproc)" -n 1 @UPX@ -q 2>&1 | grep -- '->' || true
+upx -q -t "$@" >/dev/null
+after=$(cat "$@" | wc -c)
+apk del upx >/dev/null
+echo "packed $# files: $((before / 1048576)) MB -> $((after / 1048576)) MB""#
+
+/// Where a program is in an image.
+pub fn box_bin(name: str) -> str { if name == "lab" { "$BOX_HOME/.local/bin/lab" } else { "$BOX_HOME/hero/bin/$name" } }
+pub fn upx_script(bins: Vec<str>) -> str { PACK_SCRIPT.replace("@FILES@", std.text.join([box_bin(b) for b in bins], " ")).replace("@UPX@", UPX) }
+
+/// The help of a program names this option: `--public` is not named by `--public-admin`.
+priv fn help_has(help: str, flag: str) -> bool {
+    let from: u64 = 0
+    while true {
+        let at = help.find_from(flag, from) catch { _ => return false }
+        let end = at + flag.len()
+        let before = at > 0 && in_flag(help.byte(at - 1))
+        let after = end < help.len() && (in_flag(help.byte(end)) || help.byte(end) == '_')
+        if !before && !after { return true }
+        from = end
+    }
+    false
+}
+priv fn in_flag(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '-' }
+
+/// How the router of an image is started: it answers others only `/health`, or, in a test box, everybody everything.
+pub fn router_args(help: str, test_box: bool) -> str fails { machine.Trouble } {
+    let need = if test_box { "--public" } else { "--bind" }
+    if !help_has(help, need) { fail machine.invalid("hero_router has no $need flag").hinted("the router in the builds dir is not a hero_router build: rebuild it (complete stage)") }
+    if !test_box { return "--bind 0.0.0.0:$ROUTER" }
+    if help_has(help, "--public-admin") { "--public=$ROUTER --public-admin" } else { "--public=$ROUTER" }
+}
+
+/// What hero_proc in the image is asked, to keep the router.
+pub fn router_request(args: str, test_box: bool) -> str {
+    let about = if test_box { "hero router (test box): every TCP caller on :9998 is the box" } else { "hero router: :9998 answers the box itself, other TCP callers only /health" }
+    let run = "{\"name\":\"main\",\"script\":${std.json.encode("hero_router --server $args")},\"interpreter\":\"exec\",\"is_process\":true,\"stop_signal\":\"SIGTERM\",\"stop_timeout_ms\":10000,\"retry_policy\":{\"max_attempts\":10,\"delay_ms\":1000,\"backoff\":true,\"max_delay_ms\":30000,\"stability_period_ms\":30000,\"start_timeout_ms\":30000},\"log_level_max\":5,\"timeout_ms\":0,\"dir\":\"\",\"description\":\"\",\"env\":{},\"depends_on\":[],\"health_checks\":[],\"tags\":[],\"singleton\":false,\"tty\":false}"
+    let spec = "{\"name\":\"hero_router\",\"description\":${std.json.encode(about)},\"processes\":[$run],\"class\":\"user\",\"restart\":\"always\",\"status\":\"start\",\"critical\":false,\"handover\":false,\"require_ready\":false,\"after\":[],\"dependency_names\":[],\"ipv4_ports\":[],\"ipv6_ports\":[],\"probes\":[],\"secrets\":[],\"sockets\":[],\"tags\":[]}"
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"service_quick_submit\",\"params\":{\"service\":$spec}}"
+}
+
+/// Around a script for bash: what it prints goes to a log in the box too.
+priv const LOGGED_SCRIPT: str = r#"set -euo pipefail
+mkdir -p "$(dirname @LOG@)"
+printf '=== %s  %s\n' "$(date '+%F %T')" @STEP@ >> @LOG@
+{
+@SCRIPT@
+} 2>&1 | tee -a @LOG@"#
+pub fn logged_script(step: str, log: str, script: str) -> str { LOGGED_SCRIPT.replace("@LOG@", log).replace("@STEP@", quoted(step)).replace("@SCRIPT@", script) }

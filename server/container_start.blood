@@ -49,6 +49,13 @@ pub fn SolutionStartReq.check(r: SolutionStartReq) fails { machine.Trouble } {
     if !is_image_ref(image) { fail machine.invalid("image ${std.json.encode(image)}: not an image reference") }
 }
 
+/// Podman puts the registry before a name that has none. Without this a box would be taken for one of another image, and
+/// replaced with all that is in it.
+pub fn is_same_image(a: str, b: str) -> bool {
+    let (x, y) = (image_key(a).replace("localhost/", "docker.io/library/"), image_key(b).replace("localhost/", "docker.io/library/"))
+    x == y
+}
+
 /// `first` is where it begins to look for a free port when the request names none.
 pub fn Conn.start_solution(c: Conn, r: SolutionStartReq, first: u32) -> SolutionBox needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
     r.check()?
@@ -58,7 +65,7 @@ pub fn Conn.start_solution(c: Conn, r: SolutionStartReq, first: u32) -> Solution
     if r.router_port is .Some(p) && p > 65535 { fail machine.invalid("router_port $p out of range 0..=65535") }
     let host = far_engine(c.socket)
     if c.own_solution(r.name)? is .Some(d) {
-        if !r.reset && d.summary.image == image {
+        if !r.reset && is_same_image(d.summary.image, image) {
             // It keeps the ports that it was made with.
             machine.info(SOLVE, "${r.name} exists: starting it as it is (reset to recreate)")
             if !(d.summary.state is .Running) { let _ = c.switch(d.summary.id, "start", "")? }
@@ -105,7 +112,7 @@ pub fn solution_spec(name: str, image: str, port: Option<u32>) -> ContainerSpec 
     ContainerSpec { name: .Some(name.clone()), image: image.clone(), env: .Some(env), labels: .Some(labels), hostname: .Some(host[0..std.num.min(host.len(), 63)].clone()), ports: .Some(ports), init: .Some(true), pull: .Some(false) }
 }
 
-priv fn Conn.inside(c: Conn, id: str, cmd: Vec<str>) -> ContainerExecResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+pub fn Conn.inside(c: Conn, id: str, cmd: Vec<str>) -> ContainerExecResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
     provide { machine.Report.Quiet } { c.exec(ContainerExecReq { id: id.clone(), cmd: cmd.clone(), env: .Some(hero_env()), user: .Some(HERO.clone()) }, 1048576)? }
 }
 

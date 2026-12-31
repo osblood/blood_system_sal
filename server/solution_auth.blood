@@ -1,0 +1,65 @@
+/// Who we are at a registry: as the caller of the build says, or as `docker login` left it on this machine.
+namespace sal.container
+
+/// The registry in the name of an image.
+pub fn registry_of(image: str) -> str {
+    let at = image.find("/") catch { _ => return "docker.io" }
+    let first = image[0..at].clone()
+    if first.contains(".") || first.contains(":") || first == "localhost" { first } else { "docker.io" }
+}
+
+/// The names under which the login for a registry can stand in the file.
+priv fn keys_for(registry: str) -> Vec<str> { if registry == "docker.io" { ["https://index.docker.io/v1/", "index.docker.io", "docker.io", "registry-1.docker.io"] } else { [registry.clone(), "https://$registry"] } }
+
+priv fn no_login(image: str) -> machine.Trouble { machine.invalid("push to $image: no credentials for ${registry_of(image)}").hinted("pass auth {username, password} or run `docker login` on the engine host") }
+
+priv fn entry(cfg: std.json.Value, group: str, key: str) -> Option<std.json.Value> {
+    let .Some(all) = find(cfg, group) else { return .None }
+    let .Some(one) = all.get_view(key) else { return .None }
+    .Some(one.to_owned())
+}
+
+/// The login in the file itself. None: it is not there, and a helper may have it.
+pub fn login_in(cfg: std.json.Value, image: str) -> Option<RegistryAuth> fails { machine.Trouble } {
+    let keys = keys_for(registry_of(image))
+    for k in keys {
+        let .Some(e) = entry(cfg, "auths", k) else { continue }
+        if full(e, "identitytoken") is .Some(t) { return .Some(RegistryAuth { identity_token: .Some(t), server: .Some(keys[0].clone()) }) }
+        let .Some(a) = full(e, "auth") else { continue }
+        let raw = std.enc.base64_decode_vec(a.trim(), .Standard) catch { _ => fail machine.invalid(".docker/config.json: bad auth entry for $k") }
+        let both = std.text.from_utf8_lossy(raw.view_of())
+        let at = both.find(":") catch { _ => fail no_login(image) }
+        return .Some(RegistryAuth { username: .Some(both[0..at].clone()), password: .Some(both[at + 1..both.len()].clone()), server: .Some(keys[0].clone()) })
+    }
+    .None
+}
+
+/// The program that keeps the logins, or "".
+pub fn helper_in(cfg: std.json.Value, image: str) -> str {
+    let name = ""
+    for k in keys_for(registry_of(image)) { if name == "" && entry(cfg, "credHelpers", k) is .Some(h) { name = h.as_str() ?? "" } }
+    if name == "" { name = text(cfg, "credsStore") }
+    if all_of(name, { b => std.text.is_ascii_alnum(b) || b == '-' }) { name } else { "" }
+}
+
+pub fn login_for(image: str, given: Option<RegistryAuth>) -> RegistryAuth needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if given is .Some(a) && (a.username is .Some(_) || a.identity_token is .Some(_)) { return a.clone() }
+    let kept = std.sys.Fs.read("${machine.Places.all().home}/.docker/config.json") ?? []
+    let cfg = std.json.Value.parse_bytes(kept.view_of()) catch { _ => std.json.Value.Null }
+    if login_in(cfg, image)? is .Some(a) { hide_login(a); return a.clone() }
+    let helper = helper_in(cfg, image)
+    if helper == "" { fail no_login(image) }
+    let keys = keys_for(registry_of(image))
+    for k in keys {
+        let o = machine.run(machine.Spec { program: "docker-credential-$helper", args: ["get"], stdin: .Some(std.bytes.of_str(k)), timeout_ms: 30000, silent: true }) catch { t => { if t.code is .Cancelled { fail t }; break } }
+        if o.code != .Some(0i32) { continue }
+        let v = std.json.Value.parse_bytes(o.out.view_of()) catch { _ => continue }
+        let (user, secret) = (text(v, "Username"), text(v, "Secret"))
+        if secret == "" { continue }
+        let a = if user == "<token>" { RegistryAuth { identity_token: .Some(secret), server: .Some(keys[0].clone()) } } else { RegistryAuth { username: .Some(user), password: .Some(secret), server: .Some(keys[0].clone()) } }
+        hide_login(a)
+        return a
+    }
+    fail no_login(image)
+}
+priv fn hide_login(a: RegistryAuth) needs { machine.Report } { for s in [a.password.clone() ?? "", a.identity_token.clone() ?? ""] { if s != "" { machine.Report.hide(s) } } }

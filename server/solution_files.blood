@@ -1,0 +1,202 @@
+/// The files of a solutions build on this machine: what comes out of the box of the complete stage, and what goes from there
+/// into an image. All of it can be large, so it goes through a part at a time.
+namespace sal.container
+
+priv const AT_ONCE: u64 = 1048576
+
+@derive(std.Json) pub struct BuiltBinary { pub name: str = "", pub path: str = "", pub bytes: u64 = 0, pub sha256: str = "" }
+
+/// A tar file that is read, as it is.
+priv struct TarIn { priv path: str, priv at: u64 = 0, priv r: tar.Reader = tar.Reader.with_options(tar.Options.raw()) }
+
+priv fn TarIn.next(mut t: TarIn, fd: std.os.Fd) -> tar.Step needs { std.sys.Fs } fails { machine.Trouble } {
+    while true {
+        let s = t.r.next() catch { e => fail machine.internal("${t.path}: $e") }
+        if !(s is .NeedMore) { return s }
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, t.at, AT_ONCE, mut part) catch { e => fail machine.of_io(t.path, e) }
+        if n == 0 { t.r.finish() } else { t.r.push(part.view_of()); t.at += n }
+    }
+    .End
+}
+
+/// The file `dest` out of the entry that came last. It grows beside its place and gets its name when it is whole.
+priv fn TarIn.put(mut t: TarIn, fd: std.os.Fd, dest: str, mode: u32) -> (u64, str) needs { std.sys.Fs, machine.Disk, machine.Report } fails { machine.Trouble } {
+    let folder = std.path.parent(dest) ?? "/"
+    std.sys.Fs.make_dir_all(folder) catch { e => fail machine.of_io(folder, e) }
+    let part = "$folder/.${last_part(dest, "/")}.partial"
+    let to = std.sys.Fs.open(part, .Truncate) catch { e => fail machine.of_io(part, e) }
+    let (hash, size): (std.crypto.Sha256, u64) = (std.crypto.Sha256.new(), 0)
+    let done = try {
+        while true {
+            machine.go_on()?
+            let .Data { at, len } = t.next(fd)? else { break }
+            let bytes = t.r.buffer()[at..at + len]
+            hash.update(bytes)
+            size += len
+            std.sys.Fs.write_all(to, bytes) catch { e => fail machine.of_io(part, e) }
+        }
+    }
+    std.sys.Fs.close_quiet(move to)
+    if done is .Err(e) { std.sys.Fs.remove(part) ?? (); fail e }
+    machine.Disk.set_mode(part, mode) catch { e => fail machine.of_io(part, e) }
+    std.sys.Fs.rename(part, dest) catch { e => fail machine.of_io(dest, e) }
+    (size, std.enc.hex_32(hash.finish()))
+}
+
+/// The files right below `top` in a tar file, as programs in `dir`. What is in folders below it, and what is hidden, stays out.
+pub fn programs_from(src: str, top: str, dir: str) -> Vec<BuiltBinary> needs { std.sys.Fs, machine.Disk, machine.Report } fails { machine.Trouble } {
+    let fd = open_source(src)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let (t, out): (TarIn, Vec<BuiltBinary>) = (TarIn { path: src.clone() }, [])
+    while true {
+        let h = match t.next(fd)? { .Entry { header } => header, .End => break, _ => continue }
+        let name = plain_path(h.path)
+        if top != "" && name.starts_with("$top/") { name = name[top.len() + 1..name.len()].clone() }
+        if name == "" || name == top || name.contains("/") || name.starts_with(".") { continue }
+        let dest = "$dir/$name"
+        match h.kind {
+            .Symlink => {
+                let to = last_part(h.link, "/")
+                std.sys.Fs.remove(dest) ?? ()
+                std.sys.Fs.symlink(to, dest) catch { e => fail machine.of_io(dest, e) }
+                out.push(BuiltBinary { name, path: dest, sha256: "-> $to" })
+            }
+            .Regular => {
+                let (bytes, sum) = t.put(fd, dest, 0o755)?
+                machine.info(SOLVE, "  $name  ${bytes / 1024} KB  ${sum[0..12]}")
+                out.push(BuiltBinary { name, path: dest, bytes, sha256: sum })
+            }
+            _ => (),
+        }
+    }
+    out
+}
+priv fn plain_path(p: str) -> str { let s = p.clone(); while s.starts_with("./") || s.starts_with("/") { s = s[if s.starts_with("/") { 1 } else { 2 }..s.len()].clone() }; while s.ends_with("/") { s = s[0..s.len() - 1].clone() }; s }
+
+/// The first file in a tar file, for one that holds only that.
+pub fn one_file_from(src: str, dest: str) -> bool needs { std.sys.Fs, machine.Disk, machine.Report } fails { machine.Trouble } {
+    let fd = open_source(src)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let t = TarIn { path: src.clone() }
+    while true {
+        match t.next(fd)? {
+            .Entry { header } => if header.kind is .Regular { let _ = t.put(fd, dest, 0o644)?; return true },
+            .End => return false,
+            _ => (),
+        }
+    }
+    false
+}
+
+/// A tar file that is written.
+priv struct TarOut { priv path: str, priv w: tar.Writer = tar.Writer.with_options(tar.Options.raw()), priv waits: Vec<u8> = [], priv count: u64 = 0 }
+
+priv fn no_entry(path: str, e: tar.Error) -> machine.Trouble { machine.internal("$path: $e") }
+priv fn TarOut.flush(mut o: TarOut, fd: std.os.Fd, least: u64) needs { std.sys.Fs } fails { machine.Trouble } {
+    if o.waits.len() <= least { return }
+    std.sys.Fs.write_all(fd, o.waits.view_of()) catch { e => fail machine.of_io(o.path, e) }
+    o.waits.clear()
+}
+priv fn TarOut.add(mut o: TarOut, fd: std.os.Fd, h: tar.Header, data: [u8]) needs { std.sys.Fs } fails { machine.Trouble } {
+    o.w.write_entry(h, data, mut o.waits) catch { e => fail no_entry(h.path, e) }
+    o.count += 1
+    o.flush(fd, AT_ONCE)?
+}
+/// A file of this machine as it is now.
+priv fn TarOut.add_file(mut o: TarOut, fd: std.os.Fd, h: tar.Header, src: str) needs { std.sys.Fs, machine.Report } fails { machine.Trouble } {
+    let from = std.sys.Fs.open(src, .Read) catch { e => fail machine.of_io(src, e) }
+    defer std.sys.Fs.close_quiet(move from)
+    o.w.begin_entry(h, mut o.waits) catch { e => fail no_entry(h.path, e) }
+    let at: u64 = 0
+    while at < h.size {
+        machine.go_on()?
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(from, at, std.num.min(AT_ONCE, h.size - at), mut part) catch { e => fail machine.of_io(src, e) }
+        if n == 0 { break }
+        o.w.write_data(part.view_of(), mut o.waits) catch { e => fail no_entry(h.path, e) }
+        o.flush(fd, AT_ONCE)?
+        at += n
+    }
+    o.w.end_entry(mut o.waits) catch { e => fail no_entry(h.path, e) }
+    o.count += 1
+}
+priv fn finish_tar(move o: TarOut, fd: std.os.Fd) needs { std.sys.Fs } fails { machine.Trouble } {
+    let TarOut { path, w, waits, .. } = move o
+    tar.Writer.finish(move w, mut waits) catch { e => fail no_entry(path, e) }
+    std.sys.Fs.write_all(fd, waits.view_of()) catch { e => fail machine.of_io(path, e) }
+}
+
+/// Of the pages of all services those of these: `www/<service>` and `www/<service>_...`. None: there are none.
+pub fn pages_for(src: str, services: Vec<str>, to: str) -> bool needs { std.sys.Fs, machine.Report } fails { machine.Trouble } {
+    if !(std.sys.Fs.exists(src) ?? false) { return false }
+    let fd = open_source(src)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let out_fd = std.sys.Fs.open(to, .Truncate) catch { e => fail machine.of_io(to, e) }
+    defer std.sys.Fs.close_quiet(move out_fd)
+    let (t, o) = (TarIn { path: src.clone() }, TarOut { path: to.clone() })
+    let taking = false
+    while true {
+        match t.next(fd)? {
+            .Entry { header } => {
+                let parts = plain_path(header.path).split("/")
+                let top = if parts.len() > 1 { parts[1].clone() } else { "" }
+                taking = false
+                for s in services { if top == s || top.starts_with("${s}_") { taking = true } }
+                if taking { machine.go_on()?; o.count += 1; o.w.begin_entry(header, mut o.waits) catch { e => fail no_entry(header.path, e) } }
+            }
+            .Data { at, len } => if taking { o.w.write_data(t.r.buffer()[at..at + len], mut o.waits) catch { e => fail no_entry(src, e) }; o.flush(out_fd, AT_ONCE)? },
+            .EntryEnd => if taking { o.w.end_entry(mut o.waits) catch { e => fail no_entry(src, e) } },
+            _ => break,
+        }
+    }
+    let some = o.count > 0
+    finish_tar(move o, out_fd)?
+    some
+}
+
+priv const MANIFEST_FILE: str = "hero_os.manifest.json"
+priv fn manifest_of(builds: str, repo: str) -> str { "$builds/manifests/$repo/hero_repo.toml" }
+
+/// What an image gets of its own: the programs, where each service is described, and the list of all services in it. The owner
+/// of everything is the user of the box.
+pub struct Payload { pub builds: str, pub bins: Vec<str>, pub services: Vec<str>, pub uid: u32, pub now: i64 }
+
+priv fn Payload.header(p: Payload, path: str, mode: u32, size: u64) -> tar.Header { tar.Header { path: path.clone(), mode, size, uid: p.uid.to_u64(), gid: p.uid.to_u64(), mtime: p.now } }
+priv fn Payload.folder(p: Payload, path: str) -> tar.Header { let h = p.header(path, 0o755, 0); h.kind = .Directory; h }
+
+pub fn Payload.write(p: Payload, to: str) needs { std.sys.Fs, machine.Report } fails { machine.Trouble } {
+    let fd = std.sys.Fs.open(to, .Truncate) catch { e => fail machine.of_io(to, e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let o = TarOut { path: to.clone() }
+    let folders: Vec<str> = ["home/hero", "home/hero/hero", "home/hero/hero/bin", "home/hero/hero/code", "home/hero/hero/var", "home/hero/.local", "home/hero/.local/bin", "home/hero/.hero_solution"]
+    for d in folders { o.add(fd, p.folder(d), [])? }
+    for b in p.bins {
+        let (at, src) = (box_bin(b)[1..box_bin(b).len()].clone(), "${p.builds}/$b")
+        let s = std.sys.Fs.lstat(src) catch { e => fail machine.of_io(src, e) }
+        if s.kind is .Symlink {
+            let h = p.header(at, 0o777, 0)
+            h.kind = .Symlink
+            h.link = std.sys.Fs.read_link(src) catch { e => fail machine.of_io(src, e) }
+            o.add(fd, h, [])?
+        } else { o.add_file(fd, p.header(at, 0o755, s.len), src)? }
+    }
+    for s in p.services {
+        let text = std.sys.Fs.read(manifest_of(p.builds, s)) catch { _ => continue }
+        o.add(fd, p.folder("home/hero/hero/code/$s"), [])?
+        o.add(fd, p.header("home/hero/hero/code/$s/hero_repo.toml", 0o644, text.len()), text.view_of())?
+    }
+    let list = std.bytes.of_str("${std.text.join(p.services, "\n")}\n")
+    o.add(fd, p.header("home/hero/.hero_solution/services", 0o644, list.len()), list.view_of())?
+    if (try std.sys.Fs.read("${p.builds}/$MANIFEST_FILE")) is .Ok(m) { o.add(fd, p.header("home/hero/.hero_solution/MANIFEST.json", 0o644, m.len()), m.view_of())? }
+    finish_tar(move o, fd)?
+}
+
+/// One small file, for a folder of a box.
+priv fn one_file_tar(name: str, body: str, uid: u32, now: i64) -> Vec<u8> fails { machine.Trouble } {
+    let (w, out): (tar.Writer, Vec<u8>) = (tar.Writer.with_options(tar.Options.raw()), [])
+    let bytes = std.bytes.of_str(body)
+    w.write_entry(tar.Header { path: name.clone(), mode: 0o644, size: bytes.len(), uid: uid.to_u64(), gid: uid.to_u64(), mtime: now }, bytes.view_of(), mut out) catch { e => fail no_entry(name, e) }
+    tar.Writer.finish(move w, mut out) catch { e => fail no_entry(name, e) }
+    out
+}

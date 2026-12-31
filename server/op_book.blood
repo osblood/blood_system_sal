@@ -91,9 +91,11 @@ pub struct Book {
     pub bytes: u64,
     /// The locks on git repositories that callers keep between their calls.
     pub leases: Map<str, sal.git.Held>,
+    /// What lives only as long as the server and is never on the disk, by name.
+    pub shelf: Map<str, str>,
 }
 
-pub fn Book.new() -> Book { Book { ops: Map.new(), queue: [], slots: Map.new(), held: Map.new(), taken: Map.new(), draining: false, bytes: 0, leases: Map.new() } }
+pub fn Book.new() -> Book { Book { ops: Map.new(), queue: [], slots: Map.new(), held: Map.new(), taken: Map.new(), draining: false, bytes: 0, leases: Map.new(), shelf: Map.new() } }
 
 /// One key once: alone wins.
 priv fn merged(locks: Vec<Lock>) -> Vec<Lock> {

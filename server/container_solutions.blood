@@ -1,5 +1,5 @@
 /// The images with a whole Hero in them, called solutions: start one, keep one as a file, bring it back, and what is known of
-/// the last build. The build itself is not made.
+/// the last build. The build itself is in `solution_run.blood` and `solution_stage.blood`.
 namespace sal.container
 
 priv const RUN: str = "container_solutions_builder"

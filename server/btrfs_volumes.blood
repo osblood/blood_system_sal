@@ -45,7 +45,11 @@ priv fn run_as_root(argv: Vec<str>) -> str needs { machine.Places, std.sys.Fs, s
 priv fn inside(f: BtrfsFault, kind: Failure, what: str) -> BtrfsFault { BtrfsFault { kind, text: "$what: ${f.shown()}" } }
 priv fn unreadable(what: str, e: std.json.Bad) -> BtrfsFault { BtrfsFault { kind: .Unreadable, text: "$what: ${e.format()}" } }
 
-priv fn must_be_btrfs(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { let _ = run_as_root(show_filesystem(path)) catch { f => fail inside(f, .Path, "Failed to verify Btrfs filesystem at $path") } }
+/// The kernel says it for any folder. The btrfs tools only know mount points, so they are asked only when it says no.
+priv fn must_be_btrfs(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    if (try run(["stat", "-f", "-c", "%T", path.clone()])) is .Ok(kind) && kind.trim() == "btrfs" { return }
+    let _ = run_as_root(show_filesystem(path)) catch { f => fail inside(f, .Path, "Failed to verify Btrfs filesystem at $path") }
+}
 priv fn parent_of(path: str) -> str { std.path.parent(path) catch { _ => "/" } }
 
 pub fn all_mounts() -> Vec<BtrfsMount> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {

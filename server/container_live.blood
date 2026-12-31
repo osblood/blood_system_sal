@@ -104,7 +104,7 @@ priv fn check_spec(given: ContainerSpec) -> ContainerSpec needs { sal.engine.Eng
 priv fn named(name: Option<str>) -> Vec<str> { if name is .Some(n) { ["container:$n"] } else { [] } }
 priv fn secret_of(a: Option<RegistryAuth>) -> Vec<str> { if a is .Some(x) && some(x.password) is .Some(p) { [p] } else { [] } }
 
-pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random } {
+pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.ProcSys } {
     fn engine_info(target: ContainerTarget) -> EngineInfo fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.info() catch { t => fail sal.engine.fault(t) } } }
     fn engine_deploy(req: EngineDeployReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
         let host = (req.ssh.clone() ?? "").trim()
@@ -244,11 +244,27 @@ pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Call
     fn network_list(target: ContainerTarget) -> std.Vec<NetworkInfo> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.networks() catch { t => fail sal.engine.fault(t) } } }
     fn network_create(req: NetworkCreateReq) -> NetworkInfo fails { rpcbin.Fault } { audit("network create ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.make_network(req) catch { t => fail sal.engine.fault(t) } } }
     fn network_remove(req: NetworkRef) -> bool fails { rpcbin.Fault } { audit("network remove ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove_network(req.name) catch { t => fail sal.engine.fault(t) } } }
-    fn solution_services(refresh: bool) -> std.Vec<SolutionService> fails { rpcbin.Fault } { rpcbin.not_made("solution_services")? }
+    fn solution_services(refresh: bool) -> std.Vec<SolutionService> fails { rpcbin.Fault } {
+        let set = solve_settings()
+        set.check() catch { t => fail sal.engine.fault(t) }
+        if !refresh && known_services(set.org) is .Some(all) { return all.clone() }
+        let key = sal.install.setting("FORGE_TOKEN") ?? ""
+        let all = provide { machine.Report.Quiet } { services_on_forge(set, key) catch { t => fail sal.engine.fault(t) } }
+        let kept = std.json.encode(KnownServices { org: set.org.clone(), at: sal.engine.now_s(), all: all.clone() })
+        sal.engine.Engine.book() { mut b => b.shelf.insert(SERVICES.clone(), kept.clone()) }
+        all
+    }
     fn solution_build(req: SolutionBuildReq) -> SolutionRun fails { rpcbin.Fault } {
-        // Not made: the stages of a build run hundreds of steps in containers of their own. A wrong request is refused as such.
         req.check() catch { t => fail sal.engine.fault(t) }
-        rpcbin.not_made("solution_build")?
+        let set = solve_settings()
+        set.check() catch { t => fail sal.engine.fault(t) }
+        provide { machine.Report.Quiet } {
+            let c = here(req.target)?
+            let named = [x.name.clone() for x in req.custom.clone() ?? []]
+            audit("solution build (${if req.compile { "compile" } else { "download" }}${if req.reset { ", reset" } else { "" }}${if some(req.push) is .Some(p) { ", push $p" } else { "" }}): ${std.text.join(req.services, " ")}${if named.is_empty() { "" } else { "; custom ${std.text.join(named, " ")}" }}")
+            let login = if req.auth is .Some(a) { std.json.encode(a) } else { "" }
+            c.solution_build(BuildOrder { req: req.clone(), set, cli: own_program() }) { sal.engine.Engine.book() { mut b => b.shelf.insert(LOGIN.clone(), login.clone()) } } catch { t => fail sal.engine.fault(t) }
+        }
     }
     fn solution_status(target: ContainerTarget) -> SolutionStatus fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.solutions(sal.engine.setting_text("solutions.quality").trim(), sal.engine.now_ms().to_i64() / 1000) catch { t => fail sal.engine.fault(t) } } }
     fn solution_forget(run_sid: std.Option<str>) -> std.Vec<str> fails { rpcbin.Fault } {
@@ -274,11 +290,51 @@ pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Call
     fn solution_export_result(op_id: str) -> FileResult fails { rpcbin.Fault } { sal.engine.result<FileResult>(op_id, "container.solution_export")? }
     fn solution_import(req: SolutionImportReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
         let src = req.src.trim()
-        if src.starts_with("http://") || src.starts_with("https://") { fail sal.engine.fault(machine.unsupported("solution_import cannot download yet: fetch $src first, and give the path of the file")) }
+        // What is fetched is written here first; a file that is here is only read.
+        if machine.is_web(src) { return begin(Plan { kind: "solution_import", title: "solution import ${machine.shown_url(src)}", target: req.target.clone(), options: req.op.clone(), alone: ["path:${import_path(src)}"], todo: .BringSolution { src, sha256: req.sha256.clone() ?? "" } })? }
         src = sal.engine.path(src, .Read)?
         begin(Plan { kind: "solution_import", title: "solution import ${machine.shown_url(src)}", target: req.target.clone(), options: req.op.clone(), beside: ["path:$src"], todo: .BringSolution { src, sha256: req.sha256.clone() ?? "" } })?
     }
     fn solution_import_result(op_id: str) -> std.Vec<str> fails { rpcbin.Fault } { sal.engine.result<std.Vec<str>>(op_id, "container.solution_import")? }
-    fn solution_stage(req: SolutionStageReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("solution_stage")? }
+    fn solution_stage(req: SolutionStageReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let name = req.stage.trim()
+        // The jobs of the run name no engine: then it is the one that the build was asked for.
+        let target = if names_engine(req.target) { req.target.clone() } else { asked_engine() catch { t => fail sal.engine.fault(t) } }
+        let login = ""
+        if name == "push" { sal.engine.Engine.book() { mut b => login = b.shelf.lookup(LOGIN) ?? "" } }
+        let auth: Option<RegistryAuth> = if login == "" { .None } else { try std.json.decode<RegistryAuth>(login) }
+        // One at a time: they share the boxes, the record and the folder with programs, whatever engine it is.
+        begin(Plan { kind: "solution_stage", title: "solution stage $name", target, options: req.op.clone(), alone: ["solution:$BUILD_KEY"], secrets: secret_of(auth), todo: .SolutionStage(StageOrder { name, now: solve_settings(), auth }) })?
+    }
     fn solution_stage_result(op_id: str) -> SolutionJob fails { rpcbin.Fault } { sal.engine.result<SolutionJob>(op_id, "container.solution_stage")? }
 }
+
+// ---- the build of the solutions ----
+
+priv const SERVICES: str = "solutions.services"
+priv const LOGIN: str = "solutions.login"
+priv const SERVICES_S: i64 = 600
+@derive(std.Json) priv struct KnownServices { priv org: str = "", priv at: i64 = 0, priv all: Vec<SolutionService> = [] }
+
+/// What the Forge said less than ten minutes ago.
+priv fn known_services(org: str) -> Option<Vec<SolutionService>> needs { sal.engine.Engine, std.sys.Clock } {
+    let kept = ""
+    sal.engine.Engine.book() { mut b => kept = b.shelf.lookup(SERVICES) ?? "" }
+    let k = std.json.decode<KnownServices>(kept) catch { _ => return .None }
+    if k.org == org && sal.engine.now_s() - k.at < SERVICES_S { .Some(k.all.clone()) } else { .None }
+}
+
+/// As they are now; a build that began keeps those that it had.
+priv fn solve_settings() -> SolveSettings needs { sal.engine.Engine, machine.Places, std.sys.Net } {
+    let forge = sal.install.setting("FORGE_URL") ?? ""
+    while forge.ends_with("/") { forge = forge[0..forge.len() - 1].clone() }
+    let s = SolveSettings { org: sal.engine.setting_text("solutions.org").trim(), quality: sal.engine.setting_text("solutions.quality").trim(), base_image: sal.engine.setting_text("solutions.base_image").trim(), uid: sal.engine.setting("solutions.uid").to_u32(), router_host_port: sal.engine.setting("solutions.router_host_port").to_u32(), min_free_bytes: sal.engine.setting("solutions.min_free_bytes") }
+    if forge != "" { s.forge_url = forge }
+    s
+}
+
+priv fn names_engine(t: Option<ContainerTarget>) -> bool { if t is .Some(x) { (x.socket.clone() ?? "").trim() != "" || (x.ssh.clone() ?? "").trim() != "" } else { false } }
+priv fn asked_engine() -> Option<ContainerTarget> needs { machine.Places, std.sys.Fs } fails { machine.Trouble } { if last_request()? is .Some(r) { r.target.clone() } else { .None } }
+
+/// The file of this program. After an update of a program that still runs, the system says ` (deleted)` behind it.
+priv fn own_program() -> str needs { std.sys.Process } { let p = std.sys.Process.self_path() ?? ""; if p.ends_with(" (deleted)") { p[0..p.len() - 10].clone() } else { p } }

@@ -1,12 +1,13 @@
-# Run a script inside a box, as its owner, and fail when the script does. Gives what it printed.
+# Run a script inside a box, as its owner or `user`, and fail when the script does. Gives what it printed.
 flow blood_system_sal_e2e_sh "Run a script inside a box"
 
 input box: string
 input script: string
+input user: string = 'hero'
 
 fn verdict(code: int, out: string, errout: string) -> string = code == 0 ? 'ok' : 'exit ' + string(code) + ': ' + errout + ' ' + out
 
-started = hero_system_sal.container.container_exec(req={id=box, cmd=['bash', '-euo', 'pipefail', '-c', script], user='hero', timeout_ms=280000u})
+started = hero_system_sal.container.container_exec(req={id=box, cmd=['bash', '-euo', 'pipefail', '-c', script], user=user, timeout_ms=280000u})
     label "Start the script"
     no retry
 

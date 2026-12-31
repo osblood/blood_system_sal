@@ -1,0 +1,527 @@
+/// One stage of the solutions build. The run in hero_proc has a job for each, and they follow each other: what one leaves is
+/// an image, a container, or files in the builds folder, and what is known of them stands in `state.json`. A stage whose
+/// image has the same sum already does nothing.
+namespace sal.container
+
+priv const SUM: str = "org.hero.solution.hash"
+priv const ROLE: str = "org.hero.solution.role"
+/// Written beside the programs once all of them are there.
+priv const COMPLETE_MARK: str = ".hero_os_complete.hash"
+priv const LAYOUT: str = "var-keep-1"
+priv const ALPINE_PKGS: Vec<str> = ["ca-certificates", "curl", "tzdata", "procps"]
+/// The tools and the C toolchain of the builder, sorted, each once.
+priv const BUILDER_PKGS: Vec<str> = ["bash", "build-base", "ca-certificates", "clang", "cmake", "coreutils", "curl", "findutils", "gcompat", "git", "grep", "gzip", "jq", "libgcc", "linux-headers", "make", "openssh-client", "openssl-dev", "openssl-libs-static", "perl", "pkgconf", "procps", "sed", "tar", "tzdata", "wget", "xz", "zstd"]
+priv const BOX_OUT: u64 = 1048576
+priv const SH: str = "[\"/bin/sh\"]"
+priv const BASH: str = "[\"/bin/bash\"]"
+priv const PROC_CMD: str = "[\"hero_proc\",\"--server\"]"
+
+/// What is known of a step: `done`, `skipped` or `failed`.
+@derive(std.Json) pub struct SolveStep { pub name: str = "", pub state: str = "pending", pub detail: str = "", pub hash: str = "", pub started: i64 = 0, pub finished: i64 = 0 }
+@derive(std.Json) pub struct SolveRecord { pub imagename: str = "", pub builder: str = "", pub runtime: str = "", pub builder_id: str = "", pub request: str = "", pub steps: Vec<SolveStep> = [], pub last_error: Option<str> = .None }
+
+/// What the caller of a stage gives with it.
+pub struct StageOrder { pub name: str, pub now: SolveSettings, pub auth: Option<RegistryAuth> = .None }
+
+priv struct Stage { priv c: Conn, priv set: SolveSettings, priv req: SolutionBuildReq, priv platform: str, priv labp: str, priv builds: str, priv rec: SolveRecord, priv auth: Option<RegistryAuth>, priv key: str }
+priv struct Boxed { priv id: str, priv name: str }
+
+priv fn build_dir() -> str needs { machine.Places } { "${solutions_root()}/$BUILD_KEY" }
+
+/// A file of the build, written whole or not at all.
+priv fn keep_state(name: str, json: str) needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    std.sys.Fs.make_dir_all(build_dir()) catch { e => fail machine.of_io(build_dir(), e) }
+    let v = std.json.Value.parse(json) catch { e => fail machine.internal("$name: $e") }
+    std.sys.Fs.write_atomic(state_file(name), std.bytes.of_str(pretty(v)).view_of()) catch { e => fail machine.of_io(state_file(name), e) }
+}
+
+/// The settings that the last build began with, or `now` when there was none.
+pub fn build_settings(now: SolveSettings) -> SolveSettings needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let .Some(t) = saved("settings")? else { return now.clone() }
+    std.json.decode<SolveSettings>(t) catch { e => fail machine.internal("${state_file("settings")}: $e").hinted("start the build again with solution_build") }
+}
+
+priv fn known_steps() -> SolveRecord needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let .Some(t) = saved("state")? else { return SolveRecord {} }
+    std.json.decode<SolveRecord>(t) catch { e => fail machine.internal("${state_file("state")}: unreadable record: $e").hinted("delete it or build with reset=true") }
+}
+
+priv fn job_of(name: str, state: str, detail: str) -> SolutionJob { SolutionJob { name: name.clone(), state: state.clone(), detail: .Some(detail.clone()) } }
+priv fn brief(id: str) -> str { short(if id.starts_with("sha256:") { id[7..id.len()].clone() } else { id.clone() }) }
+
+// ---- the record ----
+
+priv fn Stage.note(mut s: Stage, st: SolveStep) { for i in 0..s.rec.steps.len() { if s.rec.steps[i].name == st.name { s.rec.steps[i] = st.clone(); return } }; s.rec.steps.push(st.clone()) }
+
+priv fn Stage.skip(s: Stage, name: str, why: str) -> SolutionJob needs { machine.Report } { machine.info(SOLVE, "── $name: skipped ($why)"); job_of(name, "skipped", why) }
+
+priv fn Stage.begin(s: Stage, name: str) -> i64 needs { machine.Report, std.sys.Clock } fails { machine.Trouble } { machine.go_on()?; machine.Report.progress(name, 0, 1); machine.info(SOLVE, "── $name"); sal.engine.now_s() }
+
+/// Writes down how a step went, good or bad.
+priv fn Stage.close(mut s: Stage, st: SolveStep, went: std.Result<str, machine.Trouble>) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Clock } fails { machine.Trouble } {
+    match went {
+        .Ok(detail) => {
+            machine.info(SOLVE, "── ${st.name}: ok ($detail)")
+            s.note(SolveStep { state: "done", detail: detail.clone(), finished: sal.engine.now_s(), ..st.clone() })
+            s.rec.last_error = .None
+            keep_state("state", std.json.encode(s.rec))?
+            detail.clone()
+        }
+        .Err(t) => {
+            machine.Report.say(.Error, SOLVE, "── ${st.name}: FAILED: ${t.message}")
+            if t.hint != "" { machine.Report.say(.Error, SOLVE, "   ${t.hint}") }
+            s.note(SolveStep { state: "failed", detail: t.message.clone(), hash: "", finished: sal.engine.now_s(), ..st.clone() })
+            s.rec.last_error = .Some("${st.name}: ${t.message}")
+            keep_state("state", std.json.encode(s.rec)) catch { e => machine.Report.say(.Error, SOLVE, "could not save the record: ${e.message}") }
+            fail t.at_step(st.name)
+        }
+    }
+}
+
+// ---- images ----
+
+priv fn Stage.image(s: Stage, role: str) -> str { "${image_repo(role)}:${s.set.quality}" }
+
+priv fn Stage.image_id(s: Stage, role: str) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let v = s.c.look_image(s.image(role)) catch { t => fail t.hinted("${s.image(role)} is missing: run its stage first (hero_system_sal solutions stage $role)") }
+    image_detail_of(v).summary.id
+}
+
+/// The id of the image of a role when it was made of exactly this.
+priv fn Stage.current(s: Stage, role: str, sum: str) -> Option<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let v = s.c.look_image(s.image(role)) catch { _ => return .None }
+    let i = image_detail_of(v).summary
+    if (i.labels.lookup(SUM) ?? "") == sum { .Some(i.id) } else { .None }
+}
+priv fn Stage.why_current(s: Stage, role: str, id: str) -> str { "${s.image(role)} is up to date (${brief(id)})" }
+
+/// What an image is told besides its files.
+priv fn Stage.changes(s: Stage, role: str, sum: str, cmd: str) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = ["USER $HERO", "WORKDIR $BOX_HOME", "ENV HOME=$BOX_HOME", "ENV PATH=$HERO_PATH", "ENV LANG=C.UTF-8", "ENV CARGO_HOME=$BOX_HOME/hero/rust/cargo", "ENV RUSTUP_HOME=$BOX_HOME/hero/rust/rustup", "CMD $cmd"]
+    // One in each line: Podman takes all that stands behind the first `=` as its value.
+    for (k, v) in [(MARK, image_repo(role)), (OWNED, BUILD_KEY), (ROLE, role.clone()), (SUM, sum.clone()), ("org.hero.quality", s.set.quality.clone()), ("org.hero.platform", s.labp.clone()), ("org.hero.mode", mode_flags(s.req.compile, s.set.quality).1), ("org.hero.production", "${s.req.production}"), ("org.hero.built", "${sal.engine.now_s()}")] { out.push("LABEL $k=$v") }
+    out
+}
+
+priv fn Stage.commit(s: Stage, b: Boxed, role: str, sum: str, cmd: str) -> ImageResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    s.c.commit(ContainerCommitReq { id: b.id.clone(), repo: image_repo(role), tag: .Some(s.set.quality.clone()), message: .Some("solution_stage $role"), changes: .Some(s.changes(role, sum, cmd)), pause: false })?
+}
+
+/// The files of a box as an image of one layer: what earlier layers had is not in it. The file stays, as a copy of the image.
+priv fn Stage.flatten(s: Stage, b: Boxed, role: str, sum: str, cmd: str) -> ImageResult needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let file = "${s.builds}/images/${image_repo(role)}.tgz"
+    let f = s.c.export(b.id, file, true)?
+    machine.info(SOLVE, "exported ${f.path} (${f.bytes / 1048576} MB)")
+    s.c.import_image(file, ImageImportReq { src: file.clone(), repo: image_repo(role), tag: .Some(s.set.quality.clone()), changes: .Some(s.changes(role, sum, cmd)), message: .Some("solution_stage $role"), platform: .Some(s.platform.clone()) })?
+}
+
+// ---- boxes ----
+
+priv fn box_name(role: str) -> str { "${BUILD_KEY}_$role" }
+
+/// The container of that name when this build made it. Another one is left alone.
+priv fn Conn.own_box(c: Conn, name: str) -> Option<ContainerDetail> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let d = c.detail(name) catch { t => { if t.code == .NotFound { return .None }; fail t } }
+    if (d.summary.labels.lookup(OWNED) ?? "") != BUILD_KEY { fail machine.conflict("a container named $name exists and is not this solution's (label $OWNED=$BUILD_KEY missing)").hinted("remove or rename it: docker rm -f $name") }
+    .Some(d)
+}
+
+priv fn box_labels(role: str) -> Map<str, str> { let m: Map<str, str> = Map.new(); m.insert(OWNED.clone(), BUILD_KEY.clone()); m.insert(ROLE.clone(), role.clone()); m }
+
+/// A box of a role from an image, which waits for what it is told.
+priv fn Stage.make_box(s: Stage, role: str, image: str) -> Boxed needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = box_name(role)
+    let made = s.c.create(ContainerSpec { name: .Some(name.clone()), image: image.clone(), cmd: .Some(["sleep", "infinity"]), env: .Some(hero_env()), labels: .Some(box_labels(role)), hostname: .Some(name.replace("_", "-")), init: .Some(true), platform: .Some(s.platform.clone()), pull: .Some(image == s.set.base_image) })?
+    let _ = s.c.switch(made.id, "start", "")?
+    Boxed { id: made.id.clone(), name }
+}
+priv fn Stage.fresh_box(s: Stage, role: str, image: str) -> Boxed needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    if s.c.own_box(box_name(role))? is .Some(d) { let _ = s.c.remove(d.summary.id, true, false)? }
+    s.make_box(role, image)?
+}
+priv fn Stage.drop_box(s: Stage, b: Boxed) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } { let _ = s.c.remove(b.id, true, false) catch { t => { machine.warn(SOLVE, "could not remove ${b.name}: ${t.message}"); false } } }
+
+/// Runs a script in a box to its end, and gives what it printed. `log`: with bash, and with a log inside the box that stays there.
+priv fn Stage.in_box(s: Stage, b: Boxed, user: str, step: str, script: str, log: bool) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    machine.go_on()?
+    let root = user == "root"
+    let file = step.replace(":", "_")
+    let dir = if root { "/root/.hero_solution/logs" } else { "$BOX_HOME/.hero_solution/logs" }
+    let cmd: Vec<str> = if log { ["bash", "-c", logged_script(step, "$dir/$file.log", script)] } else { ["/bin/sh", "-c", "set -eu\n$script"] }
+    let env = hero_env()
+    // Only the steps in which `lab` fetches a repo know the key, and only while they run: an image must never have it.
+    if s.key != "" && step.starts_with("svc_") { env.insert("FORGE_TOKEN", s.key.clone()) }
+    if root { env = Map.new(); env.insert("PATH", HERO_PATH.clone()); env.insert("HOME", "/root") }
+    let r = s.c.exec(ContainerExecReq { id: b.id.clone(), cmd, env: .Some(env), workdir: if root { .None } else { .Some(BOX_HOME.clone()) }, user: .Some(user.clone()) }, BOX_OUT) catch { t => {
+        // The engine lets a script go on when nobody listens any more. The box stays, and the next build starts it again.
+        if t.code is .Cancelled { provide { machine.Report.Quiet } { let _ = try s.c.switch(b.id, "stop", "?t=2") } }
+        fail t
+    } }
+    if r.success { return r.stdout.clone() }
+    let last = [l.clone() for l in "${r.stdout}\n${r.stderr}".lines() if l.trim() != ""]
+    let tail = std.text.join(last.slice(if last.len() > 6 { last.len() - 6 } else { 0 }, last.len()), " | ")
+    let t = machine.internal("$step: exited ${r.exit_code} in ${b.name}: $tail").hinted("the box is left running: docker exec -it ${b.name} bash (log: ~/.hero_solution/logs/$file.log), fix, and run the build again; it continues here")
+    t.exit_code = .Some(r.exit_code)
+    fail t
+}
+
+/// Whether a script goes well in a box. Nothing of it goes to the log.
+priv fn Stage.probe(s: Stage, b: Boxed, script: str) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let r = s.c.inside(b.id, ["/bin/sh", "-c", script.clone()]) catch { t => { machine.warn(SOLVE, "probe in ${b.name}: ${t.message}"); return false } }
+    r.success
+}
+
+/// Ends the Hero in a box and takes away what no image should have.
+priv fn Stage.settle_box(s: Stage, b: Boxed) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let _ = try s.in_box(b, HERO, "stop", "hero_proc system shutdown >/dev/null 2>&1 || true", false)
+    let _ = s.in_box(b, "root", "clean", CLEAN_SCRIPT, false)?
+}
+priv fn Stage.halt(s: Stage, b: Boxed, seconds: u64) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = s.c.switch(b.id, "stop", "?t=$seconds")? }
+
+// ---- alpine and the builder ----
+
+priv fn Stage.alpine(mut s: Stage) -> SolutionJob needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let base = s.c.pull(s.set.base_image, s.platform, .None)?
+    let parts: Vec<str> = ["alpine", base.id.clone(), std.text.join(ALPINE_PKGS, " ")]
+    if s.set.uid != 1000 { parts.push("uid=${s.set.uid}") }
+    let sum = sum_of(parts)
+    if s.current("alpine", sum) is .Some(id) { return s.skip("alpine", s.why_current("alpine", id)) }
+    let st = SolveStep { name: "alpine", started: s.begin("alpine")? }
+    let _ = s.close(st, try s.make_alpine(base.id, sum))?
+    job_of("alpine", "done", "${s.image("alpine")} built")
+}
+priv fn Stage.make_alpine(s: Stage, base: str, sum: str) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let b = s.fresh_box("alpine", s.set.base_image)?
+    let _ = s.in_box(b, "root", "tools", tools_script(ALPINE_PKGS, s.set.uid), false)?
+    let _ = s.in_box(b, "root", "clean", CLEAN_SCRIPT, false)?
+    s.halt(b, 10)?
+    let i = s.flatten(b, "alpine", sum, SH)?
+    s.drop_box(b)
+    "${i.image} ${brief(i.id)} from ${s.set.base_image} ${brief(base)}"
+}
+
+priv fn Stage.builder(mut s: Stage) -> SolutionJob needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { machine.Trouble } {
+    let parts: Vec<str> = ["builder", s.image_id("alpine")?, std.text.join(BUILDER_PKGS, " "), "lab", s.set.quality.clone(), "rust", "dioxus"]
+    if s.set.lab_url() != (SolveSettings {}).lab_url() { parts.push("lab=${s.set.lab_url()}") }
+    let sum = sum_of(parts)
+    if s.current("builder", sum) is .Some(id) { return s.skip("builder", s.why_current("builder", id)) }
+    let st = SolveStep { name: "builder", started: s.begin("builder")? }
+    let _ = s.close(st, try s.make_builder(sum))?
+    job_of("builder", "done", "${s.image("builder")} built")
+}
+/// The script that installs `lab`, from the Forge into the box. The key of this Hero for the Forge stays here.
+priv fn Stage.bring_lab(s: Stage, b: Boxed) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { machine.Trouble } {
+    let url = "${s.set.lab_url()}?ref=${s.set.quality}"
+    let part = "${s.builds}/.lab_install.sh"
+    defer std.sys.Fs.remove(part) ?? ()
+    let g = sal.install.get_with(url, part, 120, if s.key != "" && url.starts_with("https://") { ["Authorization: token ${s.key}"] } else { [] })?
+    if g.status != 200 { fail refused_by_forge(g.status, "$url") }
+    let text = std.sys.Fs.read(part) catch { e => fail machine.of_io(part, e) }
+    s.c.put_tar(b.id, "$BOX_HOME/.hero_solution", Body.Bytes { data: one_file_tar("lab_install.sh", std.text.from_utf8_lossy(text.view_of()), s.set.uid, sal.engine.now_s())?, kind: TAR })?
+}
+priv fn Stage.make_builder(s: Stage, sum: str) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { machine.Trouble } {
+    let b = s.fresh_box("builder", s.image("alpine"))?
+    let _ = s.in_box(b, "root", "packages", builder_script(BUILDER_PKGS, s.set.uid), false)?
+    s.bring_lab(b)?
+    let _ = s.in_box(b, HERO, "lab", LAB_SCRIPT, true)?
+    let _ = s.in_box(b, HERO, "rust", "cd ~\nlab install rust\nhash -r\ncargo --version && rustc --version", true)?
+    if (try s.in_box(b, HERO, "dioxus", "cd ~\nlab install dioxus\nhash -r\ndx --version", true)) is .Err(t) {
+        if t.code is .Cancelled { fail t.clone() }
+        machine.warn(SOLVE, "dx not installed (${t.message}): a compile build of web bundles will fail")
+    }
+    s.settle_box(b)?
+    s.halt(b, 10)?
+    let i = s.commit(b, "builder", sum, BASH)?
+    s.drop_box(b)
+    "${i.image} ${brief(i.id)}"
+}
+
+// ---- the box in which everything is built ----
+
+priv fn Stage.complete_sum(s: Stage) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let all = [build_target(s.req, r) for r in s.req.services]
+    all.sort()
+    sum_of(["complete", s.image_id("builder")?, mode_flags(s.req.compile, s.set.quality).1, s.set.quality.clone(), std.text.join(all, " ")])
+}
+/// Why nothing has to be built: the image is there, and so are the programs on this machine.
+priv fn Stage.complete_done(s: Stage, sum: str) -> Option<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let mark = std.sys.Fs.read_text("${s.builds}/$COMPLETE_MARK") ?? ""
+    if mark.trim() != sum || !(std.sys.Fs.exists("${s.builds}/$MANIFEST_FILE") ?? false) { return .None }
+    if s.current("complete", sum) is .Some(id) { .Some(s.why_current("complete", id)) } else { .None }
+}
+
+/// The box, running. It stays between builds, so the next one makes only what changed. From an older builder it is made again.
+priv fn Stage.complete_box(s: Stage, create: bool) -> Boxed needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = box_name("complete")
+    if s.c.own_box(name)? is .Some(d) {
+        if d.summary.image_id == s.image_id("builder")? { return s.wake_box(d)? }
+        if !create { fail machine.conflict("$name was made from an older hero_os_builder").hinted("run the build again from complete_prepare") }
+        machine.warn(SOLVE, "$name was made from an older hero_os_builder: recreating it")
+        let _ = s.c.remove(d.summary.id, true, false)?
+    } else if !create { fail machine.missing("$name does not exist").hinted("run the complete_prepare stage first") }
+    s.make_box("complete", s.image("builder"))?
+}
+priv fn Stage.wake_box(s: Stage, d: ContainerDetail) -> Boxed needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let b = Boxed { id: d.summary.id.clone(), name: box_name("complete") }
+    let gone = false
+    match d.summary.state {
+        .Running => (),
+        .Paused => { let _ = s.c.switch(b.id, "unpause", "")? }
+        .Dead | .Removing => gone = true,
+        _ => { machine.info(SOLVE, "starting ${b.name}"); let _ = s.c.switch(b.id, "start", "")? }
+    }
+    if !gone {
+        std.sys.Clock.sleep(std.time.millis(300))
+        if s.c.detail(b.id)?.summary.state is .Running { return b }
+    }
+    machine.warn(SOLVE, "${b.name} does not stay running: recreating it")
+    let _ = s.c.remove(b.id, true, false)?
+    s.make_box("complete", s.image("builder"))?
+}
+
+priv fn Stage.prepare(mut s: Stage) -> SolutionJob needs { machine.Report, machine.Places, machine.VolumeSys, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = "complete_prepare"
+    if s.complete_done(s.complete_sum()?) is .Some(why) { return s.skip(name, why) }
+    if machine.room_at(s.builds) is .Some(r) && r.available < s.set.min_free_bytes {
+        fail machine.trouble(.DependencyUnavailable, "only ${r.available / 1073741824} GB free under ${s.builds}; the complete build needs at least ${s.set.min_free_bytes / 1073741824} GB").hinted("free disk space, or lower solutions.min_free_bytes")
+    }
+    let st = SolveStep { name: name.clone(), started: s.begin(name)? }
+    let made = try s.complete_box(true)
+    if made is .Ok(b) && s.rec.builder_id != b.id {
+        if s.rec.builder_id != "" { machine.warn(SOLVE, "the complete box is new: every service builds again") }
+        s.rec.steps = [x.clone() for x in s.rec.steps if !x.name.starts_with("svc_")]
+        s.rec.builder_id = b.id.clone()
+    }
+    let went: std.Result<str, machine.Trouble> = match made { .Ok(b) => .Ok("${b.name} (${brief(b.id)}) ready"), .Err(t) => .Err(t.clone()) }
+    let detail = s.close(st, went)?
+    job_of(name, "done", detail)
+}
+
+priv fn Stage.build_service(mut s: Stage, repo: str) -> SolutionJob needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = "svc_$repo"
+    if !s.req.services.contains(repo) { fail machine.invalid("$repo is not in this build (${std.text.join(s.req.services, " ")})") }
+    if s.complete_done(s.complete_sum()?) is .Some(why) { return s.skip(name, why) }
+    let b = s.complete_box(false)?
+    let (flags, mode) = mode_flags(s.req.compile, s.set.quality)
+    let target = build_target(s.req, repo)
+    let sum = sum_of([b.id.clone(), "service", target.clone(), mode.clone(), s.set.quality.clone()])
+    for x in s.rec.steps { if x.name == name && x.state == "done" && x.hash == sum { machine.info(SOLVE, "── $name: done earlier (${x.detail}), skipped"); return job_of(name, "skipped", "done earlier: ${x.detail}") } }
+    let st = SolveStep { name: name.clone(), hash: sum, started: s.begin(name)? }
+    let detail = s.close(st, try s.lab_build(b, repo, "cd $BOX_HOME\nlab build $target $flags\nls -1 $BOX_HOME/hero/bin", mode))?
+    job_of(name, "done", detail)
+}
+/// hero_proc must run before others are installed, and has to be built itself first.
+priv fn Stage.lab_build(s: Stage, b: Boxed, repo: str, script: str, mode: str) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let first = repo == "hero_proc"
+    if !first { let _ = s.in_box(b, HERO, "proc_up", PROC_UP_SCRIPT, true)? }
+    let _ = s.in_box(b, HERO, "svc_$repo", script, true)?
+    if first { let _ = s.in_box(b, HERO, "proc_up", PROC_UP_SCRIPT, true)? }
+    "$repo via lab ($mode)"
+}
+
+priv fn Stage.collect(mut s: Stage) -> SolutionJob needs { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = "complete_collect"
+    let sum = s.complete_sum()?
+    if s.complete_done(sum) is .Some(why) { return s.skip(name, why) }
+    let b = s.complete_box(false)?
+    let st = SolveStep { name: name.clone(), started: s.begin(name)? }
+    let detail = s.close(st, try s.bring_out(b, sum))?
+    job_of(name, "done", "${detail.split(" ")[0]} binaries on the host, ${s.image("complete")} committed")
+}
+
+priv fn Stage.bring_out(s: Stage, b: Boxed, sum: str) -> str needs { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let part = "${s.builds}/.from_box.tar"
+    defer std.sys.Fs.remove(part) ?? ()
+    let _ = s.c.take_out(b.id, "$BOX_HOME/hero/bin", part, true)?
+    let bins = programs_from(part, "bin", s.builds)?
+    let _ = s.c.take_out(b.id, "$BOX_HOME/.local/bin/lab", part, true)?
+    for x in programs_from(part, "", s.builds)? { bins.push(x.clone()) }
+    if [x.name.clone() for x in bins if x.name == "hero_proc"].is_empty() { fail machine.internal("the builder's ~/hero/bin has no hero_proc") }
+    let pages = "${s.builds}/www.tar"
+    let has_pages = s.probe(b, "test -d ~/hero/var/www")
+    if has_pages { let _ = s.c.take_out(b.id, "$BOX_HOME/hero/var/www", pages, true)? } else { std.sys.Fs.remove(pages) ?? () }
+    let found: Vec<str> = []
+    for l in s.in_box(b, HERO, "collect", MANIFESTS_SCRIPT.replace("@LIST@", std.text.join(s.req.services, " ")), true)?.lines() {
+        let two = l.split("\t")
+        if two.len() != 2 || !s.req.services.contains(two[0]) || !two[1].starts_with("/") { continue }
+        let _ = s.c.take_out(b.id, two[1].trim(), part, true)?
+        if one_file_from(part, manifest_of(s.builds, two[0]))? { found.push(two[0].clone()) }
+    }
+    let lacks = [r.clone() for r in s.req.services if !found.contains(r)]
+    if !lacks.is_empty() { machine.warn(SOLVE, "no hero_repo.toml found for ${std.text.join(lacks, ", ")}: hero_router will not route them in the image") }
+    let o = Obj {}
+    o.text("imagename", s.image("complete"))
+    o.text("quality", s.set.quality)
+    o.text("platform", s.labp)
+    o.text("mode", mode_flags(s.req.compile, s.set.quality).1)
+    o.put("services", std.json.encode(s.req.services))
+    o.put("manifests", std.json.encode(found))
+    o.put("binaries", std.json.encode(bins))
+    o.flag("www", has_pages)
+    o.put("built", "${sal.engine.now_s()}")
+    write_here("${s.builds}/$MANIFEST_FILE", o.done())?
+    s.settle_box(b)?
+    s.halt(b, 20)?
+    let i = s.commit(b, "complete", sum, BASH)?
+    write_here("${s.builds}/$COMPLETE_MARK", sum)?
+    "${bins.len()} binaries -> ${s.builds}; ${i.image} ${brief(i.id)} (box ${b.name} kept, stopped)"
+}
+priv fn write_here(path: str, text: str) needs { std.sys.Fs } fails { machine.Trouble } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { e => fail machine.of_io(path, e) } }
+
+// ---- the images that run ----
+
+/// What a new layer of an image consists of.
+priv struct Layer { priv role: str, priv parent: str, priv set: Vec<str>, priv fresh: Vec<str>, priv bins: Vec<str>, priv pages: str, priv router: Option<bool>, priv sum: str }
+
+/// The programs of these services that are in the builds folder. That a server is not there is a failure.
+priv fn Stage.programs_of(s: Stage, services: Vec<str>) -> Vec<str> needs { machine.Report, std.sys.Fs } fails { machine.Trouble } {
+    let out: Vec<str> = []
+    for r in services {
+        let file = manifest_of(s.builds, r)
+        let raw = std.sys.Fs.read(file) catch { e => fail machine.of_io(file, e).hinted("its manifest is collected by complete_collect") }
+        for b in programs_in(std.text.from_utf8_lossy(raw.view_of())) ?? [] {
+            // It becomes a path, here and in the image.
+            if !is_container_name(b) { fail machine.invalid("$r: hero_repo.toml names a binary ${std.json.encode(b)}") }
+            if std.sys.Fs.exists("${s.builds}/$b") ?? false { if !out.contains(b) { out.push(b.clone()) } }
+            else if b == r || b.ends_with("_server") { fail machine.missing("$r: binary $b is not in ${s.builds}").hinted("the complete build did not produce it: see its svc_ job log") }
+            else { machine.info(SOLVE, "  $r: $b not built, left out") }
+        }
+    }
+    out
+}
+
+priv fn sum_at(path: str) -> str needs { std.sys.Fs } { let w = weigh(path) catch { _ => return "missing" }; w.sha256 }
+
+priv fn Stage.runtime(mut s: Stage, role: str) -> SolutionJob needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let (set, parent) = runtime_plan(s.req, role)?
+    let lacks = [x.clone() for x in set if !s.req.services.contains(x)]
+    if !lacks.is_empty() { return s.skip(role, "$role needs ${std.text.join(lacks, ", ")}: not in this build") }
+    let had: Vec<str> = if role == "core" { [] } else { runtime_plan(s.req, parent)?.0 }
+    let fresh = [x.clone() for x in set if !had.contains(x)]
+    let from = s.image_id(parent)?
+    let bins = s.programs_of(fresh)?
+    if role == "core" && !bins.contains("lab") { bins.push("lab") }
+    bins.sort()
+    let tar = "${s.builds}/.www_$role.tar"
+    defer std.sys.Fs.remove(tar) ?? ()
+    let pages = if pages_for("${s.builds}/www.tar", fresh, tar)? { tar.clone() } else { "" }
+    let router = router_mode(s.req, role)
+    let parts: Vec<str> = [role.clone(), from, LAYOUT.clone()]
+    if router is .Some(open) { parts.push("router:${if open { "test_box" } else { "closed" }}") }
+    if s.req.production { parts.push(UPX.clone()) }
+    for b in bins { parts.push("$b:${sum_at("${s.builds}/$b")}") }
+    for x in fresh { parts.push("$x:${sum_at(manifest_of(s.builds, x))}") }
+    if pages != "" { parts.push(sum_at(pages)) }
+    let l = Layer { role: role.clone(), parent, set, fresh, bins, pages, router, sum: sum_of(parts) }
+    if s.current(role, l.sum) is .Some(id) { return s.skip(role, s.why_current(role, id)) }
+    let st = SolveStep { name: role.clone(), started: s.begin(role)? }
+    let detail = s.close(st, try s.make_runtime(l))?
+    job_of(role, "done", detail)
+}
+
+priv fn Stage.make_runtime(s: Stage, l: Layer) -> str needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let b = s.fresh_box(l.role, s.image(l.parent))?
+    let part = "${s.builds}/.payload_${l.role}.tar"
+    defer std.sys.Fs.remove(part) ?? ()
+    Payload { builds: s.builds.clone(), bins: l.bins.clone(), services: l.set.clone(), uid: s.set.uid, now: sal.engine.now_s() }.write(part)?
+    let _ = s.c.put_in(b.id, "/", part)?
+    if l.pages != "" { let _ = s.c.put_in(b.id, "$BOX_HOME/hero/var", l.pages)? }
+    let args: Option<str> = .None
+    if l.router is .Some(open) {
+        let a = router_args(s.in_box(b, "root", "router_help", "$BOX_HOME/hero/bin/hero_router --help", false)?, open)?
+        s.c.put_tar(b.id, "$BOX_HOME/.hero_solution", Body.Bytes { data: one_file_tar(last_part(ROUTER_SPEC, "/"), router_request(a, open), s.set.uid, sal.engine.now_s())?, kind: TAR })?
+        args = .Some(a)
+    }
+    let _ = s.in_box(b, "root", "payload", "chown -R ${s.set.uid}:${s.set.uid} $BOX_HOME", false)?
+    let starts = start_order([x.clone() for x in l.fresh if !CORE.contains(x)])
+    for line in s.in_box(b, HERO, "register", register_script(args, starts), false)?.lines() { if line.trim() != "" { machine.info(SOLVE, "  [${l.role}] $line") } }
+    s.settle_box(b)?
+    let left = s.in_box(b, "root", "var_reset", VAR_SCRIPT, false)?
+    machine.info(SOLVE, "~/hero/var keeps: ${std.text.join(left.split_whitespace(), " ")}")
+    if s.req.production { for line in s.in_box(b, "root", "upx", upx_script(l.bins), false)?.lines() { if line.contains("->") || line.starts_with("packed") { machine.info(SOLVE, "  [upx] ${line.trim()}") } } }
+    s.halt(b, 20)?
+    let i = if l.role == "core" { s.flatten(b, l.role, l.sum, PROC_CMD)? } else { s.commit(b, l.role, l.sum, PROC_CMD)? }
+    s.drop_box(b)
+    "${i.image} ${brief(i.id)}: ${s.verify(i.image)?}"
+}
+
+/// Starts the new image as anybody would, and waits until hero_proc and the router in it answer.
+priv fn Stage.verify(s: Stage, image: str) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let name = box_name("verify")
+    if s.c.own_box(name)? is .Some(d) { let _ = s.c.remove(d.summary.id, true, false)? }
+    let made = s.c.create(ContainerSpec { name: .Some(name.clone()), image: image.clone(), labels: .Some(box_labels("verify")), init: .Some(true), platform: .Some(s.platform.clone()), pull: .Some(false) })?
+    let b = Boxed { id: made.id.clone(), name }
+    let went = try s.wait_up(b, image)
+    let l = s.c.logs(b.id, .Some(40), .None, false) catch { _ => ContainerLogs {} }
+    for text in [l.stdout.clone(), l.stderr.clone()] { for line in text.lines() { machine.info(SOLVE, "  [verify] $line") } }
+    s.drop_box(b)
+    went?
+}
+priv fn Stage.wait_up(s: Stage, b: Boxed, image: str) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let _ = s.c.switch(b.id, "start", "")?
+    for i in 0..PROC_TRIES {
+        machine.go_on()?
+        let d = s.c.detail(b.id)?
+        if !(d.summary.state is .Running) { fail machine.internal("the image's entrypoint exited (${d.summary.state}, code ${if d.exit_code is .Some(n) { "$n" } else { "none" }})") }
+        if s.probe(b, "hero_proc system ping") && s.probe(b, ROUTER_PROBE) { return "$image boots: hero_proc and hero_router answer after ${i}s" }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    fail machine.trouble(.Timeout, "hero_proc and hero_router (:$ROUTER) do not both answer in the image after ${PROC_TRIES}s")
+}
+
+// ---- to a registry ----
+
+priv fn Stage.push(s: Stage) -> SolutionJob needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { machine.Trouble } {
+    let prefix = s.req.push.clone() ?? ""
+    if prefix == "" { return job_of("push", "skipped", "no push prefix in this build") }
+    let given = s.auth.clone()
+    if given is .None && (std.sys.Fs.exists(auth_mark()) ?? false) { fail machine.trouble(.InputRequired, "the push credentials given to solution_build are gone: the SAL restarted during the build").hinted("run solution_build again with auth; finished images are skipped") }
+    let roles: Vec<str> = ["core", "starter", "provider"]
+    for c in s.req.custom.clone() ?? [] { roles.push("custom_${c.name.trim()}") }
+    let pushed: Vec<str> = []
+    for role in roles {
+        if router_mode(s.req, role) is .Some(open) && open { machine.info(SOLVE, "$role is a test box: never pushed"); continue }
+        if (try s.c.look_image(s.image(role))) is .Err(_) { machine.info(SOLVE, "${s.image(role)} does not exist: not pushed"); continue }
+        let repo = "$prefix/${image_repo(role)}"
+        let to = "$repo:${s.set.quality}"
+        let login = login_for(to, given)?
+        let _ = s.c.tag(s.image(role), repo, .Some(s.set.quality.clone()))?
+        machine.info(SOLVE, "pushing $to")
+        let _ = s.c.push(to, .Some(login))?
+        pushed.push(to)
+    }
+    job_of("push", "done", "pushed ${std.text.join(pushed, " ")}")
+}
+/// It is there while a build runs that was given a login. The login itself is only in the memory of the server.
+priv fn auth_mark() -> str needs { machine.Places } { "${build_dir()}/push_auth_given" }
+
+// ---- which one ----
+
+pub fn Conn.solution_stage(c: Conn, o: StageOrder) -> SolutionJob needs { machine.Report, machine.Places, machine.Disk, machine.VolumeSys, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { machine.Trouble } {
+    let name = o.name.trim()
+    let .Some(req) = last_request()? else { fail machine.missing("no ${state_file("request")} yet").hinted("start the build with solution_build") }
+    let set = build_settings(o.now)?
+    set.check()?
+    let e = c.info()?
+    if e.os != "linux" && e.os != "" { fail machine.unsupported("engine runs ${e.os} containers, need linux") }
+    let (platform, labp) = platform_of(e.arch)?
+    let builds = "${machine.Places.all().var}/builds/$labp/${set.quality}"
+    std.sys.Fs.make_dir_all(builds) catch { x => fail machine.of_io(builds, x) }
+    let rec = known_steps()?
+    rec.imagename = BUILD_KEY.clone()
+    rec.request = sal.engine.without_nulls(std.json.encode(req))
+    // Of this Hero for the Forge, where most repos are private.
+    let key = sal.install.setting("FORGE_TOKEN") ?? ""
+    if key != "" { machine.Report.hide(key) }
+    let s = Stage { c: c.clone(), set, req, platform, labp, builds, rec, auth: o.auth.clone(), key }
+    machine.info(SOLVE, "stage $name of the solutions build (${mode_flags(s.req.compile, s.set.quality).1}, ${s.platform} [${s.labp}]): ${std.text.join(s.req.services, " ")}")
+    match name {
+        "alpine" => s.alpine()?,
+        "builder" => s.builder()?,
+        "complete_prepare" => s.prepare()?,
+        "complete_collect" => s.collect()?,
+        "core" | "starter" | "provider" => s.runtime(name)?,
+        "push" => s.push()?,
+        _ => if name.starts_with("custom_") { s.runtime(name)? } else if name.starts_with("svc_") { s.build_service(name[4..name.len()].clone())? } else { fail machine.invalid("stage ${std.json.encode(name)}: alpine, builder, complete_prepare, svc_<repo>, complete_collect, core, starter, provider, custom_<name> or push") },
+    }
+}

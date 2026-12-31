@@ -34,6 +34,7 @@ def kinds(x):
 GUEST = {"name": "hero_w_00000000", "image": "hero_os_minimal:test_none", "hostname": "", "token": "test_token", "bus_peer": "", "autoupdate": False, "memory_bytes": 0, "cpus": 0}
 guest = lambda **more: one("guest", "guest_create", {"req": {**GUEST, **more}})
 NONE = "op_test_none"
+build = lambda **more: one("container", "solution_build", {"req": {"services": [], "compile": False, "production": False, "reset": False, **more}})
 
 ALL = {
     "guest: engine": one("guest", "guest_engine_info", {}),
@@ -76,6 +77,14 @@ ALL = {
     "solution: import of none": long("container", "solution_import", src="$PATH_VAR/test_none.tgz"),
     "solution: import from outside": long("container", "solution_import", src="/etc/x.tgz"),
     "solution: result of none": one("container", "solution_start_result", {"op_id": NONE}),
+    "solution: services": one("container", "solution_services", {"refresh": False}),
+    # Only what both are known to refuse: what is not refused begins a build.
+    "solution: build of a wrong service": build(services=["x;rm"]),
+    "solution: build with a name of its own": build(custom=[{"name": "hero_os_core", "services": []}]),
+    "solution: build on a wrong base": build(custom=[{"name": "x", "base": "builder", "services": []}]),
+    "solution: build of a wrong org": build(custom=[{"name": "x", "services": ["a/b/c"]}]),
+    "solution: build of two orgs": build(custom=[{"name": "a", "services": ["x_org/l"]}, {"name": "b", "services": ["y_org/l"]}]),
+    "solution: build with a wrong push": build(push="docker.io/My Org"),
     "log: last lines": one("log", "log_tail", {"req": {"lines": 3}}, lambda x: [sorted(set(l) & {"at", "level", "msg", "src"}) for l in x] if isinstance(x, list) else x),
     "log: level": one("log", "log_level_get", {}),
     "log: search": one("log", "log_search", {"req": {"src_prefix": "test_none"}}),

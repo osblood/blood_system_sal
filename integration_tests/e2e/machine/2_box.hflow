@@ -1,0 +1,22 @@
+# Two Heroes in boxes where hsal is root, on a network of their own that reaches the package servers. What an interrupted
+# run left goes first.
+flow blood_system_sal_e2e_machine_start "Start two Heroes of root"
+input image: string
+input tag: string
+input network: string
+input programs: [string]
+# The script that is the test, on this machine.
+input script_file: string
+
+names = ['packages', 'accounts'].map(p, 'test_blood_system_sal_' + p)
+old = blood_system_sal_e2e_down(boxes=names, network=network)
+net = hero_system_sal.container.network_create(req={name=network, internal=false, labels={'test': 'blood_system_sal'}})
+    label "A network of their own"
+    after old
+    no retry
+up = each names -> blood_system_sal_e2e_box(box=item, image=image + ':' + tag, network=network, processors='0-7', cpus=3.0, user='root', home='/root', privileged=true, programs=programs + ['box.py=' + script_file])
+    parallel 2
+    after net
+
+output boxes = names
+output started = size(up)

@@ -2,7 +2,9 @@
 """btrfs: the same calls to both. Only what reads, and changes at places that are not there: no subvolume, snapshot or quota
 is ever made, changed or removed here."""
 import sys
-from service import both, call, cases, plain
+from service import KNOWN, both, call, cases, plain
+
+KNOWN.update({w: "Rust asks the btrfs tools, which only know a mount point; ours asks the kernel, so it works for any folder" for w in ("btrfs_quota_list: home", "btrfs_quota_list: a file")})
 
 
 def one(method, params):

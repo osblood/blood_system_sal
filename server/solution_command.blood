@@ -1,0 +1,81 @@
+/// `hsal solutions stage NAME`: what a job of the solutions build runs. It asks the service for that stage and prints all that it
+/// says, so the log of the job is the log of the stage. When hero_proc stops the job, the stage stops too.
+namespace sal
+
+pub const OWN_COMMANDS: str = "\n  solutions stage NAME          one stage of the solutions build; its run in hero_proc calls this\n"
+
+priv const LOOK_NS: u64 = 700000000
+/// How often a call is tried again when the service does not answer: it may be starting again.
+priv const TRIES: u64 = 15
+
+/// A session at the service. It is opened again when it is gone.
+priv struct Line { priv service: str, priv peer: Option<rpcbin.Peer> = .None }
+priv fn Line.open(mut l: Line) -> rpcbin.Peer needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    if l.peer is .Some(p) { return p.clone() }
+    let p = command_line.connect(l.service)?
+    l.peer = .Some(p.clone())
+    p
+}
+
+priv fn lines_after(mut l: Line, id: str, seq: u64) -> sal.op.OpLogPage needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let p = l.open()?
+    provide { sal.op.OpApi.Remote(p) } { sal.op.OpApi.op_logs(sal.op.OpLogsReq { op_id: id.clone(), from_seq: .Some(seq), limit: .Some(1000) })? }
+}
+priv fn state_of(mut l: Line, id: str) -> sal.op.OpInfo needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } { let p = l.open()?; provide { sal.op.OpApi.Remote(p) } { sal.op.OpApi.op_get(id)? } }
+
+/// Asks for the stage to stop, and gives it half a minute for that.
+priv fn stop_it(mut l: Line, id: str) needs { std.sys.Net, std.sys.Env, std.sys.Clock } fails { rpcbin.Fault } {
+    let p = l.open()?
+    let _ = provide { sal.op.OpApi.Remote(p) } { sal.op.OpApi.op_cancel(id)? }
+    for _ in 0..30 { if sal.engine.is_final(state_of(mut l, id)?.state) { return }; std.sys.Clock.sleep(std.time.millis(1000)) }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+/// Follows the operation until it is over. True: it went well.
+priv fn follow_stage(mut l: Line, name: str, watch: std.sys.SignalWatcher) -> bool needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { rpcbin.Fault } {
+    let head = "[stage $name]"
+    let p = l.open()?
+    let r = provide { sal.container.ContainerApi.Remote(p) } { sal.container.ContainerApi.solution_stage(sal.container.SolutionStageReq { stage: name.clone(), op: .Some(sal.shared.OpOptions { title: .Some("solutions stage $name (container_solutions_builder)"), keep: .Some(true) }) })? }
+    say("$head op ${r.op_id}")
+    let (seq, failed): (u64, u64) = (0, 0)
+    while true {
+        let went = try lines_after(mut l, r.op_id, seq)
+        let quiet = true
+        match went {
+            .Ok(page) => {
+                failed = 0
+                for x in page.lines { say(x.msg) }
+                seq = std.num.max(page.next_seq, seq)
+                if page.complete { break }
+                quiet = page.lines.is_empty()
+            }
+            .Err(f) => { failed += 1; l.peer = .None; if failed > TRIES { fail f.clone() } }
+        }
+        if !quiet { continue }
+        let told: bool = try { std.sys.Signals.wait(watch, .Some(LOOK_NS))? is .Some(_) } catch { _ => true }
+        if told { std.sys.Stdio.eprintln("$head stopped: cancelling op ${r.op_id}"); stop_it(mut l, r.op_id)?; return false }
+        if failed > 0 { std.sys.Clock.sleep(std.time.millis(1300)) }
+    }
+    let i = state_of(mut l, r.op_id)?
+    if !(i.state is .Succeeded) {
+        std.sys.Stdio.eprintln("$head ${sal.engine.state_word(i.state)}: ${if i.error is .Some(e) { e.message.clone() } else { "" }}")
+        if i.error is .Some(e) && e.hint is .Some(h) && h != "" { std.sys.Stdio.eprintln("$head hint: $h") }
+        return false
+    }
+    let q = l.open()?
+    let j = provide { sal.container.ContainerApi.Remote(q) } { sal.container.ContainerApi.solution_stage_result(r.op_id)? }
+    say("$head ${j.state}: ${j.detail.clone() ?? ""}")
+    true
+}
+
+/// The commands that only this program has. `service` is the name under which it answers here.
+pub fn own_command(service: str, args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
+    if args.len() != 3 || args[0] != "solutions" || args[1] != "stage" { return command_line.wrong_command(service) }
+    let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("$service: $e"); return 1 } }
+    let l = Line { service: service.clone() }
+    let good = follow_stage(mut l, args[2], watch) catch { f => { std.sys.Stdio.eprintln("[stage ${args[2]}] ${f.text}"); false } }
+    if l.peer is .Some(p) { command_line.disconnect(p) ?? () }
+    std.sys.Signals.close(move watch) ?? ()
+    if good { 0 } else { 1 }
+}

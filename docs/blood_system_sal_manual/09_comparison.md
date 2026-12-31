@@ -1,12 +1,12 @@
 # Blood and Rust
 
-**Of the 333 methods, 325 are written. The other eight refuse the call, and say so. What was compared with Rust, and what never ran, stands below.**
+**All 333 methods are written. What was compared with Rust, what ran in containers of its own, and what never ran, stands below.**
 
 "Compared" is: the same calls go to the Rust service and to this one, both on this Hero, and the answers are put side by side by `compatibility_test/run.sh`. Times, ids and process numbers are left out, for they differ by nature.
 
 ## In numbers
 
-State of 30 December 2026.
+State of 31 December 2026.
 
 | Part | Cases | Differ | What was compared |
 |---|---|---|---|
@@ -22,30 +22,42 @@ State of 30 December 2026.
 | `btrfs` | 38 | 0 | what is there, refusals |
 | `container` | 61 | 0 | containers, images, volumes, networks, files, clones, on Podman |
 | `git` | 720 | 0 | each on its own copy of a repository, which is compared too |
-| `guest`, `build`, and the rest | 44 | 0 | what is there, and refusals |
+| `guest`, `build`, solutions, and the rest | 51 | 0 | what is there, and refusals |
 
 Some differences are known. The test names each of them with its reason, and does not count it.
 
-## Not written
+## Tried in containers
 
-| Method | Why |
+Some methods change a whole machine, or replace programs that run. Those ran in containers, and there is a test for each.
+
+| What | Test |
 |---|---|
-| `build_run` | it needs the whole library that builds Rust repos |
-| `solution_build`, `solution_stage`, `solution_services` | they build the images of solutions, with that same library |
-| `release_install`, `release_update`, `release_update_all`, `release_remove` | they stop and replace services that run, which could not be tried on the Hero where this was made |
+| `release_install`, `release_update`, `release_update_all`, `release_remove`: also a build that does not start, and the way back | `lab test --hflow --scenario releases` |
+| packages: index, install, update, remove, on Ubuntu | `lab test --hflow --scenario machine` |
+| accounts: prepare the machine, make, limits, repair, reset, delete | the same |
+| `build_run`: real builds of a small Rust repo | `integration_test/builds.py` |
+| `solution_build` and its stages, start, export, import, and a build that is stopped | `integration_test/solutions.py`, by hand: the first time takes ten minutes |
+| subvolumes and snapshots of btrfs | `integration_test/subvolumes.py`, on the disk of this Hero |
 
-A Hero that needs these keeps the Rust service.
+An image was also sent to a registry and fetched again, once, by hand.
+
+## What the builds need
+
+- **`build_run` and the solutions call the Rust `lab`.** On a Hero where `lab` is ours, that is `lab_rust`.
+- `lab` does not send a build made here to the pool. With `pool: true` you get a warning, not an error.
+- A solutions build needs `FORGE_TOKEN` in the settings, since the repos are private. Only the steps that fetch a repo get it, while they run. That no image has it is part of the test.
 
 ## Written, and never run
 
-**These change a machine in a way that we did not want on the Hero where this was made.** The commands that they would give are tested, and what they refuse is compared. That they work is not proven.
+**That these work is not proven.** The commands that they would give are tested, and what they refuse is compared.
 
-- accounts: make, delete, reset, limits, repair, prepare a host, and the network of an account
-- packages: install, remove, update, upgrade; the build tools of `install_run`
-- subvolumes, snapshots and quotas of btrfs
+- a build of the solutions with `compile`, `production`, a push, or more than the core services
+- `release_install` with the real build farm, and the handing on of builds to other Heroes
+- the network of an account, and accounts on a machine with systemd: in the container the test made the cgroup itself
+- packages on anything but Ubuntu; the build tools of `install_run`
+- quotas of btrfs: they are of the whole disk
 - everything over ssh: packages elsewhere, engines elsewhere and their tunnels
-- images from and to a registry; `prune` of containers and images
-- guests, and solutions that start, are exported or imported
+- guests; `prune` of containers and images
 - `system_free` on real folders, and the parts of the benchmark for disk and network
 - `git` with a remote over https or ssh that really answers: only remotes on the same disk were used
 - Docker as the engine: only Podman was there
@@ -73,6 +85,9 @@ It runs there, and was compared with the Rust service on a Mac with Apple silico
 | Addresses of an interface | without those of the link | with them, as `link` |
 | `system_free` | every build folder with the mark | only below the builds, the caches and the temp folder |
 | A signal to hero_proc in Blood, `hproc` | allowed | refused, as for the Rust one |
+| `solution_start` of a box that is there, on Podman | takes it for one of another image, and replaces it with all that is in it | keeps it, unless you ask for `reset` |
+| A build of the solutions | fails at the first private repo | has the key for the Forge while it fetches |
+| `btrfs_subvolume_create` and `btrfs_snapshot` | only right below a mount point | in any folder on btrfs |
 | `path_watch` | tells of a rename, and of reading | tells of made, changed and removed |
 
 In `git`:

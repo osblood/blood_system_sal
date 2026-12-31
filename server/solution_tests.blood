@@ -1,0 +1,164 @@
+namespace sal.container
+
+priv fn own_image(name: str, base: Option<HeroImage>, services: Vec<str>) -> SolutionCustom { SolutionCustom { name: name.clone(), base, services: services.clone() } }
+priv fn with_custom(services: Vec<str>, custom: Vec<SolutionCustom>) -> SolutionBuildReq { SolutionBuildReq { services: services.clone(), custom: .Some(custom.clone()) } }
+
+test "the core is always in a build, hero_proc first, and each service once" {
+    assert plan_services(SolutionBuildReq { services: ["hero_db", "hero_router", "hero_proc"] }) == ["hero_proc", "hero_router", "hero_lab", "hero_db"]
+    assert plan_services(SolutionBuildReq {}) == ["hero_proc", "hero_router", "hero_lab"]
+}
+
+test "a custom image brings the services of its base and its own" {
+    let r = with_custom([], [own_image("my_box", .Some(.Provider), ["hero_db"])])
+    let all = plan_services(r)
+    assert all.contains("hero_provider_voice") && all.contains("hero_db")
+    let (set, parent) = runtime_plan(r, "custom_my_box")?
+    assert parent == "provider" && set.contains("hero_db") && set.contains("hero_provider_embedder")
+    assert image_repo("custom_my_box") == "my_box" && image_repo("complete") == "hero_os_builder_complete"
+    assert (try runtime_plan(r, "custom_nope")).is_err()
+}
+
+test "a service of a custom image can name its org" {
+    let r = with_custom([], [own_image("ledger_box", .None, ["geomind_code/my_ledger", "hero_db"])])
+    let all = plan_services(r)
+    assert all.contains("my_ledger") && [x.clone() for x in all if x.contains("/")].is_empty()
+    assert build_target(r, "my_ledger") == "geomind_code/my_ledger" && build_target(r, "hero_db") == "hero_db"
+    assert runtime_plan(r, "custom_ledger_box")?.0.contains("my_ledger")
+}
+
+test "the plan is written without the login and with a clean prefix" {
+    let p = planned(SolutionBuildReq { push: .Some(" docker.io/myorg// "), auth: .Some(RegistryAuth { username: .Some("u"), password: .Some("secret") }) })
+    assert p.push == .Some("docker.io/myorg") && p.auth is .None && p.custom is .None
+    assert planned(SolutionBuildReq { push: .Some("  ") }).push is .None
+}
+
+test "each job waits for what it needs" {
+    let r = planned(SolutionBuildReq { services: ["hero_db"], custom: .Some([own_image("my_box", .None, ["hero_db"])]), push: .Some("docker.io/x") })
+    let spec = std.json.Value.parse(run_spec(r, "/x/hsal", "development"))?
+    let names = each_of(spec, "jobs") { j => text(j, "name") }
+    assert names == ["alpine", "builder", "complete_prepare", "svc_hero_proc", "svc_hero_router", "svc_hero_lab", "svc_hero_db", "complete_collect", "core", "starter", "provider", "custom_my_box", "push"]
+    let after = each_of(spec, "jobs") { j => std.text.join(each_of(j, "depends_on") { d => "${text(d, "dep_type")}:${text(d, "job")}" }, " ") }
+    assert after == ["", "requires:alpine", "requires:builder", "requires:complete_prepare", "requires:svc_hero_proc", "requires:svc_hero_router", "requires:svc_hero_lab", "requires:svc_hero_db", "requires:complete_collect", "requires:core", "requires:core", "requires:core", "requires:starter requires:provider requires:custom_my_box"]
+    assert (each_of(spec, "jobs") { j => text(j, "script") })[1] == "/x/hsal solutions stage builder"
+    assert text(spec, "name") == "container_solutions_builder" && number(spec, "max_concurrency") == 1
+    let inputs = std.json.decode<SolutionBuildReq>(text(spec, "inputs"))?
+    assert inputs.services == r.services
+}
+
+test "what a repo's manifest names decides whether it is a service" {
+    assert programs_in("name = \"x\"\n[[services]]\nname = \"x\"\n[[services.binaries]]\nname = \"x_server\"\n[[services]]\nname = \"x_cli\"\nbinaries = [{ name = \"x\" }]\n") == .Some(["x_server", "x"])
+    assert programs_in("[[services]]\nname = \"p\"\nbinaries = []\n[[services.dioxuswidgets]]\nname = \"ui\"\n") == .Some([])
+    assert programs_in("name = \"lib\"\n[[content]]\nname = \"docs\"\n") is .None
+    assert programs_in("[[services]]\nname = \"t\"\nbinaries = []\ndioxuswidgets = []\n") is .None
+    assert programs_in("not toml [") is .None
+}
+
+priv const OLD_HELP: str = "      --bind <ADDR:PORT>\n          Extra listener\n      --public [<PORT>]\n          Every interface\n      --public-admin\n          Admin until locked\n"
+priv const NEW_HELP: str = "      --bind <ADDR:PORT>\n          Extra listener\n      --public [<PORT>]\n          Every interface, every remote is the box\n"
+
+test "the router is started as the one in the image can be" {
+    assert router_args(OLD_HELP, false)? == "--bind 0.0.0.0:9998" && router_args(NEW_HELP, false)? == "--bind 0.0.0.0:9998"
+    assert router_args(OLD_HELP, true)? == "--public=9998 --public-admin" && router_args(NEW_HELP, true)? == "--public=9998"
+    for open in [true, false] { assert (try router_args("      --public-admin\n      --binder\n", open)).is_err() }
+    let q = std.json.Value.parse(router_request("--bind 0.0.0.0:9998", false))?
+    assert text(q, "method") == "service_quick_submit" && text(q, "params.service.name") == "hero_router"
+    assert (each_of(q, "params.service.processes") { p => "${text(p, "interpreter")} ${text(p, "script")}" }) == ["exec hero_router --server --bind 0.0.0.0:9998"]
+}
+
+test "only the core and a test box bring a router of their own" {
+    let open = own_image("test_box1", .None, [])
+    open.test_box = .Some(true)
+    let r = with_custom([], [open, own_image("my_box", .None, [])])
+    let modes = [router_mode(r, x) for x in ["core", "starter", "provider", "custom_test_box1", "custom_my_box", "custom_nope"]]
+    assert modes == [.Some(false), .None, .None, .Some(true), .None, .None]
+    let with = register_script(.Some("--bind 0.0.0.0:9998"), [])
+    assert with.contains("--data-binary @/home/hero/.hero_solution/hero_router.json") && with.contains("hero_proc service start hero_router\n") && !with.contains("add-job")
+    let without = register_script(.None, ["hero_db", "hero_memory"])
+    assert !without.contains("hero_router.json") && without.contains("for s in hero_db hero_memory; do")
+}
+
+test "no script has a word left that was to be filled in" {
+    let all: Vec<str> = [tools_script(["curl"], 1000), builder_script(["bash"], 1000), register_script(.Some("--bind x"), ["a"]), upx_script(["lab", "hero_db"]), logged_script("svc:a", "/l/a.log", "true")]
+    for s in all { for w in ["@UID@", "@PKGS@", "@SHELL@", "@ROUTER@", "@SERVICES@", "@PROBE@", "@ARGS@", "@FILES@", "@UPX@", "@LOG@", "@STEP@", "@SCRIPT@"] { assert !s.contains(w) } }
+    assert upx_script(["lab", "hero_db"]).contains("for f in /home/hero/.local/bin/lab /home/hero/hero/bin/hero_db; do")
+    assert tools_script(["curl"], 1234).contains("adduser -D -s /bin/sh -u 1234") && tools_script(["bash"], 1).contains("-s /bin/bash")
+}
+
+test "what others need is started first" { assert start_order(["hero_agent", "hero_reflex", "hero_indexer", "hero_memory", "hero_db"]) == ["hero_db", "hero_indexer", "hero_agent", "hero_reflex", "hero_memory"] }
+
+test "settings that cannot be used are refused with the way to repair them" {
+    SolveSettings {}.check()?
+    for (s, key) in [(SolveSettings { org: "A b" }, "solutions.org"), (SolveSettings { quality: "" }, "solutions.quality"), (SolveSettings { base_image: "Alpine" }, "solutions.base_image"), (SolveSettings { forge_url: "ftp://x" }, "FORGE_URL")] {
+        match try s.check() { .Err(t) => assert t.message.starts_with(key) && t.hint == "config_set $key to a valid value", .Ok(_) => assert false }
+    }
+}
+
+test "platforms and sums are those of the Rust service" {
+    assert platform_of("aarch64")? == ("linux/arm64", "linux-musl-arm64") && platform_of("x86_64")? == ("linux/amd64", "linux-musl-x86_64")
+    assert (try platform_of("riscv64")).is_err()
+    // printf 'a\0b\0' | sha256sum
+    assert sum_of(["a", "b"]) == "8fb20ef63ced4145fc2e983f"
+}
+
+test "the login of a registry comes from the file of docker" {
+    assert [registry_of(i) for i in ["despiegk/heroos:1", "heroos", "ghcr.io/x/y", "localhost:5000/y"]] == ["docker.io", "docker.io", "ghcr.io", "localhost:5000"]
+    let cfg = std.json.Value.parse("{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"dTpwOnc=\"},\"ghcr.io\":{\"identitytoken\":\"tok\"},\"quay.io\":{\"auth\":\"%%\"}},\"credHelpers\":{\"r.test:5000\":\"pass\"},\"credsStore\":\"a/b\"}")?
+    let .Some(a) = login_in(cfg, "me/x:1")? else { assert false; return }
+    assert a.username == .Some("u") && a.password == .Some("p:w")
+    let .Some(b) = login_in(cfg, "ghcr.io/me/x:1")? else { assert false; return }
+    assert b.identity_token == .Some("tok") && b.username is .None
+    assert (try login_in(cfg, "quay.io/x/y")).is_err() && login_in(cfg, "other.test/x")? is .None
+    // The name of a helper becomes a program, so nothing but a plain name is taken.
+    assert helper_in(cfg, "r.test:5000/x") == "pass" && helper_in(cfg, "other.test/x") == ""
+}
+
+priv fn tar_with(entries: Vec<(tar.Header, str)>) -> Vec<u8> fails { tar.Error } {
+    let (w, out): (tar.Writer, Vec<u8>) = (tar.Writer.with_options(tar.Options.raw()), [])
+    for (h, data) in entries { let x = h.clone(); x.size = data.len(); w.write_entry(x, std.bytes.of_str(data).view_of(), mut out)? }
+    tar.Writer.finish(move w, mut out)?
+    out
+}
+priv fn names_in(raw: Vec<u8>) -> Vec<str> fails { tar.Error } {
+    let r = tar.Reader.with_options(tar.Options.raw())
+    r.push(raw.view_of())
+    r.finish()
+    let out: Vec<str> = []
+    while true { match r.next()? { .Entry { header } => out.push("${plain_path(header.path)} ${header.uid}"), .End => break, .NeedMore => break, _ => () } }
+    out
+}
+
+test "programs come out of a box, and what is hidden or deeper stays there" {
+    provide { std.sys.MemFs, machine.Report.Quiet, sal.install.Disk.InMemory } {
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.Fs.write("/b/x.tar", tar_with([(tar.Header.dir("bin/"), ""), (tar.Header.file("bin/hero_proc", 0), "prog"), (tar.Header.symlink("bin/proc", "/home/hero/hero/bin/hero_proc"), ""), (tar.Header.file("bin/.old", 0), "x"), (tar.Header.file("bin/deep/er", 0), "x")])?)?
+        let got = programs_from("/b/x.tar", "bin", "/b")?
+        assert [b.name.clone() for b in got] == ["hero_proc", "proc"] && got[1].sha256 == "-> hero_proc" && got[0].bytes == 4
+        assert std.sys.Fs.read_text("/b/hero_proc")? == "prog" && std.sys.Fs.read_link("/b/proc")? == "hero_proc"
+        std.sys.Fs.write("/b/y.tar", tar_with([(tar.Header.file("hero_repo.toml", 0), "name = 1")])?)?
+        assert one_file_from("/b/y.tar", "/b/manifests/a/hero_repo.toml")? && std.sys.Fs.read_text("/b/manifests/a/hero_repo.toml")? == "name = 1"
+    }
+}
+
+test "an image gets its programs, its manifests and only the pages of its services" {
+    provide { std.sys.MemFs, machine.Report.Quiet } {
+        std.sys.Fs.make_dir_all("/b/manifests/hero_proc")?
+        std.sys.Fs.write("/b/hero_proc", std.bytes.of_str("bin"))?
+        std.sys.Fs.write("/b/lab", std.bytes.of_str("lab"))?
+        std.sys.Fs.symlink("hero_proc", "/b/hp")?
+        std.sys.Fs.write("/b/manifests/hero_proc/hero_repo.toml", std.bytes.of_str("name='hero_proc'"))?
+        Payload { builds: "/b", bins: ["hero_proc", "lab", "hp"], services: ["hero_proc", "hero_lab"], uid: 1234, now: 5 }.write("/b/p.tar")?
+        let names = names_in(std.sys.Fs.read("/b/p.tar")?)?
+        for want in ["home/hero/hero/bin/hero_proc", "home/hero/hero/bin/hp", "home/hero/.local/bin/lab", "home/hero/hero/code/hero_proc/hero_repo.toml", "home/hero/.hero_solution/services"] { assert names.contains("$want 1234") }
+        std.sys.Fs.write("/b/www.tar", tar_with([(tar.Header.dir("www"), ""), (tar.Header.file("www/hero_proc_ui/a.js", 0), "a"), (tar.Header.file("www/hero_db/b.js", 0), "b")])?)?
+        assert pages_for("/b/www.tar", ["hero_proc"], "/b/one.tar")? && names_in(std.sys.Fs.read("/b/one.tar")?)? == ["www/hero_proc_ui/a.js 0"]
+        assert !pages_for("/b/www.tar", ["hero_code"], "/b/none.tar")? && !pages_for("/b/nothing.tar", ["hero_proc"], "/b/none.tar")?
+    }
+}
+
+test "a box is kept when only the engine writes the name of its image in full" {
+    assert is_same_image("docker.io/library/hero_os_core:development", "hero_os_core:development")
+    assert is_same_image("localhost/hero_os_core:1", "hero_os_core:1")
+    assert is_same_image("docker.io/hero_export/x:latest", "hero_export/x:latest")
+    assert !is_same_image("hero_os_core:main", "hero_os_core:development")
+    assert !is_same_image("forge.test/hero_os_core:main", "hero_os_core:main")
+}

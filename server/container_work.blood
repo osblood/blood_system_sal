@@ -19,13 +19,14 @@ pub enum Todo {
     StartSolution { req: SolutionStartReq, first: u32 },
     KeepSolution { req: SolutionExportReq, dest: str },
     BringSolution { src: str, sha256: str },
+    SolutionStage(StageOrder),
 }
 
 /// `socket` is the engine; after `ms` nothing waits for it any more.
 pub struct ContainerWork { pub socket: str, pub ms: u64, pub todo: Todo }
 
 /// Does it. The result is JSON, as the caller gets it.
-pub fn do_container(w: ContainerWork) -> str needs { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
+pub fn do_container(w: ContainerWork) -> str needs { machine.Report, machine.Places, machine.Disk, machine.VolumeSys, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { machine.Trouble } {
     // There may be no engine yet.
     if w.todo is .Deploy { req, configured } { return std.json.encode(deploy(req, configured)?) }
     let c = reach(w.socket, w.ms)?
@@ -60,6 +61,7 @@ pub fn do_container(w: ContainerWork) -> str needs { machine.Report, machine.Pla
             let (file, sum) = if machine.is_web(src) { fetch_solution(src, sha256)? } else { (src.clone(), sha256.clone()) }
             std.json.encode(c.bring_solution(file, sum)?)
         },
+        .SolutionStage(o) => std.json.encode(c.solution_stage(o)?),
         .Deploy { .. } => fail machine.internal("an engine is deployed without one"),
     }
 }

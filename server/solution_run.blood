@@ -1,0 +1,128 @@
+/// A build of the solutions as one run in hero_proc, and which services it can take.
+namespace sal.container
+
+/// Only one build is started at a time, also when two callers ask at once.
+priv const GATE_S: i64 = 60
+
+/// The run that goes on, when there is one.
+priv fn running() -> Option<SolutionRun> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let r = ask_service(Method { service: "hero_proc", domain: "jobs", name: "run_status" }, "{\"sid\":\"$RUN\"}") catch { n => { if n.is_missing() { return .None }; fail no_proc(n) } }
+    let (sid, state) = (text(r, "sid"), text(r, "state"))
+    if !is_active(state) { return .None }
+    .Some(SolutionRun { sid: sid.clone(), state, active: true, already_running: true, admin_url: page_of(sid) })
+}
+
+/// Takes away what an earlier build left: its boxes, its images and what was written down. The programs that it made stay.
+pub fn Conn.reset_build(c: Conn, r: SolutionBuildReq, quality: str) needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    for s in c.list(true, "", "$OWNED=$BUILD_KEY")? { if s.name.starts_with("${BUILD_KEY}_") || s.name.starts_with("/${BUILD_KEY}_") { let _ = c.remove(s.id, true, false)? } }
+    // Who is made from another goes first.
+    let doomed = [x.name.trim() for x in r.custom.clone() ?? []]
+    for i in 0..IMAGES.len() { doomed.push(IMAGES[IMAGES.len() - 1 - i].1.clone()) }
+    for repo in doomed { if (try c.remove_image("$repo:$quality", true, true)) is .Err(t) && t.code != .NotFound { fail t.clone() } }
+    let p = state_file("state")
+    std.sys.Fs.remove(p) catch { e => { if !(e.kind is .NotFound) { fail machine.of_io(p, e) } } }
+}
+
+/// What a build is started with. `cli` is this program, which the jobs call.
+pub struct BuildOrder { pub req: SolutionBuildReq, pub set: SolveSettings, pub cli: str }
+
+/// Starts the run, or gives the one that goes on. `began` hears of a new one before its first job can ask anything.
+pub fn Conn.solution_build(c: Conn, o: BuildOrder, began: () -> ()) -> SolutionRun needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    std.sys.Fs.make_dir_all(build_dir()) catch { e => fail machine.of_io(build_dir(), e) }
+    let gate = std.sys.Fs.lock_path_within("${build_dir()}/.gate", std.time.seconds(GATE_S)) catch { e => fail machine.conflict("another build of the solutions is being started: ${e.kind}") }
+    defer std.sys.Fs.Lock.release(move gate)
+    if running()? is .Some(r) { return r.clone() }
+    if !(std.sys.Fs.exists(o.cli) ?? false) { fail machine.missing("${o.cli} is missing: the run's jobs call it").hinted("install it with the server: make install in blood_system_sal") }
+    let p = planned(o.req)
+    let before = last_quality(o.set.quality)?
+    keep_state("request", std.json.encode(p))?
+    keep_state("settings", std.json.encode(o.set))?
+    if o.req.auth is .Some(_) { write_here(auth_mark(), "")? } else { std.sys.Fs.remove(auth_mark()) ?? () }
+    began()
+    if o.req.reset { c.reset_build(p, before)? }
+    let sid = ask_proc("jobs", "run_quick_submit", "{\"spec\":${run_spec(p, o.cli, o.set.quality)}}")?.as_str() ?? ""
+    SolutionRun { sid: sid.clone(), state: "pending", active: true, admin_url: page_of(sid) }
+}
+
+// ---- which services there are ----
+
+/// How many pages of repos are asked for at most, and how many at once.
+priv const PAGES: u64 = 40
+priv const PAGE: u64 = 50
+priv const AT_A_TIME: u64 = 8
+
+/// One request to the Forge and the file for its answer.
+priv struct Want { priv url: str, priv file: str }
+
+priv fn for_curl(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")}\"" }
+
+/// Fetches all of them, some at a time, and gives the HTTP status of each, 0 for one that got no answer. The key of this Hero
+/// goes in through stdin, for the arguments of a program everybody can read.
+priv fn fetch_all(all: Vec<Want>, key: str) -> Vec<u64> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if all.is_empty() { return [] }
+    let conf = ""
+    for i in 0..all.len() {
+        if i > 0 { conf.push("next\n") }
+        // `next` begins with nothing of what was said before.
+        conf.push("url = ${for_curl(all[i].url)}\noutput = ${for_curl(all[i].file)}\nproto = \"=http,https\"\nsilent\nlocation\nmax-time = 60\nconnect-timeout = 20\nwrite-out = \"$i %{http_code}\\n\"\n")
+        if key != "" && all[i].url.starts_with("https://") { conf.push("header = ${for_curl("Authorization: token $key")}\n") }
+    }
+    let o = machine.run(machine.Spec { program: "curl", args: ["-q", "--parallel", "--parallel-max", "$AT_A_TIME", "-K", "-"], stdin: .Some(std.bytes.of_str(conf)), timeout_ms: 300000, silent: true })?
+    if o.cancelled { fail machine.cancelled() }
+    let out = Vec.filled<u64>(all.len(), 0)
+    for l in o.stdout().lines() {
+        let two = l.split(" ")
+        if two.len() != 2 { continue }
+        let i = std.num.parse_u64(two[0]) ?? all.len()
+        if i < all.len() { out[i] = std.num.parse_u64(two[1]) ?? 0 }
+    }
+    out
+}
+
+priv fn refused_by_forge(status: u64, what: str) -> machine.Trouble {
+    let m = if status == 0 { "$what: the Forge does not answer" } else { "$what: HTTP $status" }
+    match status { 404 => machine.missing(m), 401 | 403 => machine.trouble(.Forbidden, m), 0 | 429 => machine.trouble(.DependencyUnavailable, m), _ => if status >= 500 { machine.trouble(.DependencyUnavailable, m) } else { machine.internal(m) } }
+}
+
+/// A repo of the org, as the Forge lists it.
+priv struct Listed { priv name: str, priv branch: str, priv about: str }
+
+priv fn listed(set: SolveSettings, key: str, dir: str) -> Vec<Listed> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let out: Vec<Listed> = []
+    for n in 1..PAGES + 1 {
+        let file = "$dir/page"
+        let status = fetch_all([Want { url: "${set.forge_url}/api/v1/orgs/${set.org}/repos?limit=$PAGE&page=$n", file: file.clone() }], key)?[0]
+        if status != 200 { fail refused_by_forge(status, "repos of ${set.org}") }
+        let raw = std.sys.Fs.read(file) catch { e => fail machine.of_io(file, e) }
+        let v = std.json.Value.parse_bytes(raw.view_of()) catch { e => fail machine.internal("repos of ${set.org}: $e") }
+        for x in objects(v, "") {
+            let (name, branch) = (text(x, "name"), text(x, "default_branch"))
+            // It becomes a path.
+            if (yes(x, "archived") ?? false) || !is_container_name(name) { continue }
+            out.push(Listed { name, branch: if branch == "" { "development" } else { branch }, about: text(x, "description") })
+        }
+        if v.len() < PAGE { break }
+    }
+    out
+}
+
+/// The repos of the org that are a service: `hero_repo.toml` in it names programs or pages. `hero_lab` always is one.
+pub fn services_on_forge(set: SolveSettings, key: str) -> Vec<SolutionService> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let dir = "${solutions_root()}/.forge_${std.sys.Clock.now()}"
+    std.sys.Fs.make_dir_all(dir) catch { e => fail machine.of_io(dir, e) }
+    defer std.sys.Fs.remove_tree(dir) ?? ()
+    let repos = listed(set, key, dir) catch { t => fail t.at_step("list ${set.org} repos on Forge") }
+    let wants = [Want { url: "${set.forge_url}/api/v1/repos/${set.org}/${r.name}/raw/hero_repo.toml?ref=${query(r.branch)}", file: "$dir/${r.name}.toml" } for r in repos]
+    let got = fetch_all(wants, key)?
+    let usual = base_set(.Some(.Starter))
+    for s in base_set(.Some(.Provider)) { usual.push(s.clone()) }
+    let out: Vec<SolutionService> = []
+    for i in 0..repos.len() {
+        let r = repos[i].name.clone()
+        let text = if got[i] == 200 { std.sys.Fs.read_text(wants[i].file) ?? "" } else { "" }
+        if programs_in(text) is .None && r != "hero_lab" { continue }
+        out.push(SolutionService { name: r.clone(), description: repos[i].about.clone(), default: usual.contains(r) })
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
