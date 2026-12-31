@@ -75,7 +75,7 @@ test "the file systems" {
     assert [x.at.clone() for x in m if x.device.starts_with("/dev/")] == ["/", "/mnt/a b"]
 }
 
-priv fn some_place() -> machine.Where { machine.Where { home: "/h", root: "/h/hero", code: "/h/hero/code", var: "/h/hero/var", build: "/h/hero/build", cfg: "/h/hero/cfg", bin: "/h/hero/bin", sockets: "/s", path: "", env: [], own: "/h/hero/var/x" } }
+priv fn some_place() -> machine.Where { machine.Where { home: "/h", root: "/h/hero", code: "/h/hero/code", var: "/h/hero/var", build: "/h/hero/build", cfg: "/h/hero/cfg", bin: "/h/hero/bin", sockets: "/s", path: "", env: ["XDG_CACHE_HOME=/h/.cache"], own: "/h/hero/var/x" } }
 
 test "what may go to free space, and why not" {
     provide { std.sys.MemFs, machine.Places.At(some_place()) } {
@@ -130,3 +130,12 @@ test "a host that could be more than a host" {
 }
 
 test "the calls to hero_proc have ids" { for (_, _, id) in sal.hero_proc.IDS { assert id.len() == 16 } }
+
+test "the battery and the version of a Mac" {
+    let b = pmset_in("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=26017891)\t49%; discharging; 1:14 remaining present: true\n")
+    assert b is .Some(x) && x.percent == 49.0 && x.state == "discharging" && !x.on_ac
+    let full = pmset_in("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true\n")
+    assert full is .Some(x) && x.state == "charged" && x.on_ac
+    assert pmset_in("Now drawing from 'AC Power'\n") is .None
+    assert mac_value("<dict>\n<key>ProductName</key>\n<string>macOS</string>\n<key>ProductVersion</key>\n<string>27.0</string>", "ProductVersion") == "27.0" && mac_value("", "x") == ""
+}

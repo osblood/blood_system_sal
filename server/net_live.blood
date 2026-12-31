@@ -5,7 +5,7 @@ priv fn port_in(p: u32) -> u16 fails { rpcbin.Fault } { if p > 65535 { fail sal.
 
 pub layer NetApi.Live: NetApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     fn net_interfaces() -> std.Vec<NetInterface> fails { rpcbin.Fault } {
-        let text = provide { machine.Report.Quiet } { machine.ask("ip", ["-j", "-s", "addr"], 5000) catch { t => fail sal.engine.fault(t) } }
+        let text = if std.os.macos() { std.sys.Fs.read_text("/proc/net/ip.json") ?? "[]" } else { provide { machine.Report.Quiet } { machine.ask("ip", ["-j", "-s", "addr"], 5000) catch { t => fail sal.engine.fault(t) } } }
         interfaces_in(text) catch { t => fail sal.engine.fault(t) }
     }
     fn net_routes() -> std.Vec<NetRoute> fails { rpcbin.Fault } { routes() catch { t => fail sal.engine.fault(t) } }

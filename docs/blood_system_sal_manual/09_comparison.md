@@ -48,7 +48,18 @@ A Hero that needs these keeps the Rust service.
 - guests, and solutions that start, are exported or imported
 - `system_free` on real folders, and the parts of the benchmark for disk and network
 - `git` with a remote over https or ssh that really answers: only remotes on the same disk were used
-- Docker as the engine: only Podman was there. macOS: not at all
+- Docker as the engine: only Podman was there
+
+## On macOS
+
+It runs there, and was compared with the Rust service on a Mac with Apple silicon. What /proc says on Linux comes from the library `mac_proc` of blood_lib.
+
+- Of processes of another account it knows the name, the parent, the owner and the start; processor time, memory and files are 0 or not there.
+- Sockets and listeners are those of our own account. Whether a port is free is also tried, so that is right for all.
+- Btrfs, and Hero users of their own (`user_create` and the like), are refused as Linux only. Rust tried the last.
+- `net_routes` works. In Rust it is Linux only.
+- There are no temperatures and no figures of the graphics chip; `missing` says so.
+- Containers were not tried: this Mac had no engine.
 
 ## What is different
 

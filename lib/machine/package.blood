@@ -3,7 +3,7 @@
 Package {
     name: "machine"
     // statx, chmod, lchown and rmdir: what `std` does not have.
-    ffi: Ffi { symbols: ["statx", "chmod", "lchown", "rmdir", "fstatvfs"] }
+    ffi: Ffi { symbols: ["statx", "chmod", "lchown", "rmdir", "fstatvfs"], common: Link { c_sources: ["mac.c"], include_dirs: ["."] } }
     deps: [
         Dep { name: "regex", source: .Blood },
         Dep { name: "tar", source: .Blood },

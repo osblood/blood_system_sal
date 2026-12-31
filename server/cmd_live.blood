@@ -27,6 +27,7 @@ priv fn running(id: str) -> (i32, bool) needs { sal.engine.Engine } fails { rpcb
 
 /// `Probe` is no signal: it only asks whether somebody is there.
 pub fn number_of(s: sal.shared.Signal) -> i32 {
+    if std.os.macos() { match s { .Usr1 => return 30, .Usr2 => return 31, .Cont => return 19, .Stop => return 17, .Tstp => return 18, _ => () } }
     match s { .Probe => 0, .Hup => 1, .Int => 2, .Quit => 3, .Kill => 9, .Usr1 => 10, .Usr2 => 12, .Pipe => 13, .Alrm => 14, .Term => 15, .Cont => 18, .Stop => 19, .Tstp => 20, .Winch => 28 }
 }
 

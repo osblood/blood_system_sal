@@ -15,7 +15,7 @@ pub fn bare(repo: str) -> str { let parts = without_git(repo).split("/"); parts[
 pub fn candidates(repo: str) -> Vec<str> { let r = without_git(repo); if r.contains("/") { [r] } else { ["$o/$r" for o in OWNERS] } }
 
 /// What runs on this machine, the best first: a static program before one that needs the libraries of the system.
-pub fn platforms() -> Vec<str> { match std.os.host_cpu() { .Aarch64 => ["linux-musl-arm64", "linux-arm64"], _ => ["linux-musl-x86_64", "linux-x86_64"] } }
+pub fn platforms() -> Vec<str> { if std.os.macos() { return [if std.os.host_cpu() is .Aarch64 { "macos-arm64" } else { "macos-x86_64" }] }; match std.os.host_cpu() { .Aarch64 => ["linux-musl-arm64", "linux-arm64"], _ => ["linux-musl-x86_64", "linux-x86_64"] } }
 
 /// The router key of the first orchestrator in the setting.
 pub fn first_key(setting: str) -> str fails { machine.Trouble } {

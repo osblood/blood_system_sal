@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
+        Dep { name: "mac_proc", allow_ffi: true },
         Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "machine", source: .Path { path: "../lib/machine" }, caps: [.Fs, .Process, .Clock, .Env], allow_ffi: true },
         Dep { name: "regex", source: .Blood },

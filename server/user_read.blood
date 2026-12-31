@@ -3,7 +3,7 @@
 namespace sal.user
 
 /// All accounts or groups, also those of a directory service: `getent` asks where the system itself asks.
-priv fn database(name: str) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { provide { machine.Report.Quiet } { probe_text(["getent", name.clone()]) } }
+priv fn database(name: str) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { if std.os.macos() { std.sys.Fs.read_text("/etc/$name") ?? "" } else { provide { machine.Report.Quiet } { probe_text(["getent", name.clone()]) } } }
 
 pub fn all_os_users() -> Vec<OsUser> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { os_users(database("passwd"), groups_in(database("group"))) }
 pub fn all_os_groups() -> Vec<OsGroup> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } { os_groups(database("passwd"), groups_in(database("group"))) }
@@ -16,6 +16,11 @@ pub fn myself() -> OsUser needs { machine.Places, std.sys.Fs, std.sys.Process, s
 
 /// The account as the system knows it.
 pub fn account_named(name: str) -> Option<Account> needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    // macOS has no getent; there the file is all of them (mac_proc).
+    if std.os.macos() {
+        for x in accounts_in(passwd()?) { if x.name == name { return .Some(x.clone()) } }
+        return .None
+    }
     let .Some(o) = probe(["getent", "passwd", name.clone()]) else { fail machine.internal("cannot look up the account $name") }
     let all = accounts_in(o.stdout())
     if all.is_empty() { .None } else { .Some(all[0].clone()) }

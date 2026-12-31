@@ -1,7 +1,7 @@
 /// How much room a file system has, and whose this program is: what only the C library tells.
 namespace machine
 
-/// `struct statvfs` of Linux on 64 bits, glibc and musl: 14 words, and some room.
+/// `struct statvfs` on 64 bits, of Linux (glibc and musl: 14 words) and of macOS (8), and some room.
 @repr(C)
 priv struct VolumeWords { priv words: [u64; 32] }
 
@@ -14,7 +14,7 @@ pub shareable extern service VolumeSys {
 pub struct Room { pub total: u64, pub free: u64, pub available: u64 }
 
 /// Only a place in the file system: it can be opened by who may not read it.
-priv const PLACE_ONLY: i32 = 0x200000 | 0x80000
+priv const PLACE_ONLY: i32 = if std.os.macos() { 0x8000 | std.os.O_CLOEXEC } else { 0x200000 | 0x80000 }
 
 /// None: it is not there, or nobody tells us.
 pub fn room_at(path: str) -> Option<Room> needs { VolumeSys, std.os.Libc } {
@@ -23,5 +23,7 @@ pub fn room_at(path: str) -> Option<Room> needs { VolumeSys, std.os.Libc } {
     let code = VolumeSys.fstatvfs(fd, mut v)
     std.sys.close_raw(fd)
     // f_frsize, f_blocks, f_bfree and f_bavail
-    if code != 0 { .None } else { .Some(Room { total: v.words[2] * v.words[1], free: v.words[3] * v.words[1], available: v.words[4] * v.words[1] }) }
+    if code != 0 { return .None }
+    // macOS counts blocks in 32 bits: two in one word.
+    if std.os.macos() { .Some(Room { total: (v.words[2] & 0xffff_ffff) * v.words[1], free: (v.words[2] >> 32) * v.words[1], available: (v.words[3] & 0xffff_ffff) * v.words[1] }) } else { .Some(Room { total: v.words[2] * v.words[1], free: v.words[3] * v.words[1], available: v.words[4] * v.words[1] }) }
 }

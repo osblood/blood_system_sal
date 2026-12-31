@@ -16,6 +16,16 @@ priv fn setting_in(text: str, name: str) -> Option<str> {
     out
 }
 
+/// `<key>NAME</key>` and the text after it, in the SystemVersion.plist of macOS.
+pub fn mac_value(plist: str, name: str) -> str {
+    let mark = "<key>$name</key>"
+    let at = plist.find(mark) catch { _ => return "" }
+    let rest = plist[at + mark.len()..plist.len()].clone()
+    let from = rest.find("<string>") catch { _ => return "" }
+    let to = rest.find("</string>") catch { _ => return "" }
+    if to < from { "" } else { rest[from + 8..to].clone() }
+}
+
 /// The name and the version of the distribution.
 priv fn system_name(release: str, older: str) -> (str, str) {
     let name = setting_in(release, "NAME") ?? (setting_in(older, "DISTRIB_ID") ?? "")
@@ -85,20 +95,24 @@ priv fn uids_in(status: str) -> (str, str) {
     ("", "")
 }
 
+pub fn this_os() -> OsKind { if std.os.macos() { .Macos } else { .Linux } }
+
 pub fn facts() -> SystemInfo needs { std.sys.Fs, machine.Places } fails { machine.Trouble } {
     let (cpu, mem) = (text_of("/proc/cpuinfo"), text_of("/proc/meminfo"))
     if cpu == "" || mem == "" { fail machine.trouble(.DependencyUnavailable, "this system's CPU and memory figures cannot be read") }
-    let (os_name, os_version) = system_name(text_of("/etc/os-release"), text_of("/etc/lsb-release"))
+    let is_mac = std.os.macos()
+    let plist = if is_mac { text_of("/System/Library/CoreServices/SystemVersion.plist") } else { "" }
+    let (os_name, os_version) = if is_mac { (mac_value(plist, "ProductName"), mac_value(plist, "ProductVersion")) } else { system_name(text_of("/etc/os-release"), text_of("/etc/lsb-release")) }
     let p = processors_in(cpu)
     let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
     let docker = std.sys.Fs.exists("/.dockerenv") ?? false
     SystemInfo {
-        hostname: text_of("/proc/sys/kernel/hostname").trim().clone(), os: .Linux, os_name, os_version, kernel: text_of("/proc/sys/kernel/osrelease").trim().clone(),
-        platform: if arch == "aarch64" { "linux-arm64" } else { "linux-amd64" }, arch,
+        hostname: text_of("/proc/sys/kernel/hostname").trim().clone(), os: this_os(), os_name, os_version, kernel: text_of("/proc/sys/kernel/osrelease").trim().clone(),
+        platform: "${if is_mac { "macos" } else { "linux" }}-${if arch == "aarch64" { "arm64" } else { "amd64" }}", arch,
         cpu_model: p.model.clone(), cpu_cores: p.cores, cpu_threads: p.threads,
         mem_total: memory_field(mem, "MemTotal"), swap_total: memory_field(mem, "SwapTotal"), boot_time: rpcbin.Time { secs: boot_time_in(text_of("/proc/stat")) },
         virt: .Some(virtual_in(docker, text_of("/proc/1/cgroup"), text_of("/sys/class/dmi/id/product_name"), cpu)),
-        user: user_in(text_of("/etc/passwd"), uids_in(text_of("/proc/self/status")).1), home: machine.Places.all().home,
+        user: if is_mac { std.path.file_name(machine.Places.all().home) ?? "" } else { user_in(text_of("/etc/passwd"), uids_in(text_of("/proc/self/status")).1) }, home: machine.Places.all().home,
     }
 }
 
@@ -142,7 +156,7 @@ pub fn disks_now() -> Vec<DiskInfo> needs { machine.VolumeSys, std.sys.Fs, std.o
     let out: Vec<DiskInfo> = []
     for m in mounts_in(text_of("/proc/mounts")) {
         let r = machine.room_at(m.at) ?? machine.Room { total: 0, free: 0, available: 0 }
-        out.push(DiskInfo { mount: m.at.clone(), device: m.device.clone(), fs: m.fs.clone(), total: r.total, free: r.free, available: if r.total == 0 { 0 } else { r.available }, removable: usb.contains(m.device) })
+        out.push(DiskInfo { mount: m.at.clone(), device: m.device.clone(), fs: m.fs.clone(), total: r.total, free: r.free, available: if r.total == 0 { 0 } else { r.available }, removable: usb.contains(m.device) || (std.os.macos() && m.at.starts_with("/Volumes/")) })
     }
     out
 }

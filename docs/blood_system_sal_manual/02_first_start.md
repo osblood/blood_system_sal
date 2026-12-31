@@ -1,6 +1,6 @@
 # First start
 
-**You need Linux on x86_64, and the repo `blood_lib` beside this one. hero_proc and hero_router should run.**
+**You need Linux on x86_64 or macOS, and the repo `blood_lib` beside this one. hero_proc and hero_router should run.**
 
 ```bash
 cd ~/hero/code/blood_system_sal

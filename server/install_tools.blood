@@ -13,7 +13,7 @@ pub fn tool_word(t: ToolName) -> str { match t { .Base => "base", .Rust => "rust
 /// These come from the package manager.
 pub fn uses_packages(t: ToolName) -> bool { t == .Base || t == .MuslCross }
 /// The program that must be there.
-priv fn program_of(t: ToolName) -> str { match t { .Base => "git", .Rust => "cargo", .Sccache => "sccache", .Dioxus => "dx", .MuslCross => "musl-gcc" } }
+priv fn program_of(t: ToolName) -> str { match t { .Base => "git", .Rust => "cargo", .Sccache => "sccache", .Dioxus => "dx", .MuslCross => if std.os.macos() { "${arch()}-linux-musl-gcc" } else { "musl-gcc" } } }
 
 priv fn cargo_home() -> str needs { machine.Places } { "${machine.Places.all().root}/rust/cargo" }
 priv fn rust_env() -> Map<str, str> needs { machine.Places } {
@@ -48,6 +48,7 @@ pub fn first_line(text: str) -> Option<str> { let all = std.text.lines(text); if
 priv fn arch() -> str { match std.os.host_cpu() { .Aarch64 => "aarch64", _ => "x86_64" } }
 /// rustup takes the system from the name of its own file. The loader of a system with musl (Alpine) is `/lib/ld-musl-*`.
 priv fn host_triple() -> str needs { std.sys.Fs } {
+    if std.os.macos() { return "${arch()}-apple-darwin" }
     for e in std.sys.Fs.list("/lib") ?? [] { if e.name.starts_with("ld-musl-") { return "${arch()}-unknown-linux-musl" } }
     "${arch()}-unknown-linux-gnu"
 }
@@ -86,7 +87,7 @@ priv fn install_rust() needs { machine.Report, machine.Places, machine.Disk, std
 
 priv fn install_sccache() needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
     if (status_of(.Sccache).version ?? "").ends_with(SCCACHE) { return }
-    let name = "sccache-v$SCCACHE-${arch()}-unknown-linux-musl"
+    let name = "sccache-v$SCCACHE-${arch()}-${if std.os.macos() { "apple-darwin" } else { "unknown-linux-musl" }}"
     let archive = "${cargo_home()}/$name.tar.gz"
     std.sys.Fs.make_dir_all(cargo_home()) catch { e => fail machine.of_io(cargo_home(), e) }
     defer drop_quietly(archive)
@@ -144,7 +145,7 @@ priv fn add_packages(names: Vec<str>) needs { machine.Report, machine.Places, st
 pub fn install_tool(t: ToolName) -> ToolStatus needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
     match t {
         .Base => add_packages(["curl", "git", "git-lfs", "jq", "rsync", "unzip"])?, .Rust => install_rust()?, .Sccache => install_sccache()?,
-        .Dioxus => install_dioxus()?, .MuslCross => add_packages(["musl-tools"])?,
+        .Dioxus => install_dioxus()?, .MuslCross => add_packages([if std.os.macos() { "filosottile/musl-cross/musl-cross" } else { "musl-tools" }])?,
     }
     status_of(t)
 }

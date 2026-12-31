@@ -335,7 +335,7 @@ pub fn section_name(s: BenchmarkSection) -> str { match s { .Cpu => "cpu", .Memo
 priv const ALL_SECTIONS: Vec<BenchmarkSection> = [.Cpu, .Memory, .Disk, .Network]
 
 priv fn profile() -> BenchProfile needs { std.sys.Fs, machine.Places, std.os.Libc } {
-    let f = facts() ?? SystemInfo { os: .Linux, boot_time: rpcbin.Time { secs: 0 } }
+    let f = facts() ?? SystemInfo { os: this_os(), boot_time: rpcbin.Time { secs: 0 } }
     let nodes: u32 = 0
     for e in std.sys.Fs.list("/sys/devices/system/node") ?? [] { if e.name.starts_with("node") { nodes += 1 } }
     let named = from_env(machine.Places.all().env, "HOSTNAME")

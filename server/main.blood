@@ -22,8 +22,18 @@ priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.
 priv const LONG: Vec<str> = ["/op/op_wait", "/cmd/cmd_stdin"]
 priv const WORKERS: u64 = 64
 
+/// What stands on Btrfs, cgroups, namespaces and systemd: nothing is even tried on macOS.
+pub fn is_linux_only(full: str) -> bool {
+    if full.contains("/btrfs/") { return true }
+    for m in ["user_create", "user_delete", "user_reset", "user_repair", "user_limits_set", "user_host_bootstrap"] { if full.ends_with("/user/$m") { return true } }
+    false
+}
+priv fn check_system(m: rpcbin.Method) fails { rpcbin.Fault } {
+    if std.os.macos() && is_linux_only(m.full) { fail sal.engine.fault(machine.unsupported(if m.full.contains("/btrfs/") { "btrfs is Linux only" } else { "Hero users of their own are Linux only" })) }
+}
+
 priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random } {
-    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; answer(index, who, params)? }
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; check_system(methods[index])?; answer(index, who, params)? }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
     fn may_wait(index: u64) -> bool { !methods[index].reads }
     fn is_long(index: u64) -> bool { for m in LONG { if methods[index].full.ends_with(m) { return true } }; false }
@@ -173,7 +183,7 @@ priv fn serve(about: command_line.About) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let args = std.os.args()
         // All of services/NAME is in this program: see gen/carried.blood.
         let about = about("", provide { Inside } { carried() })
@@ -181,5 +191,5 @@ pub fn main() -> u8 {
         if command_line.standard(about, args) is .Some(code) { return code }
         if args != ["--server"] { return command_line.wrong_command(about.name) }
         provide { std.sys.Signals.Live, machine.DiskSys, machine.VolumeSys } { provide { machine.Disk.Real } { serve(about) } }
-    }
+    } }
 }

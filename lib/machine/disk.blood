@@ -1,7 +1,7 @@
 /// What `std` does not tell of a file: who owns it, and when it was made and last read. And how to change the owner.
 namespace machine
 
-/// Linux only, as the rest of this service.
+/// `statx` is of Linux; mac.c has one for macOS.
 pub shareable extern service DiskSys {
     fn statx(dir: i32, path: std.ffi.CStr, flags: i32, mask: u32, mut out: std.os.StatxBuf) -> i32 fails { std.os.Errno } = "statx"
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"

@@ -128,7 +128,21 @@ pub fn battery_of(percent: str, status: str, on_ac: bool) -> Option<Battery> {
     .Some(Battery { percent: p, state: match s { "charging" | "discharging" | "not charging" => s, "full" => "charged", _ => "unknown" }, on_ac })
 }
 
-priv fn battery() -> Option<Battery> needs { std.sys.Fs } {
+/// What `pmset -g batt` says on macOS: `Now drawing from 'AC Power'`, and a line ` -InternalBattery-0 (id=1)	49%; discharging; ...`.
+pub fn pmset_in(text: str) -> Option<Battery> {
+    for l in std.text.lines(text) {
+        if !l.contains("InternalBattery") { continue }
+        let f = l.split(";")
+        let w = std.text.split_whitespace(f[0])
+        if f.len() < 2 || w.is_empty() { return .None }
+        let status = f[1].trim().clone()
+        return battery_of(w[w.len() - 1].replace("%", ""), match status { "charged" | "finishing charge" => "full", "AC attached" => "not charging", _ => status }, text.contains("'AC Power'"))
+    }
+    .None
+}
+
+priv fn battery() -> Option<Battery> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if std.os.macos() { return pmset_in(provide { machine.Report.Quiet } { machine.ask("pmset", ["-g", "batt"], 3000) catch { _ => return .None } }) }
     let (on_ac, found) = (false, "")
     for e in std.sys.Fs.list("/sys/class/power_supply") ?? [] {
         let dir = "/sys/class/power_supply/${e.name}"

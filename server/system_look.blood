@@ -76,7 +76,7 @@ pub struct Looker {
 }
 
 pub fn Looker.new() -> Looker needs { std.sys.Fs, machine.Places } {
-    let f = facts() ?? SystemInfo { os: .Linux, boot_time: rpcbin.Time { secs: 0 } }
+    let f = facts() ?? SystemInfo { os: this_os(), boot_time: rpcbin.Time { secs: 0 } }
     Looker { ticks: ticks_in(text_of("/proc/stat")), facts: f, passwd: text_of("/etc/passwd"), me: uids_in(text_of("/proc/self/status")).0 }
 }
 

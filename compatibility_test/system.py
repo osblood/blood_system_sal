@@ -44,7 +44,7 @@ def now(x):
     out["memory"] = {k: v if k in ("total", "swap_total", "pressure") else near(v or 0, 4 * G) for k, v in x["memory"].items()}
     out["network"] = shape(x["network"])
     out["volumes"] = [{**v, "available": near(v["available"], 50 * G), "used": near(v["used"], 50 * G), "percent": near(v["percent"], 5)} for v in x["volumes"]]
-    out["sensors"] = {"gpu": shape(x["sensors"]["gpu"]), "missing": x["sensors"]["missing"], "temperatures": sorted(t["label"] for t in x["sensors"]["temperatures"])}
+    out["sensors"] = {"gpu": shape(x["sensors"].get("gpu")), "missing": x["sensors"]["missing"], "temperatures": sorted(t["label"] for t in x["sensors"]["temperatures"])}
     out["services"] = sorted(s["name"] for s in x["services"])
     return out
 

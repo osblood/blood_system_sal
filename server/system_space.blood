@@ -48,6 +48,7 @@ pub fn ground() -> Ground needs { machine.Places, std.sys.Fs } {
     while temp.len() > 1 && temp.ends_with("/") { temp = temp[0..temp.len() - 1].clone() }
     let real = std.sys.Fs.read_link(temp) ?? temp.clone()
     let g = ground_of(w, if real.starts_with("/") { real } else { temp })
+    if std.os.macos() && !from_env(w.env, "XDG_CACHE_HOME").starts_with("/") { g.cache = "${w.home}/Library/Caches" }
     g.roots = [r.clone() for r in g.roots if std.sys.Fs.exists(r) ?? false]
     g
 }

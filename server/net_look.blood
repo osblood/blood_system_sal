@@ -19,7 +19,7 @@ pub fn interfaces_in(json: str) -> Vec<NetInterface> fails { machine.Trouble } {
         } for a in l.addr_info if a.local != ""]
         let s = l.stats64 ?? IpStats {}
         out.push(NetInterface {
-            name: l.ifname.clone(), mac: if l.address.len() == 17 && l.address != "00:00:00:00:00:00" { .Some(l.address.clone()) } else { .None }, mtu: .Some(l.mtu),
+            name: l.ifname.clone(), mac: if l.address.len() == 17 && l.address != "00:00:00:00:00:00" && l.address != "02:00:00:00:00:00" { .Some(l.address.clone()) } else { .None }, mtu: .Some(l.mtu),
             // UNKNOWN is what a tunnel says that works.
             up: l.flags.contains("UP") && (l.operstate == "UP" || l.operstate == "UNKNOWN"), loopback, addrs, rx_bytes: .Some(s.rx.bytes), tx_bytes: .Some(s.tx.bytes),
         })

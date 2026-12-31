@@ -19,7 +19,7 @@ def on(script, work):
         finally:
             try:
                 os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # macOS says the second of a group that only waits to be asked
                 pass
             p.wait()
         text = repr(out)

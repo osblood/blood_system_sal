@@ -31,14 +31,14 @@ test "accounts: what may never be changed" {
 }
 
 test "accounts: on this machine we refuse ourselves and the system" {
-    provide { std.sys.Host, std.sys.ProcSys, machine.Places.At(places()), machine.Report.Quiet } {
+    provide { std.sys.Host, std.sys.ProcSys, mac_proc.MacProcSys } { provide { mac_proc.Proc, machine.Places.At(places()), machine.Report.Quiet } {
         for name in ["root", "daemon", myself()?.name] {
             let r = try refuse_unmanaged(name)
             assert r is .Err(_)
             if r is .Err(t) { assert t.code == machine.Code.Forbidden }
         }
         assert (try refuse_unmanaged("test_no_such_account")) is .Ok(_)
-    }
+    } }
 }
 priv fn places() -> machine.Where { machine.Where { home: "/", root: "/", code: "/", var: "/", build: "/", cfg: "/", bin: "/", sockets: "/", path: "/usr/sbin:/usr/bin:/sbin:/bin", env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"], own: "/none" } }
 
