@@ -1,0 +1,5 @@
+# Take the boxes and their network away. The image stays.
+flow blood_system_sal_e2e_releases_teardown "Take the boxes away"
+input network: string
+gone = blood_system_sal_e2e_down(boxes=['test_blood_system_sal_single', 'test_blood_system_sal_group', 'test_blood_system_sal_rest'], network=network)
+output removed = gone.removed

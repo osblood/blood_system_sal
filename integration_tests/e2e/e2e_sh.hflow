@@ -1,0 +1,26 @@
+# Run a script inside a box, as its owner, and fail when the script does. Gives what it printed.
+flow blood_system_sal_e2e_sh "Run a script inside a box"
+
+input box: string
+input script: string
+
+fn verdict(code: int, out: string, errout: string) -> string = code == 0 ? 'ok' : 'exit ' + string(code) + ': ' + errout + ' ' + out
+
+started = hero_system_sal.container.container_exec(req={id=box, cmd=['bash', '-euo', 'pipefail', '-c', script], user='hero', timeout_ms=280000u})
+    label "Start the script"
+    no retry
+
+finished = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=290000u})
+    label "Wait until it ends"
+    timeout 300s
+    no retry
+
+res = hero_system_sal.container.container_exec_result(op_id=started.op_id)
+    label "Read what it said"
+    after finished
+    no retry
+
+ok = validate verdict(res.?exit_code.orValue(-1), res.?stdout.orValue(''), res.?stderr.orValue('')) as 'ok'
+
+output stdout = res.?stdout.orValue('').trim()
+output verdict = ok

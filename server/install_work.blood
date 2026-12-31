@@ -4,6 +4,9 @@ namespace sal.install
 pub enum InstallWork {
     Tool { name: ToolName },
     Place { req: ReleasePlaceReq },
+    Release { req: ReleaseInstallReq },
+    Update { repo: str, channel: str },
+    UpdateAll { channel: str },
 }
 
 /// Does it, and gives the result as JSON.
@@ -11,5 +14,8 @@ pub fn do_install(w: InstallWork) -> str needs { machine.Report, machine.Places,
     match w {
         .Tool { name } => std.json.encode(install_tool(name)?),
         .Place { req } => std.json.encode(place(wish_of(req)?)?),
+        .Release { req } => std.json.encode(install_release(req)?),
+        .Update { repo, channel } => std.json.encode(update_release(repo, channel)?),
+        .UpdateAll { channel } => std.json.encode(update_all_releases(channel)?),
     }
 }

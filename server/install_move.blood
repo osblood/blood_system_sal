@@ -1,0 +1,258 @@
+/// Moves a repo to another build: files in place, the services that changed on the new file, and a look at whether they work.
+/// When they do not, the build before comes back. Whoever cancels the operation does so before the first file changes: what
+/// has begun is finished, for half a move is the one state that nobody wants.
+namespace sal.install
+
+/// What was done, for the answer.
+pub struct Done { pub placed: Vec<Placed> = [], pub services: Vec<ReleaseService> = [] }
+
+/// Nobody stops this part.
+layer Steady.On: machine.Report needs { machine.Report } {
+    fn say(level: machine.Level, src: str, msg: str) { machine.Report.say(level, src, msg) }
+    fn output(origin: machine.Origin, src: str, line: str) { machine.Report.output(origin, src, line) }
+    fn progress(step: str, done: u64, total: u64) { machine.Report.progress(step, done, total) }
+    fn item(kind: str, json: str) { machine.Report.item(kind, json) }
+    fn is_cancelled() -> bool { false }
+    fn hide(secret: str) { machine.Report.hide(secret) }
+    fn group(pid: i32, on: bool) { machine.Report.group(pid, on) }
+    fn input() -> (Vec<u8>, bool) { ([], true) }
+    fn input_over() { () }
+}
+
+/// Everything that moves a repo.
+pub layer Mover = { Moving, sal.hero_proc.JobsCalls }
+
+priv fn is_supervisor(name: str) -> bool { name == "hero_proc" || name == "hero_proc_server" }
+
+/// Places the builds of a target. With `only`, these programs of it.
+pub fn place_target(name: str, t: Target, only: Vec<str>, mut done: Done) -> Vec<Installed> needs { Moving } fails { machine.Trouble } {
+    let b = t.primary.clone()
+    machine.info("release", "  $name: ${b.full()} ${b.tag()} at ${short(b.commit())} (${b.platform}), ${t.source}")
+    let out: Vec<Installed> = []
+    while_fetching() {
+        if only.is_empty() || !installable(b.report, only).is_empty() { out.push(put_build(b, only) catch { e => fail sal.user.at(e, "install ${b.full()}") }) }
+        for e in t.extra {
+            let some = [p.clone() for p in e.programs if only.is_empty() || only.contains(p)]
+            if some.is_empty() { continue }
+            machine.info("release", "  $name: ${std.text.join(some, ", ")} from ${e.build.tag()} (${e.build.platform}): not in the ${b.platform} build")
+            // The pages are those of the first build.
+            let part = e.build.clone()
+            part.report.files = [f.clone() for f in e.build.report.files if f.kind != "bundle"]
+            out.push(put_build(part, some) catch { x => fail sal.user.at(x, "install ${b.full()}") })
+        }
+    }?
+    for i in out { for p in i.placed { machine.info("release", "  ${if p.changed { "installed" } else { "unchanged" }} ${p.name} → ${p.path} (from ${p.source})"); done.placed.push(p.clone()) } }
+    out
+}
+
+/// A file that is another one than in the build before counts as changed, also when an earlier call put it there: the
+/// service still runs the old one.
+priv fn mark_moved(mut all: Vec<Installed>, prev: Record) {
+    for n in 0..all.len() {
+        let one = all[n].clone()
+        let marked: Vec<Placed> = []
+        for p in one.placed { let had = if prev.file(p.name) is .Some(f) { f.drop.clone() } else { "" }; marked.push(Placed { changed: p.changed || one.build.drop_of(p.name) != had, ..p.clone() }) }
+        all[n] = Installed { build: one.build.clone(), placed: marked }
+    }
+}
+
+/// Every program of the build under hero_proc. All are tried, and what failed is told together.
+pub fn register_all(i: Installed, m: Manner, mut done: Done) needs { Hands } fails { machine.Trouble } {
+    let tools = tools_only(i.build.report.manifest)
+    let bad: Vec<str> = []
+    for p in i.placed {
+        if p.kind != "bin" { continue }
+        if tools.contains(p.name) { machine.info("release", "  skip ${p.name}: not a service in hero_repo.toml (install-only)"); done.services.push(service_row(p.name, .NotAService)); continue }
+        let row = one_up(p.path, p.changed || m.restart, i.build.full(), i.build.tag(), m.update) catch { t => { machine.Report.say(.Error, "release", "  fail ${p.name}: ${t.message}"); bad.push(p.name.clone()); .None } }
+        if row is .Some(r) { done.services.push(r.clone()) }
+    }
+    if !bad.is_empty() { fail machine.trouble(.ProcessFailed, "${bad.len()} of ${i.build.full()}'s service(s) failed to start: ${std.text.join(bad, ", ")}") }
+}
+
+priv fn one_up(path: str, changed: bool, repo: str, tag: str, update: bool) -> Option<ReleaseService> needs { Hands } fails { machine.Trouble } {
+    let (_, name) = base_of(path)
+    if is_supervisor(name) { fail machine.trouble(.ProcessFailed, "$path: the service does not start or replace hero_proc (a core repo)") }
+    bring_up(path, changed, .Some((repo.clone(), tag.clone())), update)?
+}
+
+/// The build before: its files, its record, and its programs started again.
+pub fn roll_back(all: Vec<Installed>, prev: Record, m: Manner) needs { Hands } fails { machine.Trouble } {
+    let back: Vec<str> = []
+    for i in all { for p in i.placed {
+        if !p.changed { continue }
+        let had = prev.file(p.name)
+        // The bytes did not change, only how they were packed: this is the old file.
+        let same = if had is .Some(f) { f.sha256 != "" && f.sha256 == p.sha256 && f.path == p.path } else { false }
+        if !same { put_back(p, had is .None)? }
+        if p.kind == "bin" && had is .Some(_) { back.push(p.path.clone()) }
+    } }
+    bring_pages_back(prev)?
+    prev.save() catch { t => fail sal.user.at(t, "put the previous install record back") }
+    let bad: Vec<str> = []
+    for path in back { let _ = one_up(path, true, prev.full(), "latest-${prev.channel}", m.update) catch { t => { let (_, n) = base_of(path); bad.push("$n: ${t.message}"); .None } } }
+    if !bad.is_empty() { fail machine.trouble(.ProcessFailed, "the previous build does not come up either: ${std.text.join(bad, "; ")}") }
+    machine.info("release", "  ${prev.full()}: rolled back to ${short(prev.commit)}")
+}
+
+/// Moves to the target, or fails with the old build running again.
+priv fn move_to(name: str, t: Target, prev: Record, m: Manner, mut done: Done) needs { Mover } fails { machine.Trouble } {
+    let all = place_target(name, t, [], mut done)?
+    mark_moved(mut all, prev)
+    provide { Steady.On } {
+        while_restarting() {
+            let bad: Option<machine.Trouble> = .None
+            for i in all { if bad is .None { register_all(i, m, mut done) catch { e => { bad = .Some(e.clone()) } } } }
+            let .Some(e) = bad else { return }
+            let to = short(prev.commit)
+            machine.Report.say(.Error, "release", "  $name: the health check failed (${e.message}): rolling back to $to")
+            roll_back(all, prev, m) catch { x => fail sal.user.at(e, "rolling back to $to failed too: ${x.message}") }
+            fail sal.user.at(e, "rolled back to $to")
+        }?
+    }
+}
+
+priv fn differs(rec: Option<Record>, t: Target) -> Option<Record> needs { machine.Places, std.sys.Fs } { if rec is .Some(r) && !is_installed(r, t) { .Some(r.clone()) } else { .None } }
+
+pub fn move_repo(name: str, t: Target, m: Manner, mut done: Done) needs { Mover } fails { machine.Trouble } {
+    let (repo, full) = (t.primary.repo.clone(), t.primary.full())
+    let now = differs(record_of(repo), t)
+    if !m.start && !m.update {
+        if now is .Some(r) { stage(r)? }
+        let _ = place_target(name, t, [], mut done)?
+        machine.info("release", "  $name installed — call again with start to start it.")
+        return
+    }
+    let before = differs(staged(repo), t)
+    let prev = if before is .Some(_) { before.clone() } else { now.clone() }
+    let .Some(p) = prev else {
+        unstage(repo)
+        let all = place_target(name, t, [], mut done)?
+        provide { Steady.On } { for i in all { register_all(i, m, mut done)? } }
+        return
+    }
+    let note = MoveNote { repo: full.clone(), r#from: p.commit.clone(), to: t.primary.commit(), source: t.source.clone() }
+    move_to(name, t, p, m, mut done) catch { e => { note_move(note, "failed: ${e.message}"); fail e } }
+    unstage(repo)
+    clear(available_key(full)) catch { _ => () }
+    note_move(note, "installed")
+}
+
+/// An installed file is gone, or is not what was installed.
+priv fn is_damaged(r: Record, whole: bool) -> bool needs { machine.Report, machine.Disk, std.sys.Fs } {
+    for f in r.files {
+        if !machine.is_there(f.path) { return true }
+        if whole && !r.is_intact(f) { machine.Report.say(.Notice, "release", "  ${r.repo}: ${f.path} is not the file that was installed, installing it again"); return true }
+    }
+    false
+}
+
+/// The service still has the name of before, with `_server` behind it.
+priv fn has_old_name(r: Record) -> bool needs { sal.hero_proc.JobsCalls } {
+    let names = [s.name.clone() for s in sal.hero_proc.JobsCalls.service_list_full() ?? []]
+    for f in r.files { if f.kind == "bin" && !f.name.ends_with("_server") && names.contains("${f.name}_server") { return true } }
+    false
+}
+
+/// What was found is taken when there is a reason for it.
+pub fn move_found(name: str, f: Found, rec: Option<Record>, m: Manner, mut done: Done) needs { Mover } fails { machine.Trouble } {
+    if f.current && rec is .Some(r) {
+        let again = is_damaged(r, !m.update) || (m.update && has_old_name(r))
+        if !again && (m.update || !m.start) {
+            // A build that was only put in place is moved to when the services run it.
+            if !(m.update && staged(r.repo) is .Some(_)) { machine.info("release", "  $name: current — ${r.full()} latest-${r.channel} at ${short(r.commit)} (${r.platform}); nothing installed${if m.update { ", nothing restarted" } else { "" }}"); return }
+        }
+    }
+    move_repo(name, f.target, m, mut done)?
+}
+
+priv fn rows_of(placed: Vec<Placed>) -> Vec<ReleasePlaced> { [ReleasePlaced { name: p.name.clone(), kind: p.kind.clone(), path: p.path.clone(), changed: p.changed, source: p.source.clone() } for p in placed] }
+priv fn any_changed(placed: Vec<Placed>) -> bool { for p in placed { if p.changed { return true } }; false }
+priv fn answer_for(b: Build, d: Done) -> ReleaseInstalled { ReleaseInstalled { repo: b.full(), commit: b.commit(), tag: b.tag(), platform: b.platform.clone(), report: b.report_drop.clone(), changed: any_changed(d.placed), placed: rows_of(d.placed), services: d.services.clone() } }
+/// A lookup says itself what is wrong. All else that fails here is the move.
+priv fn move_failed(t: machine.Trouble) -> machine.Trouble { match t.code { .Cancelled | .InvalidInput | .NotSupported | .NotFound => t.clone(), _ => machine.trouble(.ProcessFailed, t.message) } }
+
+pub fn install_release(r: ReleaseInstallReq) -> ReleaseInstalled needs { Moving } fails { machine.Trouble } {
+    let (name, channel, report) = (without_git(r.repo), channel_of(r.channel), (r.report.clone() ?? "").trim().clone())
+    if is_core(name) { return install_core(r, name, channel, report)? }
+    let only = r.bins.clone() ?? []
+    let m = Manner { start: r.start ?? true, restart: r.restart ?? false }
+    let rec = record_for(name)
+    let found = if report == "" { find_build(name, rec, channel)? } else {
+        let b = handed_build(report) catch { t => fail move_failed(t) }
+        if name != b.full() && bare(name) != b.repo { fail machine.invalid("report $report is a build of ${b.full()}, not of $name") }
+        Found { target: Target { primary: b, source: "report ${short(report)}" }, current: false }
+    }
+    let b = found.target.primary.clone()
+    if is_core(b.repo) { fail machine.unsupported(core_refusal(b.repo)) }
+    let done = Done {}
+    provide { sal.hero_proc.JobsCalls.Remote(sal.system.hero_proc()) } {
+        try {
+            if !only.is_empty() {
+                let all = place_target(name, found.target, only, mut done)?
+                if m.start { provide { Steady.On } { while_restarting() { for i in all { register_all(i, m, mut done)? } }? } }
+            } else if report != "" { move_repo(name, found.target, m, mut done)? } else { move_found(name, found, rec, m, mut done)? }
+        } catch { t => fail move_failed(t) }
+    }
+    answer_for(b, done)
+}
+
+/// What a move did: the record before and the one after it.
+pub fn moved_row(repo: str, channel: str, before: Option<Record>, after: Option<Record>) -> ReleaseUpdated {
+    let (from, to, moved) = match (before, after) {
+        (.Some(b), .Some(a)) => (b.commit.clone(), a.commit.clone(), b.commit != a.commit || b.report_drop != a.report_drop),
+        (.None, .Some(a)) => ("", a.commit.clone(), true),
+        (.Some(b), .None) => (b.commit.clone(), "", false),
+        _ => ("", "", false),
+    }
+    ReleaseUpdated { repo: repo.clone(), channel: channel.clone(), from, to, moved }
+}
+
+pub fn update_release(name: str, channel: str) -> ReleaseUpdated needs { Moving } fails { machine.Trouble } {
+    let rec = record_for(name)
+    let found = find_build(name, rec, channel)?
+    let b = found.target.primary.clone()
+    if is_core(b.repo) { fail machine.unsupported(core_refusal(b.repo)) }
+    let done = Done {}
+    provide { sal.hero_proc.JobsCalls.Remote(sal.system.hero_proc()) } { move_found(name, found, rec, Manner { update: true }, mut done) catch { t => fail move_failed(t) } }
+    moved_row(b.full(), channel, rec, record_of(b.repo))
+}
+
+/// A core repo is placed and its services run on it. There is no way back here, and hero_proc itself is not restarted.
+priv fn install_core(r: ReleaseInstallReq, name: str, channel: str, given: str) -> ReleaseInstalled needs { Moving } fails { machine.Trouble } {
+    machine.info("release", "install $name from the build farm ($channel)")
+    let drop = given.clone()
+    if drop == "" {
+        let all = latest(name, channel)?
+        if all.is_empty() { fail machine.missing("the build farm serves no latest-$channel build of $name for this host (${std.text.join(platforms(), ", ")})") }
+        drop = all[0].report.clone()
+    }
+    let failed = "install of report $drop failed"
+    let b = load_build(drop) catch { t => fail sal.user.at(move_failed(t), failed) }
+    if !candidates(name).contains(b.full()) { fail machine.invalid("report $drop is a build of ${b.full()}, not of $name") }
+    let i = while_fetching() { put_build(b, r.bins.clone() ?? [])? } catch { t => fail sal.user.at(move_failed(t), failed) }
+    for p in i.placed { machine.info("release", "${if p.changed { "placed" } else { "unchanged" }} ${p.name} → ${p.path} (${p.source})") }
+    let done = Done { placed: i.placed.clone() }
+    if r.start ?? true { provide { sal.hero_proc.JobsCalls.Remote(sal.system.hero_proc()) } { provide { Steady.On } { run_core(i, r.restart ?? false, mut done)? } } }
+    answer_for(b, done)
+}
+
+priv fn run_core(i: Installed, restart: bool, mut done: Done) needs { Hands } fails { machine.Trouble } {
+    let bad: Vec<str> = []
+    for p in i.placed {
+        if p.kind != "bin" { continue }
+        let changed = p.changed || restart
+        if is_supervisor(p.name) { machine.info("release", "${p.name}: placed; the supervisor is not restarted from here"); done.services.push(ReleaseService { name: p.name.clone(), outcome: "supervisor" }); continue }
+        // A router that is registered has arguments that only `lab` knows: it goes on with them.
+        let known_as = if !is_router(p.name) { "" } else if is_known("hero_router") { "hero_router" } else if is_known("hero_router_server") { "hero_router_server" } else { "" }
+        let o: Outcome = try {
+            if known_as == "" {
+                let info = read_info(p.path)?
+                if !runs_long(info.r#service.purpose) { .NotAService } else { register(known(p.path, info, machine.Places.all().sockets)?, changed, .Some((i.build.full(), i.build.tag())), 90)? }
+            } else if changed { restart_service(known_as, 90)?; .Restarted } else { .Unchanged }
+        } catch { t => { bad.push("${if known_as == "" { p.name.clone() } else { known_as.clone() }}: ${t.message}"); continue } }
+        let row = service_row(p.name, o)
+        machine.info("release", "${row.name}: ${row.outcome}")
+        done.services.push(row)
+    }
+    if !bad.is_empty() { fail machine.trouble(.ProcessFailed, "${bad.len()} of ${i.build.full()} did not run: ${std.text.join(bad, "; ")}") }
+}

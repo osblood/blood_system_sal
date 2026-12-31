@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Our own service, installed and under hero_proc, through the real hero_router. First: make run. It only touches
-# blood_system_sal, never the hero_system_sal of this Hero. Parts may be named: run.sh commands manual streams locks life
+# blood_system_sal, never the hero_system_sal of this Hero. Parts may be named: run.sh commands manual streams locks builds life
 set -uo pipefail
 cd "$(dirname "$0")"
 bin=${PATH_BIN:-$HOME/hero/bin}/hsal
@@ -17,7 +17,7 @@ commands() {
     is "its schemas are in it" "$("$bin" --meta | python3 -c 'import json,sys; print("path" in json.dumps(json.load(sys.stdin)))')" True
 }
 
-parts=("$@"); [ $# -gt 0 ] || parts=(commands manual streams locks life)
+parts=("$@"); [ $# -gt 0 ] || parts=(commands manual streams locks builds life)
 for p in "${parts[@]}"; do
     echo "== $p"
     case $p in commands) commands ;; *) python3 "$p.py" || bad=1 ;; esac

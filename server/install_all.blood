@@ -1,0 +1,152 @@
+/// Moves every repo that was installed here, but the core. Repos that need each other move together: when one of them does
+/// not work on its new build, all of them go back.
+namespace sal.install
+
+/// One repo, and where it goes.
+pub struct Move { pub repo: str, pub prev: Option<Record>, pub target: Target }
+priv fn Move.source(m: Move) -> str { m.target.source.clone() }
+priv fn Move.was(m: Move) -> str { if m.prev is .Some(p) { p.commit.clone() } else { "" } }
+priv fn Move.note(m: Move, result: str) needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } { note_move(MoveNote { repo: m.repo.clone(), r#from: m.was(), to: m.target.primary.commit(), source: m.source() }, result) }
+
+/// Which of these go together: the places of those in one group, groups in the order of their first.
+pub fn groups(names: Vec<str>, needs_of: Vec<Vec<str>>) -> Vec<Vec<u64>> {
+    let group: Vec<u64> = [i for i in 0..names.len()]
+    for i in 0..names.len() { for need in needs_of[i] { for j in 0..names.len() {
+        if names[j] != need || group[i] == group[j] { continue }
+        let (keep, gone) = (std.num.min(group[i], group[j]), std.num.max(group[i], group[j]))
+        for k in 0..group.len() { if group[k] == gone { group[k] = keep } }
+    } } }
+    let out: Vec<Vec<u64>> = []
+    for g in 0..names.len() { let some = [i for i in 0..names.len() if group[i] == g]; if !some.is_empty() { out.push(some) } }
+    out
+}
+
+/// Everything of a group is here before anything of it changes.
+priv fn fetch_group(all: Vec<Move>) needs { Moving } fails { machine.Trouble } {
+    for m in all {
+        let files: Vec<ReportFile> = installable(m.target.primary.report, [])
+        for e in m.target.extra { for f in e.build.report.files { if f.kind == "bin" && e.programs.contains(f.name) { files.push(f.clone()) } } }
+        let now = record_of(m.target.primary.repo)
+        let lacking = [f.clone() for f in files if in_place(f, now) == ""]
+        while_fetching() { let _ = fetch_all(lacking)? } catch { t => fail sal.user.at(t, "fetch ${m.repo}") }
+    }
+}
+
+priv fn move_group(all: Vec<Move>) needs { Mover } fails { machine.Trouble } {
+    let (placed, done): (Vec<Vec<Installed>>, Done) = ([], Done {})
+    let bad: Option<machine.Trouble> = .None
+    for m in all {
+        if bad is .Some(_) { continue }
+        let one = place_target(m.repo, m.target, [], mut done) catch { t => { bad = .Some(sal.user.at(t, "install ${m.repo}")); continue } }
+        if m.prev is .Some(p) { mark_moved(mut one, p) }
+        placed.push(one)
+    }
+    provide { Steady.On } {
+        while_restarting() {
+            let how = Manner { update: true }
+            for n in 0..placed.len() { for i in placed[n] { if bad is .None { register_all(i, how, mut done) catch { t => { bad = .Some(sal.user.at(t, "health check of ${all[n].repo}")) } } } } }
+            let .Some(e) = bad else {
+                for m in all { unstage(m.target.primary.repo); clear(available_key(m.repo)) catch { _ => () }; m.note("installed") }
+                return
+            }
+            for n in 0..all.len() {
+                let m = all[n].clone()
+                if n >= placed.len() { m.note("not installed: ${e.message}"); continue }
+                let .Some(p) = m.prev else { m.note("failed, nothing to roll back to: ${e.message}"); continue }
+                let said = "rolled back to ${short(p.commit)}: ${e.message}"
+                roll_back(placed[n], p, how) catch { x => { said = "roll back failed (${x.message}): ${e.message}"; machine.Report.say(.Error, "release", "  ${m.repo}: $said") } }
+                m.note(said)
+            }
+            fail e.clone()
+        }?
+    }
+}
+
+/// A repo with the policy `manual` is not moved: its setting says what it could have. That is written down once.
+priv fn is_held(m: Move) -> bool needs { Moving } fails { machine.Trouble } {
+    let p = policy_of(m.repo)?
+    if p.policy is .Auto { return false }
+    let note = "${short(m.target.primary.commit())} ${m.source()}"
+    if p.available != note { write(available_key(m.repo), note, "the build that a repo with the policy manual could take")?; m.note("update available (policy manual), nothing installed") }
+    true
+}
+
+pub fn update_all_releases(channel: str) -> ReleaseUpdatedAll needs { Moving } fails { machine.Trouble } { while_updating_all() { update_each(channel)? }? }
+
+priv fn update_each(channel: str) -> ReleaseUpdatedAll needs { Moving } fails { machine.Trouble } {
+    let (before, core, failed, moves): (Vec<Record>, Vec<str>, Vec<str>, Vec<Move>) = ([], [], [], [])
+    for r in all_records() {
+        machine.go_on()?
+        if is_core(r.repo) { core.push(r.full()); continue }
+        let f = find_build(r.full(), .Some(r.clone()), channel) catch { t => { if t.code is .Cancelled { fail t }; before.push(r.clone()); machine.Report.say(.Error, "release", "  ${r.full()}: ${t.message}"); failed.push("${r.full()}: ${t.message}"); continue } }
+        // A repo that has now the name of a core repo is left out too.
+        if is_core(f.target.primary.repo) { core.push(r.full()); continue }
+        before.push(r.clone())
+        let waiting = staged(r.repo)
+        if f.current && waiting is .None { clear(available_key(r.full())) catch { _ => () }; continue }
+        let m = Move { repo: r.full(), prev: if waiting is .Some(_) { waiting.clone() } else { .Some(r.clone()) }, target: f.target }
+        let held = is_held(m) catch { t => { failed.push("${m.repo}: ${t.message}"); continue } }
+        if !held { moves.push(m) }
+    }
+    if moves.is_empty() { machine.info("release", "  nothing to update on latest-$channel") }
+    for g in groups([m.target.primary.repo.clone() for m in moves], [needed_repos(m.target.primary.report.manifest) for m in moves]) {
+        let some = [moves[i].clone() for i in g]
+        machine.go_on()?
+        fetch_group(some) catch { t => { if t.code is .Cancelled { fail t }; for m in some { m.note("not installed, nothing stopped: ${t.message}") }; failed.push(t.message.clone()); continue } }
+        provide { sal.hero_proc.JobsCalls.Remote(sal.system.hero_proc()) } { move_group(some)? } catch { t => failed.push(t.message.clone()) }
+    }
+    ReleaseUpdatedAll { channel: channel.clone(), repos: [moved_row(r.full(), channel, .Some(r.clone()), record_of(r.repo)) for r in before], failed, core }
+}
+
+/// Takes a repo away: its services, its files and its record. Not when another service needs it.
+pub fn remove_release(name: str) -> ReleaseRemoved needs { Moving } fails { machine.Trouble } {
+    provide { sal.hero_proc.JobsCalls.Remote(sal.system.hero_proc()) } { while_restarting() { remove_it(name)? }? }
+}
+
+priv fn remove_it(name: str) -> ReleaseRemoved needs { Mover } fails { machine.Trouble } {
+    let .Some(rec) = record_for(name) else { fail machine.trouble(.ProcessFailed, "$name was not installed here from a published build (no install record), so there is nothing of it to remove") }
+    if is_core(rec.repo) { fail machine.unsupported(core_refusal(rec.repo)) }
+    let (programs, paths) = ([f.name.clone() for f in rec.files if f.kind == "bin"], [f.path.clone() for f in rec.files if f.kind == "bin"])
+    let all = all_services("service_list_full failed")?
+    let ours: Vec<str> = []
+    for s in all {
+        let mine = programs.contains(s.name)
+        if s.sources is .Some(from) { for x in from { if x.repo == rec.full() { mine = true } } }
+        for p in s.processes { let w = std.text.split_whitespace(p.script); if !w.is_empty() && paths.contains(w[0]) { mine = true } }
+        if mine { ours.push(s.name.clone()) }
+    }
+    let others: Vec<str> = []
+    for s in all { if !ours.contains(s.name) { for d in s.dependency_names { if ours.contains(d) && !others.contains(s.name) { others.push(s.name.clone()) } } } }
+    if !others.is_empty() { fail machine.trouble(.ProcessFailed, "${rec.full()} is required by ${std.text.join(others, ", ")}: remove ${if others.len() == 1 { "it" } else { "them" }} first") }
+    for s in ours {
+        stop_service(s, 30) catch { t => machine.Report.say(.Error, "release", "  $s: stop said ${t.message}; confirming directly") }
+        let left: u64 = 20
+        while left > 0 && runs_now(s) { left -= 1; pause_ms(500) }
+        if runs_now(s) { fail machine.trouble(.ProcessFailed, "$s did not stop: hero_proc says it still runs") }
+        delete_service(s, "could not deregister $s")?
+        machine.info("release", "  stopped and deregistered $s")
+    }
+    let gone: Vec<str> = []
+    for f in rec.files {
+        if f.kind != "bin" && f.kind != "bundle" { continue }
+        for p in [f.path.clone(), "${f.path}.prev", "${f.path}.new"] {
+            if !machine.is_there(p) { continue }
+            std.sys.Fs.remove_tree(p) catch { e => fail machine.trouble(.ProcessFailed, "could not delete $p: $e") }
+            gone.push(p.clone())
+        }
+        let (up, _) = base_of(f.path)
+        if f.kind == "bundle" && up != www_dir() && (try machine.Disk.remove_dir(up)) is .Ok(_) { gone.push(up) }
+    }
+    let pages = "${www_dir()}/${rec.repo}"
+    for e in std.sys.Fs.list(pages) ?? [] {
+        if e.name.starts_with(".") && e.name.ends_with(".removed") { drop_tree("$pages/${e.name}"); gone.push("$pages/${e.name}") }
+        if e.name.starts_with("..") && e.name.ends_with(".place.lock.lock") { drop_quietly("$pages/${e.name}") }
+    }
+    // It goes only when nothing is in it.
+    if (try machine.Disk.remove_dir(pages)) is .Ok(_) && !gone.contains(pages) { gone.push(pages) }
+    drop_quietly(record_path(rec.repo))
+    unstage(rec.repo)
+    prune_store()
+    for p in gone { machine.info("release", "  deleted $p") }
+    ReleaseRemoved { repo: rec.full(), services: ours, files: gone }
+}

@@ -1,0 +1,194 @@
+/// Brings a program under hero_proc, or lets what runs already run on the new file. Nothing that did not change is
+/// restarted, and there is never a second service for the same program.
+namespace sal.install
+
+/// What happened with one program.
+pub enum Outcome { Updated, Restarted, Unchanged, NotAService, Adopted { by: str } }
+pub fn service_row(name: str, o: Outcome) -> ReleaseService {
+    let (word, detail) = match o { .Updated => ("updated", ""), .Restarted => ("restarted", ""), .Unchanged => ("unchanged", ""), .NotAService => ("not_a_service", ""), .Adopted { by } => ("adopted", by.clone()) }
+    ReleaseService { name: name.clone(), outcome: word, detail }
+}
+
+/// How a move goes: `update` starts nothing that this machine does not want to run.
+@derive(Copy)
+pub struct Manner { pub start: bool = true, pub restart: bool = false, pub update: bool = false }
+
+priv fn all_services(why: str) -> Vec<sal.hero_proc.Service> needs { sal.hero_proc.JobsCalls } fails { machine.Trouble } { sal.hero_proc.JobsCalls.service_list_full() catch { f => fail proc_failed(why, f) } }
+priv fn submit(d: sal.hero_proc.ServiceSpec, stopped: bool) needs { sal.hero_proc.JobsCalls } fails { machine.Trouble } {
+    let spec = if stopped { sal.hero_proc.ServiceSpec { status: .Stop, ..d.clone() } } else { d.clone() }
+    let _ = sal.hero_proc.JobsCalls.service_quick_submit(spec) catch { f => fail proc_failed("service_quick_submit ${d.name}", f) }
+}
+priv fn delete_service(name: str, why: str) needs { sal.hero_proc.JobsCalls } fails { machine.Trouble } { let _ = sal.hero_proc.JobsCalls.service_delete(name) catch { f => fail proc_failed(why, f) } }
+
+pub fn with_other_need(needs_now: Vec<str>, old: str, new: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in needs_now { let n = if d == old { new.clone() } else { d.clone() }; if !out.contains(n) { out.push(n) } }
+    out
+}
+
+/// Whoever needs `old` needs `new` from now on.
+priv fn repoint(old: str, new: str) needs { sal.hero_proc.JobsCalls } fails { machine.Trouble } {
+    for s in all_services("list services to re-point $old's dependents")? {
+        if s.name == old || !s.dependency_names.contains(old) { continue }
+        let full = sal.hero_proc.JobsCalls.service_get(s.name) catch { f => fail proc_failed("read ${s.name} to re-point it from $old", f) }
+        let _ = sal.hero_proc.JobsCalls.service_set(sal.hero_proc.Service { dependency_names: with_other_need(full.dependency_names, old, new), ..full.clone() }) catch { f => fail proc_failed("re-point ${s.name} from $old to $new", f) }
+    }
+}
+priv fn is_needed(all: Vec<sal.hero_proc.Service>, name: str) -> bool { for s in all { if s.name != name && s.dependency_names.contains(name) { return true } }; false }
+
+/// Which services it needs, by the names they have here: one that runs before one that is only known.
+priv fn needed_here(k: Known) -> Vec<str> needs { sal.hero_proc.JobsCalls } {
+    let out: Vec<str> = []
+    for d in k.needs_these() {
+        let best = ""
+        for n in names_of_need(d.r#service) { if is_known(n) { if runs_now(n) { best = n.clone(); break }; if best == "" { best = n.clone() } } }
+        if best != "" { out.push(best) }
+    }
+    out
+}
+
+/// Before one program was the server and the command line, the service had `_server` behind its name. That one goes.
+priv fn retire_old_name(k: Known, d: sal.hero_proc.ServiceSpec) needs { Asking } fails { machine.Trouble } {
+    if k.server_args.is_empty() || k.name.ends_with("_server") { return }
+    let old = "${k.name}_server"
+    let all: Vec<sal.hero_proc.Service> = all_services("list services") catch { _ => return }
+    if ![s.name.clone() for s in all].contains(old) { return }
+    if is_needed(all, old) && ![s.name.clone() for s in all].contains(k.name) { submit(d, true)? }
+    repoint(old, k.name)?
+    let _ = sal.hero_proc.JobsCalls.service_stop(old) catch { f => fail proc_failed("stop the pre-rename record $old", f) }
+    delete_service(old, "delete the pre-rename record $old")?
+}
+
+/// `other` runs our program under another name: that service becomes ours. When ours does not come up, `other` runs again.
+priv fn take_over(other: str, d: sal.hero_proc.ServiceSpec, limit_s: u64) needs { Asking, machine.Report } fails { machine.Trouble } {
+    machine.info("release", "  $other runs ${d.name}'s binary: moving it to ${d.name}")
+    if is_needed(all_services("list services before moving $other to ${d.name}")?, other) { submit(d, true)? }
+    repoint(other, d.name)?
+    try {
+        stop_service(other, 30)?
+        submit(d, false)?
+        let now: Option<sal.hero_proc.ServiceStatus> = try sal.hero_proc.JobsCalls.service_status(d.name)
+        let idle = if now is .Some(s) { match s.state { .Inactive | .Unsupervised | .Cancelled => true, _ => false } } else { true }
+        if idle { let _ = try sal.hero_proc.JobsCalls.service_start(d.name) }
+        wait_up(d.name, limit_s)?
+    } catch { t => {
+        let _ = try sal.hero_proc.JobsCalls.service_stop(d.name)
+        repoint(d.name, other) catch { _ => () }
+        let _ = try sal.hero_proc.JobsCalls.service_delete(d.name)
+        let back = "$other put back and running"
+        start_service(other, limit_s) catch { e => { back = "$other put back, not running: ${e.message}" } }
+        fail sal.user.at(t, "move $other to ${d.name} ($back)")
+    } }
+    delete_service(other, "${d.name} runs; remove the old record $other")?
+    machine.info("release", "  $other moved to ${d.name}; $other removed")
+}
+
+priv fn only_runs(name: str, path: str) -> bool needs { sal.hero_proc.JobsCalls, std.sys.Fs } {
+    let s = sal.hero_proc.JobsCalls.service_get(name) catch { _ => return false }
+    for p in s.processes { if !runs_program(p.script, path) { return false } }
+    !s.processes.is_empty()
+}
+
+priv fn is_defined_so(d: sal.hero_proc.ServiceSpec) -> bool needs { sal.hero_proc.JobsCalls } {
+    let have = sal.hero_proc.JobsCalls.service_get(d.name) catch { _ => return false }
+    if have.processes.len() != d.processes.len() { return false }
+    for w in d.processes { let found = false; for h in have.processes { if h.name == w.name && same_process(h, w) { found = true } }; if !found { return false } }
+    true
+}
+
+/// The network program needs the right to make a network interface: without it, it only passes messages.
+priv fn more_args_of(k: Known) -> Vec<str> needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if k.name != "mycelium_server" || std.os.macos() { return [] }
+    if !machine.is_there("/dev/net/tun") { machine.info("release", "  no /dev/net/tun — starting messages-only (--no-tun)"); return ["--no-tun"] }
+    if sal.user.is_root() { return [] }
+    let o = machine.run(machine.Spec { program: "getcap", args: [k.path.clone()], timeout_ms: 5000, silent: true }) catch { _ => return [] }
+    if o.code != .Some(0i32) || o.stdout().contains("cap_net_admin") { return [] }
+    machine.info("release", "  ${k.path} lacks cap_net_admin — starting messages-only (--no-tun). Grant it with: sudo setcap cap_net_admin+ep ${k.path}, then restart.")
+    ["--no-tun"]
+}
+
+/// `changed`: the file is another one than the service was started with.
+pub fn register(k: Known, changed: bool, from: Option<(str, str)>, limit_s: u64) -> Outcome needs { Hands } fails { machine.Trouble } {
+    let d = k.definition(needed_here(k), more_args_of(k), from, machine.Places.all())
+    retire_old_name(k, d)?
+    let other = ""
+    for s in all_services("list services") catch { _ => [] } { if other == "" && s.name != k.name { for p in s.processes { if runs_program(p.script, k.path) { other = s.name.clone() } } } }
+    if other != "" {
+        if is_known(k.name) {
+            let _ = try sal.hero_proc.JobsCalls.service_stop(other)
+            delete_service(other, "remove the duplicate record $other")?
+        } else if changed && only_runs(other, k.path) { take_over(other, d, limit_s)?; return .Updated } else {
+            if changed { restart_service(other, limit_s)? } else if !runs_now(other) { start_service(other, limit_s)? }
+            return .Adopted { by: other }
+        }
+    }
+    if is_defined_so(d) {
+        if changed { restart_service(k.name, limit_s)?; return .Restarted }
+        if !runs_now(k.name) { start_service(k.name, limit_s)? }
+        return .Unchanged
+    }
+    let ran = runs_now(k.name)
+    submit(d, false)?
+    if ran { restart_service(k.name, limit_s)? } else { wait_up(k.name, limit_s)? }
+    .Updated
+}
+
+priv enum Wanted { Runs, Stopped { name: str }, NotHere }
+/// Whether this machine wants to run the service. An update starts nothing that somebody stopped.
+priv fn wanted_here(k: Known) -> Wanted needs { sal.hero_proc.JobsCalls } {
+    let all = sal.hero_proc.JobsCalls.service_list_full() catch { _ => return .Runs }
+    let stopped = ""
+    for s in all {
+        let ours = s.name == k.name || s.name == "${k.name}_server"
+        for p in s.processes { for c in programs_in(p.script) { let (_, n) = base_of(c); if n == k.name { ours = true } } }
+        for a in s.sockets { if a != "" && k.places.contains(located(a)) { ours = true } }
+        if !ours { continue }
+        if s.status is .Start { return .Runs }
+        if stopped == "" { stopped = s.name.clone() }
+    }
+    if stopped == "" { .NotHere } else { .Stopped { name: stopped } }
+}
+
+priv fn start_need(d: InfoNeed) needs { Asking, machine.Report } fails { machine.Trouble } {
+    let what = "dependency ${d.r#service} (${d.repo})"
+    if runs_now(d.r#service) { machine.info("release", "  dep ${d.r#service}: already running"); return }
+    if !is_known(d.r#service) { fail machine.trouble(.ProcessFailed, "$what: ${d.r#service} does not run here and is not registered with hero_proc: install it first") }
+    start_service(d.r#service, 60) catch { t => fail sal.user.at(t, "$what: start ${d.r#service}") }
+    machine.info("release", "  dep ${d.r#service}: started")
+}
+
+/// Registers one program, and stays until it runs and answers. None: there is nothing to tell of it.
+pub fn bring_up(path: str, changed: bool, from: Option<(str, str)>, update: bool) -> Option<ReleaseService> needs { Hands } fails { machine.Trouble } {
+    let i = read_info(path)?
+    let (_, name) = base_of(path)
+    if !runs_long(i.r#service.purpose) { machine.info("release", "  skip $name: purpose = ${std.text.join(i.r#service.purpose, ", ")} (install-only)"); return .Some(service_row(name, .NotAService)) }
+    let k = known(path, i, machine.Places.all().sockets)?
+    if update {
+        match wanted_here(k) {
+            .Runs => (),
+            .NotHere => { machine.info("release", "  skip $name: this box does not run it (no record supervises it), so an update leaves it unregistered"); return .None }
+            .Stopped { name: n } => { machine.info("release", "  $n is wanted stop here: placed, not started"); return .None }
+        }
+    }
+    for d in k.needs_these() { start_need(d)? }
+    let row = while_starting(name) { if changed && is_router(name) { while_router_restarts() { run_it(k, changed, from)? }? } else { run_it(k, changed, from)? } }?
+    .Some(row)
+}
+
+priv fn run_it(k: Known, changed: bool, from: Option<(str, str)>) -> ReleaseService needs { Hands } fails { machine.Trouble } {
+    let said = ""
+    // A start that hero_proc calls failed can still come up: what it says is kept, and the look at it decides.
+    let o = register(k, changed, from, 60) catch { t => { machine.Report.say(.Notice, "release", "  hero_proc's start of ${k.name} returned '${t.message}' — confirming"); said = t.message.clone(); Outcome.Updated } }
+    let name = match o { .Adopted { by } => by.clone(), _ => k.name.clone() }
+    match o {
+        .Adopted { .. } => machine.info("release", "  $name supervises this binary already — no second entry registered"),
+        .Unchanged => machine.info("release", "  $name unchanged and running — nothing restarted"),
+        .Restarted => machine.info("release", "  $name restarted onto the new binary"),
+        _ => if said == "" { machine.info("release", "  $name registered and (re)started") },
+    }
+    confirm(name, 10) catch { t => fail sal.user.at(if said == "" { t.clone() } else { sal.user.at(t, "registering it said: $said") }, "'$name' did not come up; run ${k.path} to see why") }
+    let bad = smoke(k.sockets)
+    if !bad.is_empty() { fail machine.trouble(.ProcessFailed, "'$name' is running but ${bad.len()} smoke test(s) failed: ${std.text.join(bad, ", ")}") }
+    machine.info("release", "  $name is running")
+    service_row(k.name, o)
+}

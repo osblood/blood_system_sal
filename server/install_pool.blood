@@ -1,0 +1,171 @@
+/// Files of builds, from the pool of the farm to the store of this machine: `install/store/<drop>`. A name is the hash of the
+/// bytes, so what is there is right, or it is thrown away.
+namespace sal.install
+
+priv fn store_dir() -> str needs { machine.Places } { "${machine.Places.all().var}/install/store" }
+priv const AT_ONCE: u64 = 6
+priv const STALL_MS: u64 = 300000
+priv const WAIT_MS: u64 = 3600000
+
+pub fn is_drop(s: str) -> bool { if s.len() != 48 { return false }; for b in std.bytes.of_str(s) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }; true }
+
+pub layer Fetching = { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock }
+/// All that a move of a repo touches.
+pub layer Moving = { Fetching, std.sys.FsSys, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.tasks.Tasks }
+
+/// A file in the store, and what the log calls the place it came from.
+pub struct Fetched { pub drop: str, pub path: str, pub source: str }
+
+/// How far a file is that the pool still brings here: whoever sees no progress for five minutes gives up.
+@derive(Copy)
+pub struct Watching { pub best: u64 = 0, pub still_since: u64 = 0 }
+/// `done`: the bytes that are there. None: the pool says only that it is at work, which counts as progress.
+pub fn Watching.saw(mut w: Watching, at_ms: u64, done: Option<u64>) { match done { .Some(n) => if n > w.best { w.best = n; w.still_since = at_ms }, .None => { w.still_since = at_ms } } }
+pub fn Watching.gives_up(w: Watching, at_ms: u64) -> bool { at_ms >= WAIT_MS || at_ms - std.num.min(at_ms, w.still_since) >= STALL_MS }
+
+/// What is wrong with a file of the store, or "".
+priv fn wrong_file(path: str, f: ReportFile) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read(path) catch { e => return "$path: $e" }
+    let got = drop_id(b)
+    if got != f.id() { return "bytes hash to $got, not the drop id ${f.id()}" }
+    let want = if f.packed == "" { f.size } else { f.packed_size }
+    if want != 0 && b.len() != want { return "${b.len()} bytes, the report says $want" }
+    if f.packed == "" && f.sha256 != "" && sha256_of(b.view_of()) != f.sha256 { return "its sha256 is not the one in the report" }
+    ""
+}
+
+/// One file into the store. A pool that still brings it here is waited for.
+pub fn fetch_file(f: ReportFile) -> Fetched needs { Fetching } fails { machine.Trouble } {
+    let id = f.id()
+    if !is_drop(id) { fail machine.internal("${f.name}: ${std.json.encode(id)} is not a drop id") }
+    let to = "${store_dir()}/$id"
+    machine.make_dirs(store_dir())?
+    if machine.is_there(to) && wrong_file(to, f) == "" { return Fetched { drop: id, path: to, source: "local store" } }
+    let begun = sal.container.clock_ms()
+    let (watching, pause): (Watching, u64) = (Watching {}, 1000)
+    let part = "$to.part.${std.sys.Clock.now()}"
+    defer drop_quietly(part)
+    while true {
+        machine.go_on()?
+        let got = ask_pool(id, f.name, part)
+        let at = sal.container.clock_ms() - begun
+        let why = ""
+        match got {
+            .Here { bytes } => {
+                why = wrong_file(part, f)
+                if why == "" {
+                    std.sys.Fs.rename(part, to) catch { e => fail machine.of_io(to, e) }
+                    return Fetched { drop: id, path: to, source: "pool $BUILD_POOL (${bytes / 100000 / 10}.${bytes / 100000 % 10} MB in ${at / 1000}.${at / 100 % 10} s)" }
+                }
+            }
+            .Coming { text, done } => { why = text; let best = watching.best; watching.saw(at, done); if done is .None || watching.best > best { pause = 1000 } }
+            .Broken { text } => { why = text }
+            .Absent { text } => fail unreachable("${f.name} (drop $id) is not in the local store, and: $text"),
+        }
+        if watching.gives_up(at) { fail unreachable("${f.name} (drop $id): pool $BUILD_POOL did not serve it (nothing moved for ${(at - std.num.min(at, watching.still_since)) / 1000} s): $why") }
+        machine.info("release", "waiting for ${f.name} (drop ${id[0..12]}) from pool $BUILD_POOL: $why (${at / 1000} s)")
+        let until = sal.container.clock_ms() + pause
+        while sal.container.clock_ms() < until { machine.go_on()?; std.sys.Clock.sleep(std.time.millis(250)) }
+        pause = std.num.min(pause * 2, 15000)
+    }
+    fail machine.internal("no file")
+}
+
+priv enum FromPool { Here { bytes: u64 }, Coming { text: str, done: Option<u64> }, Broken { text: str }, Absent { text: str } }
+
+priv fn ask_pool(id: str, name: str, part: str) -> FromPool needs { Fetching } {
+    let c = sal.container.Conn { until: sal.container.clock_ms() + 600000, ..router() }
+    let last = name.split("/")
+    let fd = std.sys.Fs.open(part, .Truncate) catch { e => return .Broken { text: "$part: $e" } }
+    let (bytes, said): (u64, std.bytes.Bytes) = (0, std.bytes.Bytes.new())
+    let status = try c.exchange_with("GET", "/drops/$id?pool=$BUILD_POOL&name=${sal.container.query(last[last.len() - 1])}", [], .None) { s, part_of =>
+        if s == 200 { std.sys.Fs.write_all(fd, part_of) catch { e => fail machine.of_io(part, e) }; bytes += part_of.len() } else if said.len() < 400 { said.push_bytes(part_of) }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    let text = machine.cut(std.text.from_utf8_lossy(said.view_of()).trim(), 200)
+    match status {
+        .Err(t) => if t.code is .DependencyUnavailable { .Absent { text: "hero_router: ${t.message}" } } else { .Broken { text: "reading drop $id: ${t.message}" } },
+        .Ok((s, headers)) => match s {
+            200 => .Here { bytes },
+            403 | 404 => .Absent { text: "pool $BUILD_POOL answered HTTP $s for drop $id${if s == 404 { " (no such pool here, or no copy in it)" } else { "" }}" },
+            504 => .Coming { text: "pool $BUILD_POOL: ${if text == "" { "it still fetches the file (HTTP 504)" } else { text }}", done: if headers.lookup("x-hero-drop-done") is .Some(n) { try std.num.parse_u64(n) } else { .None } },
+            _ => .Broken { text: "pool $BUILD_POOL answered HTTP $s for drop $id: $text" },
+        },
+    }
+}
+
+/// What a task beside the operation has to say goes through here: a listener belongs to one task only.
+layer Relay.On(stop: std.sync.Mutex<bool>, lines: std.sync.Mutex<Vec<str>>): machine.Report {
+    fn say(level: machine.Level, src: str, msg: str) { lines.with { mut l => l.push(msg.clone()) } }
+    fn output(origin: machine.Origin, src: str, line: str) { () }
+    fn progress(step: str, done: u64, total: u64) { () }
+    fn item(kind: str, json: str) { () }
+    fn is_cancelled() -> bool { let s = false; stop.with { mut x => s = x }; s }
+    fn hide(secret: str) { () }
+    fn group(pid: i32, on: bool) { () }
+    fn input() -> (Vec<u8>, bool) { ([], false) }
+    fn input_over() { () }
+}
+
+/// All of them, up to six at the same time. The first that fails ends the others too.
+pub fn fetch_all(files: Vec<ReportFile>) -> Vec<Fetched> needs { Moving } fails { machine.Trouble } {
+    let todo: Vec<ReportFile> = []
+    for f in files { if ![t.id() for t in todo].contains(f.id()) { todo.push(f.clone()) } }
+    let total = todo.len()
+    let (left, done): (std.sync.Mutex<Vec<ReportFile>>, std.sync.Mutex<Vec<Fetched>>) = (std.sync.Mutex.new(todo), std.sync.Mutex.new([]))
+    let (stop, lines): (std.sync.Mutex<bool>, std.sync.Mutex<Vec<str>>) = (std.sync.Mutex.new(false), std.sync.Mutex.new([]))
+    let failed: std.sync.Mutex<Option<machine.Trouble>> = std.sync.Mutex.new(.None)
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..std.num.min(AT_ONCE, total) { all.push_linear(fork { fetch_some(left, done, failed, stop, lines) }) }
+        while true {
+            let over = true
+            for i in 0..all.len() { if !all.items[i].is_finished() { over = false } }
+            let some: Vec<str> = []
+            lines.with { mut l => some = std.mem.take(mut l) }
+            for l in some { machine.info("release", l) }
+            let n: u64 = 0
+            done.with { mut d => n = d.len() }
+            machine.Report.progress("fetch", n, total)
+            if machine.Report.is_cancelled() { stop.with { mut s => s = true } }
+            if over { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        for t in move all { std.tasks.Task.join_ok(move t) }
+    }
+    let _ = std.sync.Mutex.into_inner(move left)
+    let _ = std.sync.Mutex.into_inner(move stop)
+    let _ = std.sync.Mutex.into_inner(move lines)
+    let out = std.sync.Mutex.into_inner(move done)
+    let bad = std.sync.Mutex.into_inner(move failed)
+    machine.go_on()?
+    if bad is .Some(t) { fail t }
+    out
+}
+
+priv fn fetch_some(left: std.sync.Mutex<Vec<ReportFile>>, done: std.sync.Mutex<Vec<Fetched>>, failed: std.sync.Mutex<Option<machine.Trouble>>, stop: std.sync.Mutex<bool>, lines: std.sync.Mutex<Vec<str>>) needs { machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    while true {
+        let next: Option<ReportFile> = .None
+        let over = false
+        stop.with { mut s => over = s }
+        if !over { left.with { mut l => if !l.is_empty() { next = .Some(l[0].clone()); l = l.slice(1, l.len()) } } }
+        let .Some(f) = next else { return }
+        match provide { Relay.On(stop, lines) } { try fetch_file(f) } {
+            .Ok(x) => done.with { mut d => d.push(x.clone()) },
+            .Err(t) => { failed.with { mut b => if b is .None { b = .Some(t.clone()) } }; stop.with { mut s => s = true } }
+        }
+    }
+}
+
+/// Takes away what no record names and what nobody writes to: a file younger than an hour can belong to an install that runs.
+pub fn prune_store() needs { machine.Places, std.sys.Fs, std.sys.Clock } {
+    let keep: Vec<str> = []
+    for r in all_records() { keep.push(r.report_drop.clone()); for f in r.files { keep.push(f.drop.clone()) } }
+    let now = std.sys.Clock.wall().ns
+    for e in std.sys.Fs.list(store_dir()) ?? [] {
+        if keep.contains(e.name) { continue }
+        let p = "${store_dir()}/${e.name}"
+        let s = std.sys.Fs.stat(p) catch { _ => continue }
+        if s.kind is .File && now - s.modified.ns > 3600000000000 { drop_quietly(p) }
+    }
+}

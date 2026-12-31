@@ -1,0 +1,30 @@
+/// The locks of an install. They are files that `lab` and the Rust service take too, so only one program at a time restarts
+/// services, and nobody restarts the router while a file comes through it.
+namespace sal.install
+
+/// Runs `f` with the lock. Whoever waits for it can be cancelled.
+priv fn holding<T>(path: str, kind: std.sys.Fs.Lock.Kind, f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } {
+    machine.make_dirs(std.path.parent(path) ?? "/")?
+    let told = false
+    while true {
+        let got = std.sys.Fs.try_lock_path(path, kind) catch { e => fail machine.of_io(path, e) }
+        match move got {
+            .Some(l) => { defer std.sys.Fs.Lock.release(move l); return f()? }
+            .None => (),
+        }
+        machine.go_on()?
+        if !told { told = true; machine.info("release", "waiting for another install or update ($path)") }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    fail machine.internal("$path: no lock")
+}
+
+priv fn box_lock(name: str) -> str needs { machine.Places } { "${machine.Places.all().var}/lab/update/locks/$name.lock" }
+/// Files come from the pool through the router: it is not restarted meanwhile.
+priv fn while_fetching<T>(f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } { holding(box_lock("router"), .Shared) { f()? }? }
+priv fn while_router_restarts<T>(f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } { holding(box_lock("router"), .Exclusive) { f()? }? }
+/// Only one repo at a time restarts its services.
+priv fn while_restarting<T>(f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } { holding(box_lock("restart"), .Exclusive) { f()? }? }
+priv fn while_updating_all<T>(f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } { holding(box_lock("update"), .Exclusive) { f()? }? }
+priv fn while_starting<T>(name: str, f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } { holding("${machine.Places.all().var}/install/locks/$name.lock", .Exclusive) { f()? }? }
+pub fn is_router(program: str) -> bool { program == "hero_router" || program == "hero_router_server" }

@@ -219,6 +219,11 @@ priv fn Conn.pass(c: Conn, fd: std.os.Fd, mut box: Inbox, n: Option<u64>, take: 
 
 /// The request and its answer: `take` gets the status with each part of the body.
 priv fn Conn.exchange(c: Conn, method: str, path: str, headers: Vec<(str, str)>, body: Body, take: (u16, [u8]) -> () fails E) -> u16 needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble, E } {
+    let (status, _) = c.exchange_with(method, path, headers, body) { s, part => take(s, part)? }?
+    status
+}
+/// The same, with the headers of the answer: their names in small letters.
+pub fn Conn.exchange_with(c: Conn, method: str, path: str, headers: Vec<(str, str)>, body: Body, take: (u16, [u8]) -> () fails E) -> (u16, Map<str, str>) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble, E } {
     let fd = c.open()?
     defer std.sys.Net.close_quiet(move fd)
     let head = "$method $path HTTP/1.1\r\nHost: docker\r\nUser-Agent: hero_system_sal\r\nConnection: close\r\n"
@@ -235,9 +240,11 @@ priv fn Conn.exchange(c: Conn, method: str, path: str, headers: Vec<(str, str)>,
     let status = if words.len() > 1 { (std.num.parse_u64(words[1]) ?? 0).to_u16() } else { 0 }
     if status == 0 { fail machine.internal("engine answered no HTTP status line: ${std.json.encode(first)}") }
     let (chunked, length): (bool, Option<u64>) = (false, .None)
+    let said: Map<str, str> = Map.new()
     while c.line(fd, mut box)? is .Some(l) && l != "" {
         let at = l.find(":") catch { _ => continue }
         let (k, v) = (l[0..at].trim().lower(), l[at + 1..l.len()].trim())
+        said.insert(k.clone(), v.clone())
         if k == "transfer-encoding" { chunked = v.lower() == "chunked" } else if k == "content-length" { length = try std.num.parse_u64(v) }
     }
     if chunked {
@@ -248,7 +255,7 @@ priv fn Conn.exchange(c: Conn, method: str, path: str, headers: Vec<(str, str)>,
             c.pass(fd, mut box, .Some(size)) { part => take(status, part)? }?
         }
     } else if length is .None && (status == 204 || status == 304) { () } else { c.pass(fd, mut box, length) { part => take(status, part)? }? }
-    status
+    (status, said)
 }
 
 priv fn hex_number(t: str) -> Option<u64> {

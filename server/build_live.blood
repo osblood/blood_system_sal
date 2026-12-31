@@ -23,13 +23,17 @@ pub fn status_of(id: str, i: sal.op.OpInfo) -> BuildStatus {
 }
 
 pub layer BuildApi.Live: BuildApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    /// Not made: it needs the whole library that builds Rust repos. What is refused before a build begins is refused here too.
+    /// One build of a repo at a time.
     fn build_run(input: BuildReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
         let path = sal.engine.path(input.repo, .Write)?
-        let _ = repo_root(path) catch { t => fail sal.engine.fault(t) }
-        rpcbin.not_made("build_run")?
+        let root = repo_root(path) catch { t => fail sal.engine.fault(t) }
+        let (key, options) = ("$REPO$root", input.op.clone() ?? sal.shared.OpOptions {})
+        let tags = options.tags.clone() ?? []
+        if !tags.contains(key) { tags.push(key.clone()) }
+        options.tags = .Some(tags)
+        sal.engine.submit(sal.engine.Order { kind: KIND, title: "build $root", options: .Some(options), locks: [sal.engine.Lock { key, alone: true }], work: .Build(BuildWork.Run { root, req: input.clone() }) })
     }
-    fn build_run_result(op_id: str) -> BuildResult fails { rpcbin.Fault } { sal.engine.result<BuildResult>(op_id, KIND)? }
+    fn build_run_result(op_id: str) -> BuildResult fails { rpcbin.Fault } { BuildResult { id: op_id.clone(), ..sal.engine.result<BuildResult>(op_id, KIND)? } }
     fn build_status(id: str) -> BuildStatus fails { rpcbin.Fault } {
         let i = provide { sal.op.OpApi.Live } { sal.op.OpApi.op_get(id)? }
         if i.kind != KIND { fail sal.engine.fault(machine.invalid("$id is a ${i.kind}, not a build")) }

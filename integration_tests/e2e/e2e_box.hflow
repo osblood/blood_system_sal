@@ -1,0 +1,25 @@
+# Start one box: a whole Hero of its own, with hero_proc as its first program. It hangs on a network without a way out, so
+# it never meets a real Hero, and it cannot take more of the machine than its limits.
+flow blood_system_sal_e2e_box "Start a box"
+
+input box: string
+input image: string
+input network: string
+# The programs it gets in /opt/hero/bin, to read only: `name=file`, the file with its whole path.
+input programs: [string]
+# Processors, as `taskset` writes them, for all that runs in the box. A program can take others for itself.
+input processors: string
+input cpus: float = 8.0
+
+started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, network=network, pull=false, init=true, user='hero', workdir='/home/hero', cpus=cpus, memory_bytes=4294967296u, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/home/hero', 'USER': 'hero'}, labels={'test': 'blood_system_sal'}, cmd=['taskset', '-c', processors, 'hero_proc', '--server'], mounts=programs.map(p, {'source': p.substring(p.indexOf('=') + 1), 'target': '/opt/hero/bin/' + p.substring(0, p.indexOf('=')), 'read_only': true})}})
+    label "Start the container"
+    no retry
+
+running = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=60000u})
+    label "Wait for it"
+    timeout 70s
+    expect running.state == 'succeeded'
+    no retry
+
+output box = box
+output state = running.state

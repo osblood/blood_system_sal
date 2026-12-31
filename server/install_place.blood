@@ -49,7 +49,10 @@ priv fn platform_for(w: Wish, on: str) -> (str, bool) needs { machine.Report, ma
 }
 
 priv fn farm_of(w: Wish) -> str needs { machine.Places, std.sys.Net } {
-    if w.farm != "" { return without_slash(w.farm) }
+    if w.farm != "" { without_slash(w.farm) } else { farm_url() }
+}
+/// The farm on the web, where everybody can take what it built.
+pub fn farm_url() -> str needs { machine.Places, std.sys.Net } {
     let own = sal.system.from_env(machine.Places.all().env, "HERO_BUILD_FARM_URL").trim().clone()
     let named = if own != "" { own } else { setting("HERO_BUILD_FARM_URL") ?? "" }
     if without_slash(named) == "" { FARM_URL } else { without_slash(named) }

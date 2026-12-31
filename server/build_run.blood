@@ -1,0 +1,149 @@
+/// Builds a Rust checkout on this machine. The work is done by the Rust `lab`, the one program that knows how a Hero repo is
+/// built. It writes a report of each build in `$PATH_VAR/build`, and from that comes our answer.
+namespace sal.build
+
+/// The Rust tool is `lab_rust` where the Blood one took the name `lab`.
+priv const TOOLS: Vec<str> = ["lab_rust", "lab"]
+
+@derive(std.Json) pub struct KeptTarget { pub crate_name: str = "", pub name: str = "", pub kind: str = "", pub triple: str = "", pub md5: str = "", pub size: u64 = 0, pub outcome: str = "", pub reason: str = "", pub duration_ms: u64 = 0, pub installed_to: str = "" }
+@derive(std.Json) pub struct KeptSource { pub repo: str = "", pub path: str = "", pub branch: str = "", pub commit: str = "", pub dirty: bool = false }
+/// A report as it is kept, with what we want of it.
+@derive(std.Json) pub struct Kept {
+    pub id: str = "", pub profile: str = "", pub platform: str = "", pub builder: str = "", pub outcome: str = "", pub started_at: i64 = 0, pub finished_at: i64 = 0,
+    pub error: str = "", pub publish_error: str = "", pub replaced: Vec<str> = [], pub source: KeptSource = KeptSource {}, pub targets: Vec<KeptTarget> = [],
+}
+
+pub fn kept_in(text: str) -> Kept fails { machine.Trouble } {
+    let v = toml.parse(text) catch { e => fail machine.internal("the build report cannot be read: ${e.msg}") }
+    std.json.decode<Kept>(toml.encode_json(v, false)) catch { e => fail machine.internal("the build report cannot be read: $e") }
+}
+
+/// The ids of the reports that `lab` names in what it prints: `build report: <id> (<kind>)`.
+pub fn reports_named(printed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.lines(printed) {
+        if !l.starts_with("build report: ") { continue }
+        let words = std.text.split_whitespace(l)
+        let id = if words.len() > 2 { words[2].clone() } else { "" }
+        // It becomes a path.
+        if id != "" && !id.starts_with("/") && !id.split("/").contains("..") && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+priv fn some_of(v: Option<Vec<str>>) -> Vec<str> { let out: Vec<str> = []; if v is .Some(all) { for s in all { if s.trim() != "" { out.push(s.trim().clone()) } } }; out }
+priv fn profile_of(r: BuildReq) -> str { let p = (r.profile.clone() ?? "").trim().clone(); if p == "" { "release" } else { p } }
+priv fn platforms_of(r: BuildReq) -> Vec<str> { let p = some_of(r.platforms); if p.is_empty() { ["host"] } else { p } }
+
+/// The arguments of one run. `bin`: one program only, or "" for all.
+pub fn lab_args(r: BuildReq, bin: str) -> Vec<str> {
+    let out: Vec<str> = ["build", ".", "--json", "--verbose", "--no-farm", "--no-rust-builder", "--in-process", "--profile=${profile_of(r)}", "--platforms=${std.text.join(platforms_of(r), ",")}"]
+    let (packages, features) = (some_of(r.packages), some_of(r.features))
+    if bin != "" { out.push("--bin=$bin") }
+    if !packages.is_empty() { out.push("--package=${std.text.join(packages, ",")}") }
+    if !features.is_empty() { out.push("--features=${std.text.join(features, ",")}") }
+    for (on, word) in [(r.no_default_features, "--no-default-features"), (r.force, "--force"), (r.install, "--install"), (r.skip_dioxus_bundle, "--skip-dioxus-bundle"), (r.only_dioxus_bundle, "--only-dioxus-bundle"), (r.dry_run, "--dry-run")] { if on ?? false { out.push(word.clone()) } }
+    out
+}
+
+/// `path`: the program itself, for as long as no other build writes over it.
+priv fn target_out(t: KeptTarget, platform: str, profile: str) -> BuildTarget needs { machine.Places, std.sys.Fs } {
+    let kind: BuildTargetKind = match t.kind { "lib" => .Lib, "web_bundle" => .WebBundle, _ => .Bin }
+    let own = sal.system.from_env(machine.Places.all().env, "HERO_BUILD_BINS_DIR").trim().clone()
+    let file = "${if own == "" { "${machine.Places.all().build}/bins" } else { own }}/${t.name}-$platform${if profile == "release" { "" } else { "-debug" }}${if platform.starts_with("windows") { ".exe" } else { "" }}"
+    BuildTarget {
+        crate_name: t.crate_name.clone(), name: t.name.clone(), kind, triple: t.triple.clone(), outcome: match t.outcome { "skipped" => .Skipped, "reused" => .Reused, "failed" => .Failed, _ => .Built },
+        reason: t.reason.clone(), md5: t.md5.clone(), size_bytes: t.size, duration_ms: t.duration_ms, installed_to: t.installed_to.clone(), path: if kind is .Bin && (std.sys.Fs.exists(file) ?? false) { .Some(file) } else { .None },
+    }
+}
+
+pub fn summary(k: Kept, asked: str) -> BuildReportSummary needs { machine.Places, std.sys.Fs } {
+    let profile = if k.profile == "" { asked } else { k.profile }
+    BuildReportSummary {
+        id: k.id.clone(), platform: k.platform.clone(), profile: profile.clone(), outcome: match k.outcome { "partial" => .Partial, "failed" => .Failed, "drifted" => .Drifted, _ => .Ok },
+        repo: k.source.repo.clone(), path: k.source.path.clone(), branch: k.source.branch.clone(), commit: k.source.commit.clone(), dirty: k.source.dirty, builder: k.builder.clone(), error: k.error.clone(), publish_error: k.publish_error.clone(),
+        started_at: rpcbin.Time { secs: k.started_at }, finished_at: rpcbin.Time { secs: k.finished_at }, targets: [target_out(t, k.platform, profile) for t in k.targets],
+    }
+}
+
+/// Why a build failed, for each platform where it did.
+pub fn failures(all: Vec<BuildReportSummary>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in all {
+        if !(r.outcome is .Failed || r.outcome is .Partial) { continue }
+        let bad = [if t.reason == "" { t.name.clone() } else { "${t.name} (${t.reason})" } for t in r.targets if t.outcome is .Failed]
+        out.push("${r.platform}: ${if r.error == "" { std.text.join(bad, ", ") } else { r.error.clone() }}")
+    }
+    out
+}
+
+/// A run for one program gives a report with that program. Of several runs, the targets go together.
+priv fn join_reports(mut all: Vec<BuildReportSummary>, one: BuildReportSummary) {
+    for i in 0..all.len() {
+        if all[i].id != one.id { continue }
+        let names = [t.name.clone() for t in one.targets]
+        let kept = [t.clone() for t in all[i].targets if !names.contains(t.name)]
+        for t in one.targets { kept.push(t.clone()) }
+        let worst = if all[i].outcome is .Ok { one.outcome } else { all[i].outcome }
+        all[i] = BuildReportSummary { targets: kept, outcome: worst, started_at: all[i].started_at, error: if one.error == "" { all[i].error.clone() } else { one.error.clone() }, ..one.clone() }
+        return
+    }
+    all.push(one.clone())
+}
+
+pub layer Building = { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock }
+
+/// Where the Rust `lab` is. A service has a shorter PATH than a person.
+priv fn lab_program() -> str needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let dirs = machine.Places.all().path.split(":")
+    dirs.push("${machine.Places.all().home}/.local/bin")
+    dirs.push(machine.Places.all().bin.clone())
+    for t in TOOLS { for d in dirs { if d != "" && machine.is_program("$d/$t") { return "$d/$t" } } }
+    fail machine.unsupported("a build of a Rust repo needs the program lab_rust (or lab), and it is not on this machine")
+}
+
+/// One run of `lab`. Its reports, with whether they are of this run: a build that was there already keeps its old report.
+priv fn run_lab(program: str, root: str, r: BuildReq, bin: str) -> Vec<(Kept, bool)> needs { Building } fails { machine.Trouble } {
+    let failed = "build of $root failed"
+    let begun = std.sys.Clock.wall().ns / 1000000000
+    let o = machine.run(machine.Spec { program: program.clone(), args: lab_args(r, bin), cwd: root.clone(), src: "build" })?
+    if o.cancelled { fail machine.cancelled() }
+    let out: Vec<(Kept, bool)> = []
+    for id in reports_named("${o.stdout()}\n${o.stderr()}") {
+        let path = "${machine.Places.all().var}/build/$id.toml"
+        let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail machine.trouble(.ProcessFailed, "$failed: its report $path cannot be read"), _ => fail machine.trouble(.ProcessFailed, "$failed: its report $path is no text") }
+        let k = kept_in(text)?
+        out.push((k.clone(), k.finished_at >= begun))
+    }
+    // Without a report it did not come to building: then its words say why.
+    if o.code != .Some(0i32) && failures([summary(k, "") for (k, _) in out]).is_empty() {
+        let said: Vec<str> = [l.clone() for l in std.text.lines(o.stderr().trim()) if l.trim() != ""]
+        fail machine.trouble(.ProcessFailed, "$failed: ${machine.cut(std.text.join(said.slice(said.len() - std.num.min(said.len(), 12), said.len()), "\n"), 2000)}")
+    }
+    out
+}
+
+pub fn run_build(root: str, r: BuildReq) -> BuildResult needs { Building } fails { machine.Trouble } {
+    let (program, profile) = (lab_program()?, profile_of(r))
+    machine.info("build", "build $root profile=$profile platforms=${std.text.join(platforms_of(r), ",")}")
+    let out = BuildResult { id: "", repo: root.clone(), reused: true, builder: "", warnings: [], deps_committed: [], replaced: [], reports: [] }
+    if r.pool == .Some(true) { out.warnings.push("the build stays on this machine: lab does not publish a local build to the build pool") }
+    let bins = some_of(r.bins)
+    if bins.is_empty() { bins.push("") }
+    for b in bins {
+        machine.go_on()?
+        for (k, is_new) in run_lab(program, root, r, b)? {
+            if is_new { out.reused = false; out.builder = k.builder.clone() }
+            for x in k.replaced { if !out.replaced.contains(x) { out.replaced.push(x.clone()) } }
+            join_reports(mut out.reports, summary(k, profile))
+        }
+    }
+    if out.reports.is_empty() { out.reused = false }
+    for w in out.warnings { machine.warn("build", w) }
+    let bad = failures(out.reports)
+    if !bad.is_empty() {
+        machine.Report.item("build.result", std.json.encode(out))
+        fail machine.trouble(.ProcessFailed, "build of $root failed: ${std.text.join(bad, "; ")}")
+    }
+    out
+}

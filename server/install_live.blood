@@ -1,8 +1,5 @@
-/// What a machine needs to build, and the programs that the build farm built.
-///
-/// To move a repo to another build (`release_install`, `release_update`, `release_update_all`, `release_remove`) stops and
-/// starts services that are in use, with a check of their health and a way back. That part is not made yet: such a call is
-/// checked and refused as it should be, and else says so.
+/// What a machine needs to build, and the programs that the build farm built: to look what it has, and to move a repo to
+/// another build, with a check of its services and a way back (`install_move.blood`).
 namespace sal.install
 
 priv fn order_place(r: ReleasePlaceReq) -> sal.engine.Order needs { sal.engine.Engine, machine.Places, std.sys.Fs, std.sys.Clock, rpcbin.Caller } fails { rpcbin.Fault } {
@@ -18,9 +15,12 @@ priv fn order_place(r: ReleasePlaceReq) -> sal.engine.Order needs { sal.engine.E
     }
 }
 
+/// One repo at a time by itself, and none while all of them move.
+priv fn locks_of(repo: str) -> Vec<sal.engine.Lock> { [sal.engine.Lock { key: "release", alone: false }, sal.engine.Lock { key: "release:${bare(repo)}", alone: true }] }
+
 priv fn checked(repo: str) -> str fails { rpcbin.Fault } { repo_of(repo) catch { t => fail sal.engine.fault(t) } }
 
-pub layer InstallApi.Live: InstallApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub layer InstallApi.Live: InstallApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.FsSys, std.sys.Clock, std.sys.Random, std.tasks.Tasks, machine.Disk } {
     fn install_list() -> std.Vec<ToolStatus> fails { rpcbin.Fault } { [status_of(t) for t in TOOLS] }
     fn install_status(name: ToolName) -> ToolStatus fails { rpcbin.Fault } { status_of(name) }
     fn install_run(req: ToolInput) -> sal.shared.OpRef fails { rpcbin.Fault } {
@@ -36,15 +36,25 @@ pub layer InstallApi.Live: InstallApi needs { sal.engine.Engine, rpcbin.Caller, 
     }
     fn release_install(req: ReleaseInstallReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
         if req.repo.trim() == "" { fail sal.engine.fault(machine.invalid("repo is empty")) }
-        rpcbin.not_made("release_install")?
+        let (name, channel) = (without_git(req.repo), channel_of(req.channel))
+        sal.engine.submit(sal.engine.Order { kind: "install.release_install", title: "install $name ($channel)", options: req.op.clone(), locks: locks_of(name), work: .Install(InstallWork.Release { req: req.clone() }) })
     }
     fn release_install_result(op_id: str) -> ReleaseInstalled fails { rpcbin.Fault } { sal.engine.result<ReleaseInstalled>(op_id, "install.release_install")? }
-    fn release_update(req: ReleaseUpdateReq) -> sal.shared.OpRef fails { rpcbin.Fault } { let _ = checked(req.repo)?; rpcbin.not_made("release_update")? }
+    fn release_update(req: ReleaseUpdateReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let (name, channel) = (checked(req.repo)?, channel_of(req.channel))
+        sal.engine.submit(sal.engine.Order { kind: "install.release_update", title: "update $name ($channel)", options: req.op.clone(), locks: locks_of(name), work: .Install(InstallWork.Update { repo: name, channel }) })
+    }
     fn release_update_result(op_id: str) -> ReleaseUpdated fails { rpcbin.Fault } { sal.engine.result<ReleaseUpdated>(op_id, "install.release_update")? }
-    fn release_remove(repo: str) -> ReleaseRemoved fails { rpcbin.Fault } { let _ = checked(repo)?; rpcbin.not_made("release_remove")? }
+    fn release_remove(repo: str) -> ReleaseRemoved fails { rpcbin.Fault } {
+        let name = checked(repo)?
+        provide { sal.user.ToolReport.Journal } { remove_release(name)? } catch { t => fail sal.engine.fault(t) }
+    }
     fn release_policy_get(repo: str) -> ReleasePolicy fails { rpcbin.Fault } { let r = checked(repo)?; policy_of(r) catch { t => fail sal.engine.fault(t) } }
     fn release_policy_set(req: ReleasePolicySetReq) -> ReleasePolicy fails { rpcbin.Fault } { let r = checked(req.repo)?; set_policy(r, req.policy) catch { t => fail sal.engine.fault(t) } }
-    fn release_update_all(req: ReleaseUpdateAllReq) -> sal.shared.OpRef fails { rpcbin.Fault } { rpcbin.not_made("release_update_all")? }
+    fn release_update_all(req: ReleaseUpdateAllReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let channel = channel_of(req.channel)
+        sal.engine.submit(sal.engine.Order { kind: "install.release_update_all", title: "update every repo ($channel)", options: req.op.clone(), locks: [sal.engine.Lock { key: "release", alone: true }], work: .Install(InstallWork.UpdateAll { channel }) })
+    }
     fn release_update_all_result(op_id: str) -> ReleaseUpdatedAll fails { rpcbin.Fault } { sal.engine.result<ReleaseUpdatedAll>(op_id, "install.release_update_all")? }
     fn release_place(req: ReleasePlaceReq) -> sal.shared.OpRef fails { rpcbin.Fault } { sal.engine.submit(order_place(req)?) }
     fn release_place_result(op_id: str) -> ReleasePlaceResult fails { rpcbin.Fault } { sal.engine.result<ReleasePlaceResult>(op_id, "install.release_place")? }

@@ -1,0 +1,35 @@
+# Take boxes and their network away. The image stays. Only the boxes named here: those of others are not touched.
+flow blood_system_sal_e2e_down "Take the boxes away"
+
+input boxes: [string]
+input network: string
+
+there = hero_system_sal.container.container_list(req={all=true})
+    label "Which are there"
+
+ours = there.filter(c, boxes.exists(b, b == c.?name.orValue(''))).map(c, c.id)
+
+gone = each ours -> box_gone(id=item)
+    parallel 4
+    max 8
+
+nets = hero_system_sal.container.network_list(target={})
+    after gone
+
+left = nets.filter(n, n.?name.orValue('') == network).map(n, n.?name.orValue(''))
+
+cut = each left -> net_gone(name=item)
+    max 2
+
+output removed = size(ours)
+output networks = cut
+
+flow box_gone "Remove a box"
+input id: string
+gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
+output gone
+
+flow net_gone "Remove a network"
+input name: string
+gone = hero_system_sal.container.network_remove(req={name=name})
+output gone

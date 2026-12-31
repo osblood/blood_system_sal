@@ -1,0 +1,236 @@
+/// Which build a repo moves to: the one that the farm serves on the channel for this machine. When the farm cannot be asked,
+/// what everybody can download from it on the web.
+namespace sal.install
+
+/// `extra`: builds for another platform that runs here too, with the programs that the best one lacks.
+pub struct Extra { pub build: Build, pub programs: Vec<str> }
+pub struct Target { pub primary: Build, pub extra: Vec<Extra> = [], pub source: str }
+/// `current`: it is what is installed.
+pub struct Found { pub target: Target, pub current: bool }
+
+pub fn load_build(drop: str) -> Build needs { Fetching } fails { machine.Trouble } { build_in(report_text(drop)?, drop, platforms())? }
+
+/// The report has the build that is installed, with its pages.
+pub fn is_installed(rec: Record, t: Target) -> bool needs { machine.Places, std.sys.Fs } {
+    let same = is_same(rec, t.primary.report, t.primary.report_drop)
+    if rec.report_drop != "" { for e in t.extra { if e.build.report_drop == rec.report_drop { same = true } } }
+    same && pages_placed(t.primary.report)
+}
+
+priv fn target_of(all: Vec<Offer>) -> Target needs { Fetching } fails { machine.Trouble } {
+    let best = all[0].clone()
+    let b = load_build(best.report) catch { t => fail sal.user.at(t, "the install report of farm build ${best.sid}") }
+    let has = b.programs()
+    let lacks = [p.clone() for p in promised(b.report.manifest) if !has.contains(p)]
+    let extra: Vec<Extra> = []
+    for o in all {
+        if lacks.is_empty() || o.platform == best.platform { continue }
+        let other = load_build(o.report) catch { _ => continue }
+        let theirs = other.programs()
+        let some = [p.clone() for p in lacks if theirs.contains(p)]
+        if some.is_empty() { continue }
+        lacks = [p.clone() for p in lacks if !some.contains(p)]
+        extra.push(Extra { build: other, programs: some })
+    }
+    if !lacks.is_empty() { machine.info("release", "  note: no farm build of ${best.repo} for this host has ${std.text.join(lacks, ", ")}") }
+    Target { primary: b, extra, source: "farm build ${best.sid} (passed)" }
+}
+
+/// NotFound: nobody serves a build. DependencyUnavailable: we could not find out.
+pub fn find_build(name: str, rec: Option<Record>, channel: str) -> Found needs { Moving } fails { machine.Trouble } {
+    let r = find_in(name, rec, channel) catch { t => fail match t.code {
+        .Cancelled => t,
+        .NotFound => machine.missing("no published build of $name on $channel: ${t.message}"),
+        _ => unreachable("the build of $name on $channel: ${t.message}"),
+    } }
+    r
+}
+
+priv fn find_in(name: str, rec: Option<Record>, channel: str) -> Found needs { Moving } fails { machine.Trouble } {
+    let tried: Vec<str> = if rec is .Some(r) { [r.full()] } else { candidates(name) }
+    for repo in tried {
+        // A repo that moved to another owner has its builds there.
+        let all: Vec<Offer> = []
+        let why = ""
+        for at in with_other_owners(repo) { if all.is_empty() && why == "" { all = offers(at, channel) catch { t => { if t.code is .Cancelled { fail t }; why = t.message.clone(); [] } } } }
+        if why != "" { return find_public(name, rec, channel, tried, why)? }
+        if all.is_empty() { continue }
+        let t = target_of(all)?
+        return Found { current: if rec is .Some(r) { is_installed(r, t) } else { false }, target: t }
+    }
+    fail machine.missing("the build farm serves no build of ${std.text.join(tried, " or ")} on latest-$channel for ${std.text.join(platforms(), " or ")}")
+}
+
+/// A report that a caller names. That of a builder lists no files: the farm knows which install report belongs to it.
+pub fn handed_build(given: str) -> Build needs { Fetching } fails { machine.Trouble } {
+    let drop = given.trim().clone()
+    let text = report_text(drop)?
+    let v = toml.parse(text) catch { e => fail unreachable("build report $drop: ${e.msg}") }
+    let r = std.json.decode<Report>(toml.encode_json(v, false)) catch { _ => fail unreachable("build report $drop: it cannot be read") }
+    let hashed = false
+    for t in r.targets { if t.hash != "" { hashed = true } }
+    if !r.files.is_empty() || !hashed { return build_in(text, drop, platforms())? }
+    let own = install_report_of(drop) catch { t => fail sal.user.at(t, "$drop is a builder's report (no files): its install report") }
+    machine.info("release", "  $drop is the builder's report of ${r.source.repo} ${short(r.source.commit)}: installing the farm's install report ${short(own)}")
+    load_build(own)?
+}
+
+priv fn install_report_of(drop: str) -> str needs { Fetching } fails { machine.Trouble } {
+    for b in ask_farm(Query { drop: drop.clone() })? {
+        if !b.report_drops.contains(drop) { continue }
+        for p in platforms() { let d = report_for(b, p); if d != "" { return d } }
+        fail unreachable("farm build ${b.sid} (${b.request.repo} ${b.request.commit}) has no install report for ${std.text.join(platforms(), " or ")}")
+    }
+    fail unreachable("no build on the farm has the report $drop")
+}
+
+/// Why the download had nothing. A name that we only guessed may be wrong; one that was given may not.
+@derive(Copy, std.Eq) pub enum Lack { NotInBuild, NoSuchRepo, Other }
+pub fn lack_of(message: str, repo: str) -> Lack {
+    if message.starts_with("HTTP 404:") && message.contains("not found in build") { .NotInBuild } else if message.starts_with("HTTP 404: cannot resolve $repo@") { .NoSuchRepo } else { .Other }
+}
+/// Nobody serves it, as far as these tell: `true` with those of a guessed name.
+pub fn is_unserved(all: Vec<(bool, Lack)>) -> bool {
+    let some = false
+    for (guessed, l) in all { match l { .NotInBuild => { some = true }, .NoSuchRepo => if !guessed { return false }, .Other => return false } }
+    some
+}
+
+/// One program through the download: into the store, unless what is in place is that very file.
+priv fn take_program(url: str, what: str, name: str, had: Option<RecordFile>) -> (ReportFile, str) needs { Moving } fails { machine.Trouble } {
+    let have = if had is .Some(h) && machine.is_there(h.path) { h.drop.clone() } else { "" }
+    let (part, g) = download(url, what, have)?
+    defer drop_quietly(part)
+    let drop = drop_named(g)?
+    let packing = g.headers.lookup("x-hero-packing") ?? ""
+    if packing != "zstd" { fail unreachable("the farm's file is not packed as zstd (x-hero-packing: ${std.json.encode(packing)})") }
+    let commit = g.headers.lookup("x-hero-commit") ?? ""
+    let f = ReportFile { name: name.clone(), kind: "bin", packed: drop.clone() }
+    if have == drop && had is .Some(h) { let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(h.path)) catch { e => fail machine.of_io(h.path, e) }; f.size = s.len; return (f, commit) }
+    let bytes = keep_download(part, drop)?
+    f.size = size_in(bytes.view_of())?
+    f.packed_size = bytes.len()
+    (f, commit)
+}
+
+priv fn download(url: str, what: str, have: str) -> (str, Got) needs { Moving } fails { machine.Trouble } {
+    machine.make_dirs(store_dir())?
+    let part = "${store_dir()}/.download.${std.sys.Clock.now()}"
+    errdefer drop_quietly(part)
+    let g = ask_until_built(FarmFile { url: url.clone(), what: what.clone(), have: have.clone() }, part)?
+    (part, g)
+}
+
+/// What was downloaded goes to the store, when it is what the farm says. A 304 without that file in the store cannot be used.
+priv fn keep_download(part: str, drop: str) -> Vec<u8> needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let bytes = std.sys.Fs.read(part) catch { e => fail machine.of_io(part, e) }
+    if drop_id(bytes) != drop { fail unreachable("the bytes hash to ${drop_id(bytes)}, the farm names drop $drop") }
+    std.sys.Fs.rename(part, "${store_dir()}/$drop") catch { e => fail machine.of_io(part, e) }
+    bytes
+}
+
+priv fn take_pages(b: Build, p: Pages, base: str) -> ReportFile needs { Moving } fails { machine.Trouble } {
+    let have = if mount_of(p.mount) == "" { "" } else { stamp_of("${www_dir()}/${mount_of(p.mount)}") }
+    if !is_drop(have) { have = "" }
+    let (part, g) = download("$base/ui/${b.owner}/${b.repo}/${b.channel}/${p.stem}?profile=release&wait=false&commit=${b.commit()}", "${b.repo} (UI ${p.stem})", have)?
+    defer drop_quietly(part)
+    let f = ReportFile { name: p.mount.clone(), kind: "bundle", mount: p.mount.clone(), drop: drop_named(g)?, sha256: g.headers.lookup("x-hero-sha256") ?? "" }
+    if have != f.drop { f.size = keep_download(part, f.drop)?.len() }
+    f
+}
+
+/// The names of the programs: those that are installed, else those in the list of the farm.
+priv fn programs_of(repo: str, rec: Option<Record>, channel: str, base: str) -> Vec<str> needs { Moving } fails { machine.Trouble } {
+    if rec is .Some(r) { let had = [f.name.clone() for f in r.files if f.kind == "bin"]; if !had.is_empty() { return had } }
+    let tries: Vec<str> = []
+    machine.make_dirs(store_dir())?
+    for p in platforms() {
+        let (url, part) = ("$base/packed/$repo/$channel/$p?profile=release", "${store_dir()}/.list.${std.sys.Clock.now()}")
+        defer drop_quietly(part)
+        let g = get(url, part, 120) catch { t => { if t.code is .Cancelled { fail t }; tries.push(t.message.clone()); continue } }
+        let text = std.sys.Fs.read_text(part) ?? ""
+        if g.status != 200 { tries.push("GET $url: HTTP ${g.status}: ${machine.cut(text.trim(), 200)}"); continue }
+        let names: Vec<str> = []
+        for l in std.text.lines(text) { let w = std.text.split_whitespace(l); if !w.is_empty() && is_plain(w[0]) { names.push(w[0].clone()) } }
+        if !names.is_empty() { return names }
+        tries.push("GET $url: the farm names no binary")
+    }
+    fail unreachable("its public download needs the binary names: no install record of $repo here names them, and the farm's listing did not (${std.text.join(tries, "; ")})")
+}
+
+/// `hero_repo.toml` at that commit, from the Forge.
+priv fn manifest_at(b: Build) -> str needs { Moving } fails { machine.Trouble } {
+    let forge = without_slash(setting("FORGE_URL") ?? "")
+    if forge == "" { forge = "https://forge.ourworld.tf" }
+    let key = setting("FORGE_TOKEN") ?? ""
+    if key != "" { machine.Report.hide(key) }
+    let part = "${store_dir()}/.manifest.${std.sys.Clock.now()}"
+    defer drop_quietly(part)
+    let g = get_with("$forge/api/v1/repos/${b.full()}/raw/hero_repo.toml?ref=${b.commit()}", part, 120, if key != "" && forge.starts_with("https://") { ["Authorization: token $key"] } else { [] })?
+    if g.status != 200 { fail unreachable("hero_repo.toml of ${b.full()} at ${short(b.commit())}: HTTP ${g.status}") }
+    std.sys.Fs.read_text(part) catch { std.sys.IoError { .. } => fail unreachable("hero_repo.toml of ${b.full()}: not read"), _ => fail unreachable("hero_repo.toml of ${b.full()}: it is no text") }
+}
+
+/// The pages that the manifest names join the build. One that the farm does not have stays as it is here.
+priv fn with_pages(b: Build, base: str) -> Build needs { Moving } fails { machine.Trouble } {
+    let text = manifest_at(b) catch { t => { if t.code is .Cancelled { fail t }; machine.info("release", "  note: no hero_repo.toml of ${b.full()} at ${short(b.commit())} (${t.message}); its UI bundles stay as they are"); return b.clone() } }
+    let .Some(m) = manifest_in(text) else { machine.info("release", "  note: hero_repo.toml of ${b.full()} cannot be read; its UI bundles stay as they are"); return b.clone() }
+    let out = b.clone()
+    out.report.manifest = text
+    for p in pages_of(m) {
+        let f = take_pages(b, p, base) catch { t => {
+            if t.code is .Cancelled || t.code is .Timeout { fail t }
+            machine.info("release", "  note: the farm's public download has no UI ${p.stem} of ${b.full()} at ${short(b.commit())}: ${t.message}")
+            continue
+        } }
+        out.report.files.push(f)
+    }
+    out
+}
+
+priv fn find_public(name: str, rec: Option<Record>, channel: str, tried: Vec<str>, why: str) -> Found needs { Moving } fails { machine.Trouble } {
+    plain("channel", channel, "/")?
+    let base = farm_url()
+    let wanted = platforms()
+    // What is installed stays on its platform when it can.
+    if rec is .Some(r) && wanted.contains(r.platform) { let first: Vec<str> = [r.platform.clone()]; for p in wanted { if p != r.platform { first.push(p.clone()) } }; wanted = first }
+    let (errors, lacks): (Vec<str>, Vec<(bool, Lack)>) = ([], [])
+    for repo in tried {
+        let parts = repo.split("/")
+        if parts.len() != 2 || !is_plain(parts[0]) || !is_plain(parts[1]) { continue }
+        let guessed = rec is .None && !name.contains("/")
+        let names = programs_of(repo, rec, channel, base) catch { t => { if t.code is .Cancelled { fail t }; errors.push("$repo: no binary names (${t.message})"); lacks.push((guessed, .Other)); continue } }
+        for p in wanted {
+            let (commit, files, missing, kinds): (str, Vec<ReportFile>, Vec<str>, Vec<Lack>) = ("", [], [], [])
+            for n in names {
+                let had: Option<RecordFile> = if rec is .Some(r) { r.file(n) } else { .None }
+                match try take_program("$base/packed/$repo/$channel/$p/$n?profile=release&wait=false", "${parts[1]} ($n) for $p", n, had) {
+                    .Ok((f, c)) => {
+                        if c.trim() == "" { kinds.push(.Other); missing.push("$n (the answer names no commit)"); continue }
+                        if commit != "" && c != commit { fail unreachable("the farm's public download of $repo moved from ${short(commit)} to ${short(c)} while it was read; run it again") }
+                        commit = c.clone()
+                        files.push(f.clone())
+                    }
+                    .Err(t) => { if t.code is .Cancelled { fail t }; kinds.push(lack_of(t.message, repo)); missing.push("$n (${t.message})") }
+                }
+            }
+            if files.is_empty() {
+                errors.push("$repo $p: ${std.text.join(missing, "; ")}")
+                let one = if kinds.is_empty() { Lack.Other } else { kinds[0] }
+                for k in kinds { if k != one { one = .Other } }
+                lacks.push((guessed, one))
+                continue
+            }
+            if !missing.is_empty() { machine.info("release", "  note: the farm's public download of $repo for $p has no ${std.text.join(missing, ", ")}") }
+            let b = with_pages(Build {
+                owner: parts[0].clone(), repo: parts[1].clone(), channel: channel.clone(), platform: p.clone(), report_drop: "",
+                report: Report { id: "${parts[0]}__${parts[1]}/$channel/release/$p/${short(commit)}", platform: p.clone(), ql: channel.clone(), source: ReportSource { repo: repo.clone(), commit: commit.clone() }, files },
+            }, base)?
+            let current = if rec is .Some(r) { r.commit == commit && pages_placed(b.report) && has_all(r, b) } else { false }
+            return Found { current, target: Target { primary: b, source: "the farm's public download ($base); the build farm cannot be asked: $why" } }
+        }
+    }
+    let text = "the build farm cannot be asked ($why), and its public download ($base) has no $name of ${std.text.join(tried, " or ")} for this host:\n  ${std.text.join(errors, "\n  ")}"
+    fail if is_unserved(lacks) { machine.missing(text) } else { unreachable(text) }
+}
+priv fn has_all(r: Record, b: Build) -> bool { for f in b.report.files { if f.kind == "bin" { let same = false; if r.file(f.name) is .Some(h) { same = h.drop == f.id() }; if !same { return false } } }; true }

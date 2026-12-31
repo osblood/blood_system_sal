@@ -1,0 +1,59 @@
+# The base image of the boxes: Ubuntu 24.04 with curl, jq, ip and a user `hero`. The Hero programs are not in it: each box
+# gets those of this machine, to read only. Every repo uses this one image; it is made only when it is not there.
+flow blood_system_sal_e2e_image "The base image of the boxes exists"
+
+# Its name without the tag.
+input repo: string
+input tag: string
+
+engine = hero_system_sal.container.engine_info(target={})
+    label "A container engine answers (else: see the skill blood_e2e)"
+    no retry
+
+have = hero_system_sal.container.image_list(req={reference=repo + ':' + tag})
+    label "Look for the image"
+    after engine
+
+missing = size(have) == 0
+
+pulled = hero_system_sal.container.image_pull(req={image='docker.io/library/ubuntu:24.04'})
+    label "Get Ubuntu"
+    guard missing
+    no retry
+
+here = hero_system_sal.op.op_wait(req={op_id=pulled.op_id, timeout_ms=300000u})
+    label "Wait for it"
+    timeout 310s
+    expect here.state == 'succeeded'
+    no retry
+
+made = hero_system_sal.container.container_run(req={spec={name='test_e2e_image', image='docker.io/library/ubuntu:24.04', cmd=['sh', '-c', 'apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends curl jq iproute2 ca-certificates && useradd -m hero']}, wait=true})
+    label "Put the tools in"
+    after here
+    guard missing
+    no retry
+
+done_op = hero_system_sal.op.op_wait(req={op_id=made.op_id, timeout_ms=300000u})
+    label "Wait until they are in"
+    timeout 310s
+    no retry
+
+result = hero_system_sal.container.container_run_result(op_id=made.op_id)
+    label "Did it work"
+    after done_op
+    expect result.?exit_code.orValue(-1) == 0
+    no retry
+
+kept = hero_system_sal.container.container_commit(req={id='test_e2e_image', repo=repo, tag=tag})
+    label "Keep it as the image"
+    after result
+    guard missing
+    no retry
+
+finally
+gone = hero_system_sal.container.container_remove(req={id='test_e2e_image', force=true, volumes=true})
+    label "Take the maker away"
+    guard missing
+    no retry
+
+output built_now = missing

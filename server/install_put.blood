@@ -1,0 +1,145 @@
+/// The files of a build go to their places: programs to the folder of programs, pages to `www`. All is fetched, unpacked and
+/// checked before the first file changes, and what was there stays beside it as `<name>.prev`.
+namespace sal.install
+
+/// A build that we know all of. `report_drop` is "" for one that came through the public download.
+pub struct Build { pub owner: str, pub repo: str, pub channel: str, pub platform: str, pub report: Report, pub report_drop: str }
+pub fn Build.full(b: Build) -> str { "${b.owner}/${b.repo}" }
+pub fn Build.tag(b: Build) -> str { "latest-${b.channel}" }
+pub fn Build.commit(b: Build) -> str { b.report.source.commit.clone() }
+pub fn Build.programs(b: Build) -> Vec<str> { [f.name.clone() for f in b.report.files if f.kind == "bin"] }
+/// Which file of this name the build has.
+pub fn Build.drop_of(b: Build, name: str) -> str { for f in b.report.files { if f.name == name { return f.id() } }; "" }
+
+/// One file in its place. `changed`: it was not this file before.
+pub struct Placed { pub name: str, pub kind: str, pub path: str, pub changed: bool, pub source: str, pub sha256: str }
+/// A build, and what of it was placed.
+pub struct Installed { pub build: Build, pub placed: Vec<Placed> }
+
+/// What of the report goes to this machine: with `only` the programs with these names, and always the pages.
+pub fn installable(r: Report, only: Vec<str>) -> Vec<ReportFile> { [f.clone() for f in r.files if f.kind == "bundle" || (f.kind == "bin" && (only.is_empty() || only.contains(f.name)))] }
+
+/// "": the report can be installed.
+pub fn unfit(r: Report) -> str {
+    for f in r.files {
+        if f.kind == "bin" && f.packed == "" { return "the binary ${f.name} is not packed: the build is from before packed binaries, the repo has to be built again" }
+        if !is_drop(f.id()) { return "file ${f.name} has no drop id (${std.json.encode(f.id())})" }
+        if (f.kind == "bin" || f.kind == "bundle") && !is_file_name(f) { return "file ${std.json.encode(f.name)} has no usable name" }
+    }
+    ""
+}
+/// The name of a program becomes a path: it is a plain one.
+priv fn is_file_name(f: ReportFile) -> bool { if f.kind == "bundle" { mount_of(f.mount) != "" } else { f.name != "" && !f.name.contains("/") && !f.name.starts_with(".") } }
+
+/// Where the file is, when it is there already and untouched. "": it has to be placed.
+priv fn in_place(f: ReportFile, before: Option<Record>) -> str needs { machine.Places, std.sys.Fs } {
+    if f.kind == "bundle" { let p = "${www_dir()}/${mount_of(f.mount)}"; return if stamp_of(p) == f.drop { p } else { "" } }
+    let to = "${machine.Places.all().bin}/${f.name}"
+    let .Some(r) = before else { return "" }
+    let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(to)) catch { _ => return "" }
+    if !(s.kind is .File) || f.size == 0 || s.len != f.size { return "" }
+    for had in r.files { if had.name == f.name && had.drop == f.id() && had.path == to && r.is_intact(had) { return to } }
+    ""
+}
+
+/// Unpacks a program beside its place, whole and checked. Gives its hash.
+priv fn stage_program(packed: str, f: ReportFile) -> str needs { machine.Places, machine.Disk, std.sys.Fs } fails { machine.Trouble } {
+    let part = "${machine.Places.all().bin}/.${f.name}.partial"
+    let kept = "${f.name} not installed, the old binary is kept"
+    machine.make_dirs(machine.Places.all().bin)?
+    let bytes = unpack(std.sys.Fs.read(packed) catch { e => fail machine.of_io(packed, e) }, f.packed) catch { t => fail machine.internal("$kept: ${t.message}") }
+    let sum = sha256_of(bytes.view_of())
+    if f.sha256 != "" && sum != f.sha256 { fail machine.internal("$kept: sha256 $sum, the report says ${f.sha256}") }
+    let flaw = flaw_of(bytes.view_of())
+    if flaw != "" { fail machine.internal("$kept: $flaw") }
+    errdefer drop_quietly(part)
+    std.sys.Fs.write(part, bytes) catch { e => fail machine.of_io(part, e) }
+    machine.Disk.set_mode(part, 0o755) catch { e => fail machine.of_io(part, e) }
+    let is = std.sys.Fs.read(part) catch { e => fail machine.of_io(part, e) }
+    if sha256_of(is.view_of()) != sum { fail machine.internal("$kept: $part does not hold what was written") }
+    sum
+}
+
+/// The program that was unpacked takes its place. False: it was there already.
+priv fn swap_program(name: str, sum: str) -> bool needs { machine.Places, std.sys.Fs } fails { machine.Trouble } {
+    let bin = machine.Places.all().bin
+    let (part, to, prev) = ("$bin/.$name.partial", "$bin/$name", "$bin/$name.prev")
+    let old = std.sys.Fs.read(to) ?? []
+    let whole = flaw_of(old.view_of()) == ""
+    if whole && sha256_of(old.view_of()) == sum { drop_quietly(part); return false }
+    if whole {
+        drop_quietly(prev)
+        std.sys.Fs.link_os(std.path.OsPath.from_str(to), std.path.OsPath.from_str(prev)) catch { _ => { let _ = std.sys.Fs.copy_file_with(to, prev, std.sys.CopyOptions {}) catch { e => fail machine.of_io(prev, e) } } }
+    }
+    std.sys.Fs.rename(part, to) catch { e => fail machine.of_io(to, e) }
+    true
+}
+
+priv fn drop_partials(files: Vec<ReportFile>) needs { machine.Places, std.sys.Fs } { for f in files { if f.kind == "bin" { drop_quietly("${machine.Places.all().bin}/.${f.name}.partial") } } }
+
+/// Fetches what is not here, puts it in place, and writes the record.
+pub fn put_build(b: Build, only: Vec<str>) -> Installed needs { Moving } fails { machine.Trouble } {
+    let of = "${b.full()} (${b.report.id})"
+    let bad = unfit(b.report)
+    if bad != "" { fail machine.internal("$of: $bad") }
+    let before = record_of(b.repo)
+    let files = installable(b.report, only)
+    if files.is_empty() { fail machine.internal("${b.full()} ${b.tag()}: nothing to install for ${b.platform}${if only.is_empty() { "" } else { " (asked for ${std.text.join(only, ", ")})" }}") }
+    let lacking = [f.clone() for f in files if in_place(f, before) == ""]
+    let got: Map<str, Fetched> = Map.new()
+    for g in fetch_all(lacking) catch { t => fail sal.user.at(t, of) } { got.insert(g.drop.clone(), g.clone()) }
+    let sums: Map<str, str> = Map.new()
+    let staged = lacking.clone()
+    errdefer drop_partials(staged)
+    for f in lacking { if f.kind == "bin" { let .Some(g) = got.lookup(f.id()) else { fail machine.internal("${f.name} was not fetched") }; sums.insert(f.name.clone(), stage_program(g.path, f)?) } }
+    machine.go_on()?
+    let placed: Vec<Placed> = []
+    let now = place_all(b, files, before, lacking, got, sums, mut placed) catch { t => {
+        // Half a build is worse than the old one.
+        for p in placed { if p.changed { put_back(p, true) catch { x => machine.warn("release", x.message) } } }
+        fail t
+    } }
+    if only.is_empty() { retire_bundles(now, before) }
+    prune_store()
+    Installed { build: b.clone(), placed }
+}
+
+priv fn place_all(b: Build, files: Vec<ReportFile>, before: Option<Record>, lacking: Vec<ReportFile>, got: Map<str, Fetched>, sums: Map<str, str>, mut placed: Vec<Placed>) -> Record needs { Moving } fails { machine.Trouble } {
+    for f in files {
+        let there = if [l.id() for l in lacking].contains(f.id()) { "" } else { in_place(f, before) }
+        if there != "" {
+            let sum = f.sha256.clone()
+            if before is .Some(r) && r.file(f.name) is .Some(x) { sum = x.sha256.clone() }
+            placed.push(Placed { name: f.name.clone(), kind: f.kind.clone(), path: there, changed: false, source: "in place already", sha256: sum })
+            continue
+        }
+        let .Some(g) = got.lookup(f.id()) else { fail machine.internal("${f.name} was in place a moment ago and is gone") }
+        if f.kind == "bundle" { placed.push(Placed { name: f.name.clone(), kind: "bundle", path: "${www_dir()}/${mount_of(f.mount)}", changed: place_bundle(g.path, f.mount, f.drop)?, source: g.source.clone(), sha256: f.sha256.clone() }); continue }
+        let sum = sums.lookup(f.name) ?? ""
+        placed.push(Placed { name: f.name.clone(), kind: "bin", path: "${machine.Places.all().bin}/${f.name}", changed: swap_program(f.name, sum)?, source: g.source.clone(), sha256: sum })
+    }
+    let now = record_for_build(b, placed)
+    // More files of the same build that were installed before are still here.
+    if before is .Some(r) && r.report == now.report { for f in r.files { if now.file(f.name) is .None { now.files.push(f.clone()) } } }
+    now.save()?
+    now
+}
+
+/// The file that was there before takes its place again. `is_new`: without one before it, it goes away.
+priv fn put_back(p: Placed, is_new: bool) needs { machine.Disk, std.sys.Fs } fails { machine.Trouble } {
+    let old = "${p.path}.prev"
+    if !machine.is_there(old) {
+        if !is_new { fail machine.internal("${p.path} has no ${p.name}.prev to go back to") }
+        if p.kind == "bundle" { drop_tree(p.path) } else { drop_quietly(p.path) }
+        return
+    }
+    if p.kind == "bundle" { drop_tree(p.path) }
+    std.sys.Fs.rename(old, p.path) catch { e => fail machine.internal("put $old back: $e") }
+}
+
+priv fn record_for_build(b: Build, placed: Vec<Placed>) -> Record needs { std.sys.Clock } {
+    Record {
+        owner: b.owner.clone(), repo: b.repo.clone(), channel: b.channel.clone(), platform: b.platform.clone(), report: b.report.id.clone(), report_drop: b.report_drop.clone(), commit: b.commit(),
+        installed_at: std.time.format_rfc3339(std.sys.Clock.wall()), files: [RecordFile { name: p.name.clone(), kind: p.kind.clone(), drop: b.drop_of(p.name), sha256: p.sha256.clone(), path: p.path.clone() } for p in placed],
+    }
+}

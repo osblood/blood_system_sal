@@ -14,3 +14,28 @@ test "build: the state of one that runs, and of one that is done" {
     let done = status_of("01", an_op(.Succeeded, RESULT)?)
     assert (done.repo ?? "") == "/repo" && (done.commit ?? "") == "abc" && (done.branch ?? "") == "development" && done.dirty is .Some(true) && done.reused is .Some(true) && (done.builder ?? "") == "me" && (done.warnings ?? []).len() == 1
 }
+
+test "what lab is asked, and what it says" {
+    let r = BuildReq { repo: "/r", packages: .Some(["a", " ", "b"]), force: .Some(true), install: .Some(false) }
+    let a = lab_args(r, "x")
+    assert a.contains("--package=a,b") && a.contains("--force") && a.contains("--bin=x") && a.contains("--profile=release") && a.contains("--platforms=host")
+    assert !a.contains("--install")
+    assert reports_named("x\nbuild report: o__r/main/release/p/abc (work)\nbuild report: ../../x (work)\nbuild report: o__r/main/release/p/abc (work)") == ["o__r/main/release/p/abc"]
+}
+
+test "the report of a build" {
+    provide { std.sys.MemFs, machine.Places.At(machine.Where { home: "/h", root: "/h/hero", code: "/c", var: "/v", build: "/b", cfg: "/g", bin: "/h/bin", sockets: "/s", path: "", env: [], own: "/v/x" }) } {
+        std.sys.Fs.make_dir_all("/b/bins")?
+        std.sys.write_text("/b/bins/one-p-debug", "x")?
+        let k = kept_in("id = \"i\"\nprofile = \"debug\"\nplatform = \"p\"\noutcome = \"partial\"\nstarted_at = 5\n[source]\ncommit = \"c\"\ndirty = true\n[[targets]]\nname = \"one\"\nkind = \"bin\"\noutcome = \"built\"\n[[targets]]\nname = \"two\"\nkind = \"bin\"\noutcome = \"failed\"\nreason = \"it is broken\"\n")?
+        let s = summary(k, "release")
+        assert (s.profile.clone(), s.commit.clone(), s.dirty, s.started_at.secs) == ("debug", "c", true, 5)
+        assert s.targets[0].path.clone() == .Some("/b/bins/one-p-debug")
+        assert s.targets[1].path.clone() == .None
+        assert failures([s.clone()]) == ["p: two (it is broken)"]
+        let all: Vec<BuildReportSummary> = []
+        join_reports(mut all, summary(Kept { targets: [KeptTarget { name: "three" }], ..k.clone() }, "release"))
+        join_reports(mut all, s)
+        assert (all.len(), all[0].targets.len()) == (1, 3)
+    }
+}

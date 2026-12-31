@@ -1,0 +1,106 @@
+/// Pages of a build: a `.tar.gz` that becomes the folder `www/<mount>`, from which hero_router serves it. The folder says in
+/// `.hero-install` from which file it came. The one before it stays beside it as `<name>.prev`, for the way back.
+namespace sal.install
+
+priv const STAMP: str = ".hero-install"
+priv const OWN_STAMP: str = ".hero-build"
+
+pub fn www_dir() -> str needs { machine.Places } { "${machine.Places.all().var}/www" }
+
+/// "": it is no path below the folder of pages.
+pub fn mount_of(given: str) -> str {
+    let m = given.clone()
+    while m.starts_with("/") { m = m[1..m.len()].clone() }
+    while m.ends_with("/") { m = m[0..m.len() - 1].clone() }
+    for p in m.split("/") { if p == "" || p == "." || p == ".." { return "" } }
+    m
+}
+
+priv fn stamp_of(dir: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("$dir/$STAMP") ?? "").trim().clone() }
+priv fn drop_tree(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) ?? () }
+priv fn base_of(path: str) -> (str, str) { let parts = path.split("/"); (std.path.parent(path) ?? "/", parts[parts.len() - 1].clone()) }
+
+/// Only one at a time changes the pages of a mount.
+priv fn with_mount<T>(path: str, f: () -> T from { f } fails E) -> T needs { machine.Report, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble, E } {
+    let (base, name) = base_of(path)
+    holding("$base/.$name.place.lock", .Exclusive) { f()? }?
+}
+
+/// Puts the pages of `archive` in place. False: they were there already.
+pub fn place_bundle(archive: str, given: str, drop: str) -> bool needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble } {
+    let mount = mount_of(given)
+    if mount == "" { fail machine.internal("bundle mount ${std.json.encode(given)} is not a relative path") }
+    let now = "${www_dir()}/$mount"
+    with_mount(now) {
+        if stamp_of(now) == drop { return false }
+        let (new, work) = ("$now.new", "$now.unpack")
+        drop_tree(new)
+        drop_tree(work)
+        errdefer { drop_tree(new); drop_tree(work) }
+        let inside = machine.Policy.new([work.clone()], [])
+        let _ = machine.unpack(inside, archive, .TarGz, work, 0, true) catch { t => fail machine.internal("unpack $archive: ${t.message}") }
+        let public = "$work/public"
+        std.sys.Fs.rename(if machine.is_dir(public) { public } else { work }, new) catch { e => fail machine.of_io(new, e) }
+        drop_tree(work)
+        machine.save("$new/$STAMP", std.bytes.of_str("$drop\n").view_of())?
+        if machine.is_there(now) { set_aside(now, "$now.prev")? }
+        std.sys.Fs.rename(new, now) catch { e => fail machine.of_io(now, e) }
+        true
+    }?
+}
+
+/// Moves a folder. Where it is a volume of its own that cannot be moved, it goes away instead.
+priv fn set_aside(path: str, to: str) needs { std.sys.Fs } fails { machine.Trouble } {
+    drop_tree(to)
+    std.sys.Fs.rename(path, to) catch { e => {
+        if !(e.kind is .Other { code: 18 }) { fail machine.of_io(path, e) }
+        std.sys.Fs.remove_tree(path) catch { x => fail machine.of_io(path, x) }
+    } }
+}
+
+/// Where the pages wait that are not served any more.
+priv fn retired(path: str) -> str { let (base, name) = base_of(path); "$base/.$name.removed" }
+
+/// Pages of the record that a later build had taken away are served again.
+priv fn bring_pages_back(r: Record) needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } fails { machine.Trouble } {
+    for p in bundles_in(r) { if !machine.is_there(p) && machine.is_dir(retired(p)) { with_mount(p) { std.sys.Fs.rename(retired(p), p) catch { e => fail machine.of_io(p, e) } }? } }
+}
+
+priv fn bundles_in(r: Record) -> Vec<str> { [f.path.clone() for f in r.files if f.kind == "bundle"] }
+
+/// Folders that an install or a build made for this repo, and that no record names: from before there were records.
+priv fn unrecorded(repo: str, all: Vec<Record>) -> Vec<str> needs { machine.Places, machine.Disk, std.sys.Fs } {
+    let www = www_dir()
+    let maybe: Vec<str> = [("$www/$repo/${e.name}") for e in std.sys.Fs.list("$www/$repo") ?? [] if !e.name.contains(".")]
+    for end in ["_admin", "_admin_ui", "_web", "_web_ui"] { if ![r.repo.clone() for r in all].contains("$repo$end") { maybe.push("$www/$repo$end") } }
+    let out: Vec<str> = []
+    for p in maybe {
+        let s = machine.Disk.look(p, false) catch { _ => continue }
+        if s.kind is .Dir && (machine.is_there("$p/$STAMP") || machine.is_there("$p/$OWN_STAMP")) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Pages that the repo does not build any more are not served any more. They wait as `.<name>.removed`.
+priv fn retire_bundles(now: Record, before: Option<Record>) needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } {
+    let all = all_records()
+    let placed = bundles_in(now)
+    let maybe: Vec<str> = if before is .Some(b) { bundles_in(b) } else { [] }
+    if !placed.is_empty() { for p in unrecorded(now.repo, all) { maybe.push(p.clone()) } }
+    let kept = placed.clone()
+    for r in all { if r.repo != now.repo { for p in bundles_in(r) { kept.push(p.clone()) } } }
+    for p in maybe {
+        if !p.starts_with("${www_dir()}/") || p.contains("/../") || !machine.is_dir(p) { continue }
+        let used = false
+        for k in kept { if k == p || k.starts_with("$p/") || p.starts_with("$k/") { used = true } }
+        if used { continue }
+        try {
+            with_mount(p) {
+                set_aside(p, retired(p))?
+                drop_tree("$p.prev")
+                drop_tree("$p.new")
+            }?
+            machine.info("release", "${now.repo}: $p is no longer built; no longer served")
+        } catch { t => machine.warn("release", "${now.repo}: $p is no longer built but stays served: ${t.message}") }
+    }
+}

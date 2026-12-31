@@ -1,0 +1,77 @@
+/// What `hero_repo.toml` says of the programs and pages of a repo. A build carries it in its report.
+namespace sal.install
+
+@derive(std.Json) pub struct ManifestWidget { pub name: str = "", pub path: str = "", pub kind: Option<std.json.Value> = .None }
+@derive(std.Json) pub struct ManifestProgram { pub name: str = "" }
+@derive(std.Json) pub struct ManifestService {
+    pub name: str = "", pub path: str = "", pub status: str = "", pub purpose: Vec<str> = [], pub sockets: Vec<InfoSocket> = [], pub tcp: Vec<InfoPort> = [], pub binaries: Vec<ManifestProgram> = [],
+    pub dependencies: Vec<InfoNeed> = [], pub dioxuswidgets: Vec<ManifestWidget> = [], pub bundle_source: str = "",
+}
+@derive(std.Json) pub struct Manifest { pub name: str = "", pub services: Vec<ManifestService> = [] }
+
+/// None: the text is no manifest.
+pub fn manifest_in(text: str) -> Option<Manifest> {
+    if text.trim() == "" { return .None }
+    let v = toml.parse(text) catch { _ => return .None }
+    let m: Option<Manifest> = try std.json.decode<Manifest>(toml.encode_json(v, false))
+    m
+}
+
+/// The programs that it promises.
+pub fn promised(manifest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if manifest_in(manifest) is .Some(m) { for s in m.services { for b in s.binaries { if b.name.trim() != "" && !out.contains(b.name) { out.push(b.name.clone()) } } } }
+    out
+}
+
+/// The tools among them: they are placed, and never asked what service they are.
+pub fn tools_only(manifest: str) -> Vec<str> {
+    let (tools, services): (Vec<str>, Vec<str>) = ([], [])
+    if manifest_in(manifest) is .Some(m) { for s in m.services { for b in s.binaries { if runs_long(s.purpose) { services.push(b.name.clone()) } else if !tools.contains(b.name) { tools.push(b.name.clone()) } } } }
+    [t.clone() for t in tools if !services.contains(t)]
+}
+
+/// The repos that it needs, without their owner.
+pub fn needed_repos(manifest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if manifest_in(manifest) is .Some(m) { for s in m.services { for d in s.dependencies { let b = bare(d.repo); if b != "" && !out.contains(b) { out.push(b) } } } }
+    out
+}
+
+/// Pages: `stem` is what the farm calls them, `mount` where they are served.
+@derive(std.Eq, std.Show) pub struct Pages { pub stem: str, pub mount: str }
+
+priv fn widget_mount(w: ManifestWidget, repo: str) -> str {
+    let path = cut_slashes(w.path)
+    if path != "" { return path.split("/")[0].clone() }
+    let name = cut_slashes(w.name)
+    let own = cut_slashes(repo)
+    if name == "" { "" } else if name.contains("/") { name } else if own == "" { "" } else { "$own/$name" }
+}
+
+priv fn declared_mount(s: ManifestService, repo: str) -> str {
+    for w in s.dioxuswidgets {
+        let has_path = w.path.trim() != ""
+        // A widget with a path and the name of another service is made by that one.
+        if (has_path && w.name != "" && w.name != s.name) || (!has_path && w.kind is .Some(_)) { continue }
+        let m = widget_mount(w, repo)
+        if m != "" { return m }
+    }
+    if !s.sockets.is_empty() || !s.tcp.is_empty() { return "" }
+    // Without a socket and a port it can only be pages: any path here is theirs, and else its name is.
+    for w in s.dioxuswidgets { if w.path.trim() != "" { let m = widget_mount(w, repo); if m != "" { return m } } }
+    s.name.clone()
+}
+
+pub fn pages_of(m: Manifest) -> Vec<Pages> {
+    let out: Vec<Pages> = []
+    for s in m.services {
+        if s.status == "suspended" || s.status == "archived" || !(s.purpose.contains("adminui") || s.purpose.contains("webui")) { continue }
+        let mount = declared_mount(s, m.name)
+        let has_source = s.bundle_source.trim() != ""
+        if mount == "" && !has_source { continue }
+        let (_, dir) = base_of(without_slash(s.path))
+        out.push(Pages { stem: if !has_source && dir != "" && dir != "." && dir != ".." { dir } else { s.name.clone() }, mount: if mount == "" { s.name.clone() } else { mount } })
+    }
+    out
+}

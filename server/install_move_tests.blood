@@ -1,0 +1,216 @@
+/// A move without a real hero_proc and without a farm: services are a list in memory, files are in memory, and what a build
+/// holds is in the store already.
+namespace sal.install
+
+struct World { rows: Vec<sal.hero_proc.Service> = [], up: Vec<str> = [], broken: Vec<str> = [], told: Vec<str> = [] }
+fn World.has(w: World, n: str) -> bool { [s.name.clone() for s in w.rows].contains(n) }
+fn World.drop(mut w: World, n: str) { w.rows = [s.clone() for s in w.rows if s.name != n]; w.up = [u.clone() for u in w.up if u != n] }
+fn World.start(mut w: World, n: str) { if !w.broken.contains(n) && !w.up.contains(n) { w.up.push(n.clone()) } }
+fn World.state(w: World, n: str) -> sal.hero_proc.ServiceStatus { sal.hero_proc.ServiceStatus { name: n.clone(), state: if w.up.contains(n) { .Running } else if w.broken.contains(n) { .Failed } else { .Inactive }, error: if w.broken.contains(n) { "it fell" } else { "" } } }
+fn row_of(d: sal.hero_proc.ServiceSpec) -> sal.hero_proc.Service { sal.hero_proc.Service { name: d.name.clone(), status: d.status, restart: d.restart, class: d.class, processes: d.processes.clone(), dependency_names: d.dependency_names.clone(), sockets: d.sockets.clone(), sources: d.sources.clone() } }
+
+layer Pretend.On(w: std.sync.Mutex<World>): sal.hero_proc.JobsCalls {
+    fn job_info(sid: str) -> sal.hero_proc.JobInfo fails { rpcbin.Fault } { rpcbin.not_made("job_info")? }
+    fn job_logs(req: sal.hero_proc.JobLogsArgs) -> std.Vec<sal.hero_proc.JobLogLine> fails { rpcbin.Fault } { [] }
+    fn job_stop(sid: str) -> bool fails { rpcbin.Fault } { true }
+    fn service_list_full() -> std.Vec<sal.hero_proc.Service> fails { rpcbin.Fault } { w.with { mut x => x.rows.clone() } }
+    fn service_get(sid: str) -> sal.hero_proc.Service fails { rpcbin.Fault } { let r = w.with { mut x => x.rows.clone() }; for s in r { if s.name == sid { return s.clone() } }; rpcbin.not_made("no $sid")? }
+    fn service_set(data: sal.hero_proc.Service) -> str fails { rpcbin.Fault } { w.with { mut x => { x.told.push("set ${data.name}"); x.rows = [if s.name == data.name { data.clone() } else { s.clone() } for s in x.rows] } }; data.name.clone() }
+    fn service_exists(sid: str) -> bool fails { rpcbin.Fault } { w.with { mut x => x.has(sid) } }
+    fn service_delete(sid: str) -> bool fails { rpcbin.Fault } { w.with { mut x => { x.told.push("delete $sid"); x.drop(sid) } }; true }
+    fn service_quick_submit(r#service: sal.hero_proc.ServiceSpec) -> str fails { rpcbin.Fault } { w.with { mut x => { let n = r#service.name.clone(); x.told.push("submit $n"); let ran = x.up.contains(n); x.drop(n); x.rows.push(row_of(r#service)); if ran || r#service.status is .Start { x.start(n) } } }; "" }
+    fn service_start(sid: str) -> bool fails { rpcbin.Fault } { w.with { mut x => { x.told.push("start $sid"); x.start(sid) } }; true }
+    fn service_stop(sid: str) -> bool fails { rpcbin.Fault } { w.with { mut x => { x.told.push("stop $sid"); x.up = [u.clone() for u in x.up if u != sid] } }; true }
+    fn service_restart(sid: str) -> bool fails { rpcbin.Fault } { w.with { mut x => { x.told.push("restart $sid"); x.up = [u.clone() for u in x.up if u != sid]; x.start(sid) } }; true }
+    fn service_status(sid: str) -> sal.hero_proc.ServiceStatus fails { rpcbin.Fault } { w.with { mut x => x.state(sid) } }
+    fn service_status_full(sid: str) -> sal.hero_proc.ServiceStatusFull fails { rpcbin.Fault } { let s = w.with { mut x => x.state(sid) }; sal.hero_proc.ServiceStatusFull { name: sid.clone(), state: s.state } }
+    fn service_wait(req: sal.hero_proc.ServiceWaitArgs) -> sal.hero_proc.ServiceStatus fails { rpcbin.Fault } { w.with { mut x => x.state(req.sid) } }
+    fn service_is_running(sid: str) -> bool fails { rpcbin.Fault } { w.with { mut x => x.up.contains(sid) } }
+    fn service_logs(req: sal.hero_proc.LogsTailInput) -> std.Vec<str> fails { rpcbin.Fault } { ["a line"] }
+    fn run_quick_submit(spec: sal.hero_proc.RunSpec) -> str fails { rpcbin.Fault } { "" }
+    fn run_status(sid: str) -> sal.hero_proc.RunStatus fails { rpcbin.Fault } { rpcbin.not_made("run_status")? }
+}
+
+fn place_here() -> machine.Where { machine.Where { home: "/h", root: "/h/hero", code: "/h/hero/code", var: "/h/hero/var", build: "/h/b", cfg: "/h/c", bin: "/h/bin", sockets: "/s", path: "", env: ["TEST_SET=~/x", "TEST_EMPTY="], own: "/h/hero/var/x" } }
+fn some_info() -> str { "noise {\"info_version\":4,\"service\":{\"name\":\"test_a\",\"description\":\"all\",\"purpose\":[\"rpc\"],\"sockets\":[{\"name\":\"rpc\",\"path\":\"\",\"protocol\":[\"openrpc\",\"sse\"]},{\"name\":\"\",\"path\":\"other/x.sock\",\"protocol\":[]}],\"tcp\":[{\"port\":81},{\"port\":0}],\"binaries\":[{\"name\":\"test_a\",\"description\":\" \",\"server_args\":[\"--server\"]}],\"dependencies\":[{\"repo\":\"o/test_b\",\"service\":\"\"}],\"env\":[{\"var\":\"TEST_SET\",\"default\":\"1\"},{\"var\":\"TEST_EMPTY\",\"default\":\"2\"},{\"var\":\"TEST_NOT\",\"default\":\"~/y\"}],\"secrets\":[\"KEY\"]},\"repo\":{\"name\":\"test_a\"}}" }
+fn some_known() -> Known fails { machine.Trouble } { known("/h/bin/test_a", info_in("/h/bin/test_a", some_info())?, "/s")? }
+
+test "where a socket is" {
+    assert socket_place("rpc", "", "x") == "local/x/rpc.sock"
+    assert socket_place("rpc.sock", "", "") == "local/rpc.sock"
+    assert socket_place("a/b", "", "x") == "local/a/b.sock"
+    assert (socket_place("", "/y/z.sock", "x"), socket_place("n", "local/y.sock", "x"), socket_place(" ", "", "x")) == ("local/y/z.sock", "local/y.sock", "")
+}
+
+test "the definition of a service" {
+    let d = some_known()?.definition(["test_b"], [], .Some(("o/test_a", "latest-development")), place_here())
+    let p = d.processes[0].clone()
+    assert (p.script.clone(), d.description.clone()) == ("/h/bin/test_a --server", "all")
+    assert d.sockets == ["local/test_a/rpc.sock", "local/other/x.sock"]
+    assert p.env.lookup("TEST_SET") == .Some("/h/x")
+    assert !p.env.contains("TEST_EMPTY")
+    let kept = p.env_defaults.clone() ?? Map.new()
+    assert (kept.len(), kept.lookup("TEST_NOT")) == (1, .Some("/h/y"))
+    assert p.health_checks[0].openrpc_socket == "/s/local/test_a/rpc.sock"
+    if p.kill_other is .Some(k) { assert k.port == [81u16] } else { assert false }
+    let other = p.clone()
+    other.args = .Some(Map.new())
+    assert same_process(p, other)
+    other.script = "/h/bin/test_a"
+    assert !same_process(p, other)
+    assert (try info_in("/x", "a service")) is .Err(_)
+    assert (try known("/h/bin/test_z", info_in("/x", some_info())?, "/s")) is .Err(_)
+}
+
+test "which programs a script runs" {
+    assert programs_in("# no\nexec A=1 '/b/x' --y && nohup z; w | v") == ["/b/x", "z", "w", "v"]
+}
+
+test "what a manifest says" {
+    let m = "name = 'r'\n[[services]]\nname = 'r_ui'\npath = 'crates/r_ui'\npurpose = ['webui']\n[[services.dioxuswidgets]]\nname = 'ui'\n[[services]]\nname = 'r'\npurpose = ['rpc']\n[[services.binaries]]\nname = 'r'\n[[services.dependencies]]\nrepo = 'o/q'\n[[services]]\nname = 'r_cli'\npurpose = ['cli']\n[[services.binaries]]\nname = 'r'\n[[services.binaries]]\nname = 'r_cli'\n[[services]]\nname = 'old'\nstatus = 'archived'\npurpose = ['webui']\n[[services]]\nname = 'only'\npurpose = ['adminui']\n"
+    assert promised(m) == ["r", "r_cli"]
+    assert tools_only(m) == ["r_cli"]
+    assert needed_repos(m) == ["q"]
+    assert pages_of(manifest_in(m) ?? Manifest {}) == [Pages { stem: "r_ui", mount: "r/ui" }, Pages { stem: "only", mount: "only" }]
+}
+
+test "who moves together" {
+    assert groups(["a", "b", "c", "d"], [[], ["d"], [], ["a", "zz"]]) == [[0, 1, 3], [2]]
+    assert groups([], []).is_empty()
+}
+
+test "when nobody serves a build" {
+    assert lack_of("HTTP 404: x not found in build 3", "o/x") == Lack.NotInBuild
+    assert lack_of("HTTP 404: cannot resolve o/x@main", "o/x") == Lack.NoSuchRepo
+    assert is_unserved([(true, .NoSuchRepo), (false, .NotInBuild)])
+    assert !is_unserved([(false, .NoSuchRepo), (false, .NotInBuild)])
+    assert !is_unserved([(true, .NoSuchRepo)])
+    assert !is_unserved([(true, .NotInBuild), (true, .Other)])
+}
+
+test "how long a file of the pool is waited for" {
+    let w = Watching {}
+    w.saw(1000, .Some(5))
+    w.saw(200000, .Some(5))
+    assert !w.gives_up(300000)
+    assert w.gives_up(301000)
+    w.saw(301000, .None)
+    assert !w.gives_up(600000)
+    assert w.gives_up(3600000)
+}
+
+fn service_of(name: str, script: str, needs_these: Vec<str>) -> sal.hero_proc.Service { sal.hero_proc.Service { name: name.clone(), status: .Start, restart: .Always, class: .User, processes: [sal.hero_proc.ExecSpec { name: name.clone(), script: script.clone(), interpreter: .Exec }], dependency_names: needs_these.clone() } }
+
+layer OutsideWorld = { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks }
+
+/// Registers `test_a` in this world, and gives what hero_proc was told and what came of it.
+fn registered(world: World, changed: bool) -> (str, World) needs { OutsideWorld } {
+    // A mistake in the input of the test is a text that no test expects.
+    let w = std.sync.Mutex.new(world.clone())
+    let o = in_world(w, changed)
+    (o, std.sync.Mutex.into_inner(move w))
+}
+fn in_world(w: view std.sync.Mutex<World>, changed: bool) -> str needs { OutsideWorld } {
+    let k = some_known() catch { t => return "bad test: ${t.message}" }
+    provide { Pretend.On(w) } {
+        match try register(k, changed, .None, 1) { .Ok(o) => { let r = service_row("", o); "${r.outcome}${r.detail}" }, .Err(t) => t.message.clone() }
+    }
+}
+/// Rights are not kept in memory.
+layer Disk.InMemory: machine.Disk needs { std.sys.Fs } {
+    fn look(path: str, follow: bool) -> machine.Seen fails { std.sys.IoError } { let s = if follow { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } else { std.sys.Fs.lstat(path)? }; machine.Seen { kind: s.kind, len: s.len, mode: 0, modified: 0 } }
+    fn set_mode(path: str, mode: u32) fails { std.sys.IoError } { let _ = std.sys.Fs.lstat(path)?; () }
+    fn set_owner(path: str, uid: u32, gid: u32) fails { std.sys.IoError } { () }
+    fn remove_dir(path: str) fails { std.sys.IoError } { std.sys.Fs.remove_tree(path)? }
+}
+
+test "a service is registered once, and restarted only on a new file" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, machine.Places.At(place_here()), machine.Report.Quiet } { provide { std.sys.MemFs } { provide { Disk.InMemory } {
+        let (a, one) = registered(World {}, true)
+        assert (a, one.told) == ("updated", ["submit test_a"])
+        let (b, two) = registered(World { told: [], ..one.clone() }, false)
+        assert (b, two.told.len()) == ("unchanged", 0)
+        let (c, three) = registered(two, true)
+        assert (c, three.told) == ("restarted", ["restart test_a"])
+        let (d, _) = registered(World { broken: ["test_a"] }, true)
+        assert d == "test_a: failed to start: it fell"
+    } } }
+}
+
+test "the name with _server goes, and who needed it needs the new one" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, machine.Places.At(place_here()), machine.Report.Quiet } { provide { std.sys.MemFs } { provide { Disk.InMemory } {
+        let (a, w) = registered(World { rows: [service_of("test_a_server", "/h/bin/test_a --server", []), service_of("test_c", "/h/bin/c", ["test_a_server"])], up: ["test_a_server", "test_c"] }, true)
+        assert a == "updated" || a == "restarted"
+        assert !w.has("test_a_server")
+        assert w.up == ["test_c", "test_a"]
+        for s in w.rows { if s.name == "test_c" { assert s.dependency_names == ["test_a"] } }
+    } } }
+}
+
+test "a service that runs the program under another name" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, machine.Places.At(place_here()), machine.Report.Quiet } { provide { std.sys.MemFs } { provide { Disk.InMemory } {
+        let odd = World { rows: [service_of("test_odd", "/h/bin/test_a", [])], up: ["test_odd"] }
+        let (a, w) = registered(odd, false)
+        assert (a, w.told.len()) == ("adoptedtest_odd", 0)
+        let (b, x) = registered(odd, true)
+        assert (b, x.up) == ("updated", ["test_a"])
+        // Ours does not come up: the other one runs again, and nothing is left of ours.
+        let (c, y) = registered(World { broken: ["test_a"], ..odd.clone() }, true)
+        assert c.starts_with("move test_odd to test_a (test_odd put back and running): ")
+        assert (y.up, y.has("test_a")) == (["test_odd"], false)
+    } } }
+}
+
+fn program(text: str) -> (Vec<u8>, str, Vec<u8>) { let plain = std.bytes.of_str("#!/bin/sh\n$text"); let packed = std.compress.zstd.compress(plain.view_of()); (packed, sha256_of(plain.view_of()), plain) }
+/// A build of `test_a` with this program and this page, whose files are in the store.
+fn build_with(commit: str, text: str, page: str) -> Build needs { std.sys.Fs, machine.Places } fails { std.sys.IoError, tar.Error } {
+    let (packed, sum, plain) = program(text)
+    let (w, raw): (tar.Writer, Vec<u8>) = (tar.Writer.with_options(tar.Options.raw()), [])
+    w.write_entry(tar.Header.file("public/index.html", page.len()), std.bytes.of_str(page), mut raw)?
+    w.finish(mut raw)?
+    let pages = std.compress.gzip.compress(raw.view_of())
+    let (a, b) = (drop_id(packed), drop_id(pages))
+    std.sys.Fs.make_dir_all("/h/hero/var/install/store")?
+    let packed_size = packed.len()
+    std.sys.Fs.write("/h/hero/var/install/store/$a", packed)?
+    std.sys.Fs.write("/h/hero/var/install/store/$b", pages)?
+    Build { owner: "o", repo: "test_a", channel: "development", platform: "p", report_drop: "", report: Report { id: "o__test_a/$commit", platform: "p", ql: "development", source: ReportSource { repo: "o/test_a", commit: commit.clone() }, files: [
+        ReportFile { name: "test_a", kind: "bin", packed: a, packed_size, size: plain.len(), sha256: sum }, ReportFile { name: "ui", kind: "bundle", mount: "test_a/ui", drop: b },
+    ] } }
+}
+
+test "files go in place whole, and the ones before stay beside them" {
+    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks, machine.Places.At(place_here()), machine.Report.Quiet } { provide { std.sys.MemFs } { provide { Disk.InMemory } {
+        let one = put_build(build_with("c1", "one", "first")?, [])?
+        assert [p.changed for p in one.placed] == [true, true]
+        assert std.sys.Fs.read_text("/h/bin/test_a")? == "#!/bin/sh\none"
+        assert std.sys.Fs.read_text("/h/hero/var/www/test_a/ui/index.html")? == "first"
+        let first = record_of("test_a") ?? Record {}
+        assert (first.commit, first.files.len(), is_same(first, one.build.report, "")) == ("c1", 2, true)
+        let again = put_build(one.build, [])?
+        assert [p.changed for p in again.placed] == [false, false]
+        let two = put_build(build_with("c2", "two!", "second")?, [])?
+        assert [p.changed for p in two.placed] == [true, true]
+        assert (std.sys.Fs.read_text("/h/bin/test_a.prev")?, std.sys.Fs.read_text("/h/bin/test_a")?) == ("#!/bin/sh\none", "#!/bin/sh\ntwo!")
+        for p in two.placed { put_back(p, false)? }
+        assert (std.sys.Fs.read_text("/h/bin/test_a")?, std.sys.Fs.read_text("/h/hero/var/www/test_a/ui/index.html")?) == ("#!/bin/sh\none", "first")
+        // A build whose page is no archive changes nothing at all.
+        let bad = build_with("c3", "three", "x")?
+        std.sys.Fs.make_dir_all("/h/hero/var/install/store")?
+        let junk = std.bytes.of_str("no archive")
+        let name = drop_id(junk)
+        std.sys.Fs.write("/h/hero/var/install/store/$name", junk)?
+        bad.report.files[1].drop = name
+        assert (try put_build(bad, [])) is .Err(_)
+        assert std.sys.Fs.read_text("/h/bin/test_a")? == "#!/bin/sh\none"
+        assert !std.sys.Fs.exists("/h/bin/.test_a.partial")?
+    } } }
+}
+
+test "a record is written as it is read" {
+    let r = Record { owner: "o", repo: "x", channel: "main", commit: "a\"b", installed_at: "2026-12-31T00:00:00Z", files: [RecordFile { name: "n", kind: "bin", drop: "d", sha256: "s", path: "/p" }] }
+    let back = record_in(record_text(r)) ?? Record {}
+    assert std.json.encode(back) == std.json.encode(r)
+    let none = record_in(record_text(Record { repo: "y" })) ?? Record {}
+    assert (none.repo, none.files.len()) == ("y", 0)
+}

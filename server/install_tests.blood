@@ -39,15 +39,15 @@ test "the policy has a setting of its own" {
 }
 
 test "a record and a report of the same build" {
-    let rec = record_in("owner = \"o\"\nrepo = \"x\"\nreport = \"o__x/1\"\nreport_drop = \"\"\ncommit = \"abc\"\ninstalled_at = \"2026-12-28T13:37:43+00:00\"\n[[files]]\nname = \"x_server\"\nkind = \"bin\"\ndrop = \"p1\"\nsha256 = \"s\"\npath = \"/b/x\"\n") ?? Record {}
+    let rec = record_in("owner = \"o\"\nrepo = \"x\"\nreport = \"o__x/1\"\nreport_drop = \"\"\ncommit = \"abc\"\ninstalled_at = \"2026-12-28T13:37:43+00:00\"\n[[files]]\nname = \"x_server\"\nkind = \"bin\"\ndrop = \"$DROP\"\nsha256 = \"s\"\npath = \"/b/x\"\n") ?? Record {}
     assert rec.full() == "o/x"
-    let text = "id = \"o__x/1\"\nplatform = \"linux\"\nbuild_nr = 0\nmanifest = \"[[services]]\\n[[services.binaries]]\\nname = 'x_server'\\n[[services.binaries]]\\nname = 'x_cli'\\n\"\n[source]\nrepo = \"o/x\"\ncommit = \"abc\"\n[[files]]\nname = \"x_server\"\nkind = \"bin\"\ndrop = \"\"\npacked = \"p1\"\n"
-    let r = report_in(text, DROP, "linux")?
+    let text = "id = \"o__x/1\"\nplatform = \"linux\"\nql = \"development\"\nbuild_nr = 0\nmanifest = \"[[services]]\\n[[services.binaries]]\\nname = 'x_server'\\n[[services.binaries]]\\nname = 'x_cli'\\n\"\n[source]\nrepo = \"o/x\"\ncommit = \"abc\"\n[[files]]\nname = \"x_server\"\nkind = \"bin\"\ndrop = \"\"\npacked = \"$DROP\"\n"
+    let r = build_in(text, DROP, ["linux"])?.report
     assert is_same(rec, r, DROP)
     assert !is_same(Record { commit: "other", ..rec.clone() }, r, DROP)
     assert is_same(Record { commit: "other", report_drop: DROP.clone(), ..rec.clone() }, r, DROP)
     assert promised(r.manifest) == ["x_server", "x_cli"]
-    if (try report_in(text, DROP, "mac")) is .Err(t) { assert t.message == "build report $DROP is for linux, this host runs mac" } else { assert false }
+    if (try build_in(text, DROP, ["mac"])) is .Err(t) { assert t.message == "build report $DROP is for linux, this host runs mac" } else { assert false }
 }
 
 test "what is not a whole program" {

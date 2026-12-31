@@ -1,0 +1,166 @@
+/// Whether a service that was just started works: hero_proc says that it runs, and its sockets answer.
+namespace sal.install
+
+pub layer Hands = { sal.hero_proc.JobsCalls, machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.tasks.Tasks }
+/// The least that is needed to talk with hero_proc and to wait.
+pub layer Asking = { sal.hero_proc.JobsCalls, std.sys.Clock }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+priv fn pause_ms(n: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(n)) }
+priv fn proc_failed(what: str, f: rpcbin.Fault) -> machine.Trouble { machine.trouble(if f.code == -32058 { .DependencyUnavailable } else { .ProcessFailed }, "$what: ${f.text}") }
+pub fn state_word(s: sal.hero_proc.Status) -> str { std.json.encode(s).replace("\"", "") }
+
+/// Until the service runs, up to `limit_s`.
+pub fn wait_up(name: str, limit_s: u64) needs { Asking } fails { machine.Trouble } {
+    let end = now_ms() + limit_s * 1000
+    while true {
+        let at = now_ms()
+        if at >= end { fail machine.trouble(.ProcessFailed, "$name: not running after $limit_s s") }
+        let got = try sal.hero_proc.JobsCalls.service_wait(sal.hero_proc.ServiceWaitArgs { sid: name.clone(), timeout_ms: std.num.min(end - at, 10000).to_u32() })
+        let s = match got { .Ok(x) => x, .Err(_) => { pause_ms(500); sal.hero_proc.JobsCalls.service_status(name) catch { f => fail proc_failed("service_status $name", f) } } }
+        match s.state {
+            .Running | .Succeeded => return,
+            .Failed => fail machine.trouble(.ProcessFailed, "$name: failed to start: ${s.error}"),
+            .Unsupervised => fail machine.trouble(.ProcessFailed, "$name: not started — ${s.error}"),
+            _ => (),
+        }
+        // A hero_proc that answers at once is not asked without end.
+        if now_ms() - at < 200 { pause_ms(200) }
+    }
+}
+
+pub fn start_service(name: str, limit_s: u64) needs { Asking } fails { machine.Trouble } { let _ = sal.hero_proc.JobsCalls.service_start(name) catch { f => fail proc_failed("service_start failed for $name", f) }; wait_up(name, limit_s)? }
+pub fn restart_service(name: str, limit_s: u64) needs { Asking } fails { machine.Trouble } { let _ = sal.hero_proc.JobsCalls.service_restart(name) catch { f => fail proc_failed("service_restart failed for $name", f) }; wait_up(name, limit_s)? }
+
+priv fn is_stopped(s: sal.hero_proc.Status) -> bool { match s { .Succeeded | .Failed | .Cancelled | .Inactive | .Unsupervised => true, _ => false } }
+pub fn stop_service(name: str, limit_s: u64) needs { Asking } fails { machine.Trouble } {
+    let s = sal.hero_proc.JobsCalls.service_status(name) catch { f => fail proc_failed("service_status failed for $name", f) }
+    if is_stopped(s.state) { return }
+    let _ = sal.hero_proc.JobsCalls.service_stop(name) catch { f => fail proc_failed("service_stop failed for $name", f) }
+    let end = now_ms() + limit_s * 1000
+    while true {
+        if now_ms() > end { fail machine.trouble(.ProcessFailed, "$name: stop timeout (${limit_s}s)") }
+        let t = sal.hero_proc.JobsCalls.service_status(name) catch { f => fail proc_failed("service_status failed for $name", f) }
+        if is_stopped(t.state) { return }
+        pause_ms(500)
+    }
+}
+pub fn runs_now(name: str) -> bool needs { sal.hero_proc.JobsCalls } { sal.hero_proc.JobsCalls.service_is_running(name) catch { _ => false } }
+pub fn is_known(name: str) -> bool needs { sal.hero_proc.JobsCalls } { sal.hero_proc.JobsCalls.service_exists(name) catch { _ => false } }
+
+priv fn show_lines(name: str) needs { sal.hero_proc.JobsCalls, machine.Report } {
+    let lines = sal.hero_proc.JobsCalls.service_logs(sal.hero_proc.LogsTailInput { sid: name.clone(), lines: .Some(40) }) catch { f => { machine.Report.say(.Error, "release", "  (could not fetch logs: ${f.text})"); return } }
+    if lines.is_empty() { machine.Report.say(.Notice, "release", "  (no log lines captured — service may have crashed before logging started)"); return }
+    machine.Report.say(.Notice, "release", "  last ${lines.len()} log line(s) of $name:")
+    for l in lines { machine.Report.say(.Notice, "release", "  ${l.trim()}") }
+}
+
+priv const SURE: u64 = 3
+/// Until hero_proc says that the service runs and a job of it does. One bad look is not enough to call it down: three in a row are.
+pub fn confirm(name: str, limit_s: u64) needs { Asking, machine.Report } fails { machine.Trouble } {
+    let end = now_ms() + limit_s * 1000
+    let down: u64 = 0
+    while true {
+        let s = sal.hero_proc.JobsCalls.service_status_full(name) catch { f => fail proc_failed("service_status_full failed for '$name'", f) }
+        let runs = false
+        for j in s.jobs { if j.job.status is .Running { runs = true } }
+        if s.state is .Running && runs { return }
+        down = if s.state is .Failed && !runs { down + 1 } else { 0 }
+        let word = state_word(s.state)
+        if down >= SURE { show_lines(name); fail machine.trouble(.ProcessFailed, "service '$name' is in state '$word' — not running. hero_proc reported it terminal on $down consecutive checks with no running job; check the logs above.") }
+        if now_ms() > end { show_lines(name); fail machine.trouble(.ProcessFailed, "service '$name' failed validation: state=$word jobs=${s.jobs.len()}. hero_proc does not report the service as fully running; skipping socket smoke tests.") }
+        pause_ms(500)
+    }
+}
+
+/// One question to a socket: any of these requests may answer it, and the answer holds one of these words.
+pub struct Probe { pub label: str, pub asks: Vec<(str, str)>, pub words: Vec<str> }
+
+pub fn probes_for(protocols: Vec<str>) -> Vec<Probe> {
+    if protocols.contains("openrpc") {
+        return [
+            Probe { label: "GET /health.json", asks: [("GET", "/health.json"), ("GET", "/health")], words: [] },
+            Probe { label: "GET /api/domains.json", asks: [("GET", "/api/domains.json"), ("GET", "/openrpc.json")], words: ["\"domains\"", "\"methods\""] },
+            Probe { label: "GET /heroservice.json", asks: [("GET", "/heroservice.json"), ("GET", "/.well-known/heroservice.json")], words: ["\"protocol\""] },
+            Probe { label: "ping", asks: [("GET", "/api/ping"), ("POST", "/api/system/rpc"), ("POST", "/api/rpc"), ("POST", "/rpc")], words: [] },
+        ]
+    }
+    if protocols.contains("http") {
+        return [Probe { label: "GET /health", asks: [("GET", "/health"), ("GET", "/health.json")], words: [] }, Probe { label: "GET /.well-known/heroservice.json", asks: [("GET", "/.well-known/heroservice.json"), ("GET", "/heroservice.json")], words: ["\"protocol\""] }]
+    }
+    []
+}
+
+priv const PING: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"
+priv const READY_MS: u64 = 60000
+priv const ANSWER_MS: u64 = 30000
+
+priv fn accepts(path: str) -> bool needs { std.sys.Net } {
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? } catch { _ => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+priv fn binary_beside(path: str) -> str { let (dir, name) = base_of(path); if name == "rpc.sock" || name == "rpc_bin.sock" { "$dir/rpc_bin.sock" } else { "" } }
+
+/// "": it answered well.
+priv fn ask_probe(path: str, p: Probe, end: u64) -> str needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let why = ""
+    while true {
+        for (method, at) in p.asks {
+            let c = sal.container.Conn { socket: path.clone(), until: sal.container.clock_ms() + 3000 }
+            let body: sal.container.Body = if method == "POST" { .Json(PING) } else { .None }
+            let a = c.collect(method, at, [], body) catch { t => { why = t.message; continue } }
+            if a.status < 200 || a.status > 299 { why = "HTTP ${a.status} from $at"; continue }
+            if p.words.is_empty() { return "" }
+            let text = std.text.from_utf8_lossy(a.body.view_of())
+            for w in p.words { if text.contains(w) { return "" } }
+            why = "$at: 2xx but body missing any of ${std.text.join(p.words, ", ")}"
+        }
+        if now_ms() >= end { return why }
+        pause_ms(500)
+    }
+    why
+}
+
+/// The names of the questions that a socket did not answer well.
+priv fn smoke_one(s: SocketSeen, others: Vec<str>) -> Vec<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let probes = probes_for(s.protocols)
+    let beside = binary_beside(s.path)
+    let is_binary = beside == s.path
+    if probes.is_empty() && (!is_binary || others.contains(s.path[0..s.path.len() - 13].clone())) { machine.info("release", "    - [${s.kind}] protocol ${std.text.join(s.protocols, ",")} — no smoke test"); return [] }
+    let end = now_ms() + READY_MS
+    while !accepts(s.path) && (beside == "" || !accepts(beside)) {
+        if now_ms() >= end { machine.Report.say(.Error, "release", "    [${s.kind}] ${s.path} accepted no connection in ${READY_MS / 1000}s"); return ["[${s.kind}] socket ready"] }
+        pause_ms(500)
+    }
+    let (bad, until): (Vec<str>, u64) = ([], now_ms() + ANSWER_MS)
+    if is_binary || !accepts(s.path) {
+        let why = ""
+        while true {
+            match try rpcbin.info(beside) { .Ok(i) => { if i.ready { why = ""; break }; why = "${i.name} says it is not ready: ${i.problem}" }, .Err(f) => { why = f.text } }
+            if now_ms() + 1000 >= until { break }
+            pause_ms(500)
+        }
+        if why != "" { machine.Report.say(.Error, "release", "    [${s.kind}] INFO on rpc_bin.sock: $why"); return ["[${s.kind}] INFO on rpc_bin.sock"] }
+        if is_binary || !accepts(s.path) { return [] }
+    }
+    for p in probes { let why = ask_probe(s.path, p, until); if why != "" { machine.Report.say(.Error, "release", "    [${s.kind}] ${p.label}: $why"); bad.push("[${s.kind}] ${p.label}") } }
+    bad
+}
+
+priv fn smoke_beside(s: SocketSeen, others: Vec<str>, stop: view std.sync.Mutex<bool>, lines: view std.sync.Mutex<Vec<str>>) -> Vec<str> needs { std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } { provide { Relay.On(stop, lines) } { smoke_one(s, others) } }
+
+/// All sockets at the same time. Gives what did not answer.
+pub fn smoke(sockets: Vec<SocketSeen>) -> Vec<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let out: Vec<str> = []
+    let http = [s.path[0..s.path.len() - 9].clone() for s in sockets if s.path.ends_with("/rpc.sock")]
+    let (stop, lines): (std.sync.Mutex<bool>, std.sync.Mutex<Vec<str>>) = (std.sync.Mutex.new(false), std.sync.Mutex.new([]))
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<Vec<str>, std.tasks.NoError>>()
+        for i in 0..sockets.len() { all.push_linear(fork { smoke_beside(sockets[i], http, stop, lines) }) }
+        for t in move all { for b in std.tasks.Task.join_ok(move t) { out.push(b.clone()) } }
+    }
+    let _ = std.sync.Mutex.into_inner(move stop)
+    for l in std.sync.Mutex.into_inner(move lines) { machine.info("release", l) }
+    out
+}

@@ -1,0 +1,157 @@
+/// What a program says of itself with `--info`: which service it is, its sockets, what it needs. From that comes the
+/// definition with which hero_proc runs it, the same one that `lab` makes.
+namespace sal.install
+
+@derive(std.Json) pub struct InfoSocket { pub name: str = "", pub path: str = "", pub protocol: Vec<str> = [] }
+@derive(std.Json, Copy) pub struct InfoPort { pub port: u16 = 0 }
+@derive(std.Json) pub struct InfoProgram { pub name: str = "", pub description: str = "", pub server_args: Vec<str> = [] }
+@derive(std.Json) pub struct InfoNeed { pub repo: str = "", pub r#service: str = "" }
+@derive(std.Json) pub struct InfoVariable { pub r#var: str = "", pub default: str = "" }
+@derive(std.Json) pub struct InfoService {
+    pub name: str = "", pub description: str = "", pub purpose: Vec<str> = [], pub sockets: Vec<InfoSocket> = [], pub tcp: Vec<InfoPort> = [],
+    pub binaries: Vec<InfoProgram> = [], pub dependencies: Vec<InfoNeed> = [], pub env: Vec<InfoVariable> = [], pub secrets: Vec<str> = [],
+}
+@derive(std.Json) pub struct InfoRepo { pub name: str = "" }
+@derive(std.Json) pub struct Info { pub info_version: u32 = 0, pub r#service: InfoService = InfoService {}, pub repo: InfoRepo = InfoRepo {} }
+
+priv const OLDEST_INFO: u32 = 4
+
+pub fn info_in(path: str, printed: str) -> Info fails { machine.Trouble } {
+    let at = printed.find("{") catch { _ => fail machine.internal("$path --info printed no JSON") }
+    let i = std.json.decode<Info>(printed[at..printed.len()].trim()) catch { e => fail machine.internal("$path --info: $e") }
+    if i.info_version < OLDEST_INFO { fail machine.internal("$path --info is version ${i.info_version}, older than $OLDEST_INFO") }
+    i
+}
+
+pub fn read_info(path: str) -> Info needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let o = machine.run(machine.Spec { program: path.clone(), args: ["--info"], timeout_ms: 10000, silent: true })?
+    if o.timed_out { fail machine.internal("$path --info did not answer within 10 s") }
+    if o.code != .Some(0i32) { fail machine.internal("$path --info exited ${if o.code is .Some(c) { "$c" } else { "on a signal" }}: ${o.stderr().trim()}") }
+    info_in(path, o.stdout())?
+}
+
+/// A tool is only placed; a service runs.
+pub fn runs_long(purpose: Vec<str>) -> bool { for p in purpose { if p == "rpc" || p == "adminui" || p == "webui" || p == "protocolserver" { return true } }; false }
+
+priv fn cut_slashes(s: str) -> str { let t = s.trim().clone(); while t.starts_with("/") { t = t[1..t.len()].clone() }; while t.ends_with("/") { t = t[0..t.len() - 1].clone() }; t }
+priv fn located(path: str) -> str { let p = cut_slashes(path); if p.starts_with("local/") { p } else { "local/$p" } }
+
+/// Where a socket is, below the folder of sockets. "": it has no name and no path.
+pub fn socket_place(name: str, path: str, repo: str) -> str {
+    if path.trim() != "" { return located(path) }
+    let n = cut_slashes(name)
+    if n == "" { return "" }
+    let file = if n.ends_with(".sock") { n } else { "$n.sock" }
+    let dir = cut_slashes(repo)
+    if file.contains("/") || dir == "" { located(file) } else { "local/$dir/$file" }
+}
+
+/// A socket to look at when the service runs.
+pub struct SocketSeen { pub kind: str, pub path: str, pub protocols: Vec<str> }
+/// What we know of a program that is a service, checked.
+pub struct Known { pub name: str, pub path: str, pub info: Info, pub description: str, pub server_args: Vec<str>, pub places: Vec<str>, pub sockets: Vec<SocketSeen> }
+
+pub fn known(path: str, i: Info, sockets: str) -> Known fails { machine.Trouble } {
+    let (_, name) = base_of(path)
+    let mine: Option<InfoProgram> = .None
+    for b in i.r#service.binaries { if b.name == name { mine = .Some(b.clone()) } }
+    let .Some(b) = mine else { fail machine.internal("'$path' --info declares binaries [${std.text.join([x.name.clone() for x in i.r#service.binaries], ", ")}], none of which match the file on disk ('$name'): the binary and its embedded hero_repo.toml disagree") }
+    if i.r#service.name.trim() == "" { fail machine.internal("'$path' hero_repo.toml: the service owning this binary has an empty name") }
+    let (places, seen): (Vec<str>, Vec<SocketSeen>) = ([], [])
+    for s in i.r#service.sockets {
+        let at = socket_place(s.name, s.path, i.repo.name)
+        if at == "" { fail machine.internal("'$path' hero_repo.toml: services[${i.r#service.name}].sockets[${places.len()}] declares neither 'name' nor 'path'") }
+        places.push(at.clone())
+        seen.push(SocketSeen { kind: if s.protocol.is_empty() { "" } else { s.protocol[0].clone() }, path: "$sockets/$at", protocols: s.protocol.clone() })
+    }
+    Known { name, path: path.clone(), description: if b.description.trim() == "" { i.r#service.description.clone() } else { b.description.clone() }, server_args: b.server_args.clone(), info: i.clone(), places, sockets: seen }
+}
+
+/// The names of the services that it needs, as its manifest says them.
+pub fn Known.needs_these(k: Known) -> Vec<InfoNeed> { [InfoNeed { repo: d.repo.clone(), r#service: if d.r#service == "" { let parts = d.repo.split("/"); parts[parts.len() - 1].clone() } else { d.r#service.clone() } } for d in k.info.r#service.dependencies] }
+
+/// A service had `_server` behind its name before: both are looked for.
+pub fn names_of_need(name: str) -> Vec<str> { if name.ends_with("_server") { [name[0..name.len() - 7].clone(), name.clone()] } else { [name.clone(), "${name}_server"] } }
+
+priv fn at_home(value: str, home: str) -> str { if value == "~" { home.clone() } else if value.starts_with("~/") { "$home/${value[2..value.len()]}" } else { value.clone() } }
+
+/// The definition for hero_proc. `needed`: the services that it needs, by the names they have here.
+pub fn Known.definition(k: Known, needed: Vec<str>, more_args: Vec<str>, from: Option<(str, str)>, w: machine.Where) -> sal.hero_proc.ServiceSpec {
+    let line = k.path.clone()
+    for a in k.server_args { line.push(" $a") }
+    for a in more_args { line.push(" $a") }
+    let (env, defaults): (Map<str, str>, Map<str, str>) = (Map.new(), Map.new())
+    for e in k.info.r#service.env {
+        let name = e.r#var.trim().clone()
+        if name == "" { continue }
+        let ours: Option<str> = .None
+        for x in w.env { if x.starts_with("$name=") { ours = .Some(x[name.len() + 1..x.len()].clone()) } }
+        if ours is .Some(v) { if v != "" { env.insert(name, at_home(v, w.home)) } } else if e.default != "" { defaults.insert(name, at_home(e.default, w.home)) }
+    }
+    let ports = [t.port for t in k.info.r#service.tcp if t.port != 0]
+    let own = [s.path.clone() for s in k.sockets]
+    let asked: Vec<sal.hero_proc.HealthCheck> = []
+    for s in k.sockets { if asked.is_empty() && s.protocols.contains("openrpc") { asked.push(sal.hero_proc.HealthCheck { openrpc_socket: s.path.clone(), health_check_policy: .Some(sal.hero_proc.HealthCheckPolicy { interval_ms: 2000, timeout_ms: 5000, retries: 3, start_period_ms: 3000 }) }) } }
+    let one = sal.hero_proc.ExecSpec {
+        name: k.name.clone(), script: line, interpreter: .Exec, env, env_defaults: if defaults.is_empty() { .None } else { .Some(defaults) }, stop_signal: "SIGTERM", stop_timeout_ms: 10000,
+        retry_policy: .Some(sal.hero_proc.RetryPolicy { max_attempts: 5, delay_ms: 2000, backoff: true, max_delay_ms: .Some(60000), stability_period_ms: 30000, start_timeout_ms: 30000 }),
+        health_checks: asked, kill_other: if own.is_empty() && ports.is_empty() { .None } else { .Some(sal.hero_proc.KillOther { socket: own, port: ports }) }, is_process: true, singleton: true,
+    }
+    let sources: Option<Vec<sal.hero_proc.ServiceSource>> = if from is .Some((repo, tag)) { .Some([sal.hero_proc.ServiceSource { kind: .ForgeRelease, repo: repo.clone(), tag: tag.clone(), url: "", path: "" }]) } else { .None }
+    sal.hero_proc.ServiceSpec {
+        name: k.name.clone(), description: k.description.clone(), processes: [one], status: .Start, restart: .Always, class: .User, dependency_names: needed.clone(), after: .Some([]), sources,
+        sockets: k.places.clone(), handover: .Some(false), secrets: .Some(k.info.r#service.secrets.clone()),
+    }
+}
+
+/// Two definitions that mean the same: a field that is not there is one that holds nothing.
+pub fn same_meaning(a: std.json.Value, b: std.json.Value) -> bool {
+    if holds_nothing(a) && holds_nothing(b) { return true }
+    if a.is_object() && b.is_object() {
+        let same = true
+        sal.container.members(a) { k, v => if !same_meaning(v, if b.get_view(k) is .Some(o) { o.to_owned() } else { .Null }) { same = false } }
+        sal.container.members(b) { k, v => if a.get_view(k) is .None && !holds_nothing(v) { same = false } }
+        return same
+    }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() { let (.Some(x), .Some(y)) = (a.at_view(i), b.at_view(i)) else { return false }; if !same_meaning(x, y) { return false } }
+        return true
+    }
+    a.encode() == b.encode()
+}
+priv fn holds_nothing(v: std.json.Value) -> bool { if v.is_array() || v.is_object() { return v.len() == 0 }; let t = v.encode(); t == "null" || t == "\"\"" || t == "0" || t == "false" }
+
+pub fn same_process(a: sal.hero_proc.ExecSpec, b: sal.hero_proc.ExecSpec) -> bool {
+    let (x, y): (Option<std.json.Value>, Option<std.json.Value>) = (try std.json.Value.parse(std.json.encode(a)), try std.json.Value.parse(std.json.encode(b)))
+    if x is .Some(p) && y is .Some(q) { same_meaning(p, q) } else { false }
+}
+
+/// The programs in the lines of a script: the first word of each command, without what only comes before it.
+pub fn programs_in(script: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.lines(script) { for a in l.split("&") { for b in a.split("|") { for part in b.split(";") {
+        for raw in std.text.split_whitespace(part) {
+            let w = raw.replace("'", "").replace("\"", "")
+            if w.starts_with("#") { break }
+            if w == "exec" || w == "nohup" || w == "env" || w == "command" || (w.contains("=") && !w.starts_with("-") && !w.starts_with("/")) { continue }
+            out.push(w)
+            break
+        }
+    } } } }
+    out
+}
+
+/// The script runs this very program.
+pub fn runs_program(script: str, path: str) -> bool needs { std.sys.Fs } {
+    let (_, name) = base_of(path)
+    let real = std.sys.Fs.resolve(path) ?? ""
+    for c in programs_in(script) {
+        let (_, n) = base_of(c)
+        if n != name { continue }
+        if c == path || !c.contains("/") || c.contains("$") || c.starts_with("~") { return true }
+        let r = std.sys.Fs.resolve(c) ?? ""
+        if r == "" || r == real { return true }
+    }
+    false
+}

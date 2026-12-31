@@ -30,6 +30,17 @@ pub struct AiOptions {
     pub approval: std.Option<AiApproval> = .None,
 }
 
+/// unstamped=no commit; unanswerable=legacy binary; boots_instead=probe started service & killed
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum BuildIdentityState {
+    Stamped,
+    Unstamped,
+    Unanswerable,
+    BootsInstead,
+    Unknown,
+}
+
 /// after=ordering; requires=must succeed
 @derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
 @std.Json(rename_all: "snake_case")
@@ -212,6 +223,18 @@ pub struct Job {
     pub updated_at: std.Option<str> = .None,
 }
 
+/// build commit of one running job of a service
+@derive(rpcbin.Wire, std.Json)
+pub struct JobBuildIdentity {
+    /// job sid
+    pub job: str = "",
+    /// process name
+    pub name: str = "",
+    /// "" unless stamped
+    pub build_sha: str = "",
+    pub build_state: BuildIdentityState,
+}
+
 /// one dependency edge of a job inside a run
 @derive(rpcbin.Wire, std.Json)
 pub struct JobDep {
@@ -293,6 +316,15 @@ pub struct KillOther {
     pub socket: std.Vec<str> = [],
 }
 
+/// input of service_logs and run_logs
+@derive(rpcbin.Wire, std.Json)
+pub struct LogsTailInput {
+    /// service name or run sid/name (legacy `name` accepted)
+    pub sid: str,
+    /// ?=0 = server default
+    pub lines: std.Option<i32> = .None,
+}
+
 /// automatic restart/retry behaviour for a failing process
 @derive(rpcbin.Wire, std.Json)
 pub struct RetryPolicy {
@@ -339,6 +371,36 @@ pub struct Run {
     pub created_at: std.Option<str> = .None,
     /// Seconds since 1970. Set by the server.
     pub updated_at: std.Option<str> = .None,
+}
+
+/// quick-submit payload (not rootobject; decomposed in array order)
+@derive(rpcbin.Wire, std.Json)
+pub struct RunSpec {
+    /// ""=auto
+    pub name: str = "",
+    pub jobs: std.Vec<ExecSpec> = [],
+    /// DEPRECATED, must be None
+    pub service_sid: std.Option<str> = .None,
+    /// prerequisite run sids
+    pub dependencies: std.Vec<str> = [],
+    /// 0=∞, else 1..100
+    pub max_concurrency: u32 = 0,
+    pub cleanup_on_success: bool = false,
+    pub archive_on_finish: bool = false,
+    pub tags: std.Vec<str> = [],
+    /// JSON object rendered via {{var}} & HERO_INPUT_<UPPER>; ""=none
+    pub inputs: str = "",
+}
+
+/// state of a run plus its jobs
+@derive(rpcbin.Wire, std.Json)
+pub struct RunStatus {
+    /// run sid
+    pub sid: str,
+    pub name: str = "",
+    /// aggregate run status
+    pub state: Status,
+    pub jobs: std.Vec<JobInfo> = [],
 }
 
 /// service_set merges: omitted optional field=keep stored; []=clear
@@ -390,6 +452,13 @@ pub struct Service {
 pub enum ServiceClass {
     User,
     System,
+}
+
+/// one hard dependency and whether it is currently satisfied
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceDepInfo {
+    pub name: str = "",
+    pub satisfied: bool = false,
 }
 
 /// endpoint by kind: tcp=host:port | http=url or http+unix://.../x.sock/path | open_rpc_socket=path | open_rpc_http=url
@@ -466,6 +535,87 @@ pub enum ServiceSourceKind {
     Git,
     Url,
     LocalPath,
+}
+
+/// quick-submit payload (not rootobject; decomposed on arrival)
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceSpec {
+    pub name: str = "",
+    pub description: str = "",
+    /// target must be local
+    pub processes: std.Vec<ExecSpec> = [],
+    pub status: ServiceWantedStatus,
+    pub restart: ServiceRestartPolicy,
+    pub class: ServiceClass,
+    pub critical: bool = false,
+    pub dependency_names: std.Vec<str> = [],
+    pub after: std.Option<std.Vec<str>> = .None,
+    pub wants: std.Option<std.Vec<str>> = .None,
+    pub conflicts: std.Option<std.Vec<str>> = .None,
+    pub probes: std.Vec<ServiceProbe> = [],
+    pub sources: std.Option<std.Vec<ServiceSource>> = .None,
+    pub sockets: std.Vec<str> = [],
+    pub ipv6_ports: std.Vec<u16> = [],
+    pub ipv4_ports: std.Vec<u16> = [],
+    pub require_ready: bool = false,
+    /// ?=false; opt-in for service_restart_handover
+    pub handover: std.Option<bool> = .None,
+    pub tags: std.Vec<str> = [],
+    /// ?=keep stored; []=clear
+    pub secrets: std.Option<std.Vec<str>> = .None,
+    /// ?=keep stored
+    pub sleep: std.Option<ServiceSleep> = .None,
+}
+
+/// brief live status of a service
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceStatus {
+    pub name: str = "",
+    pub state: Status,
+    pub restarts: u32 = 0,
+    /// last finished process in current run; 0=none exited
+    pub exit_code: i32 = 0,
+    /// ""=none
+    pub error: str = "",
+    /// why the last start was refused, "waiting on X, Y"; ?=none
+    pub not_started: std.Option<str> = .None,
+}
+
+/// detailed live status of a service incl. dependencies, active jobs, build identity
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceStatusFull {
+    pub name: str = "",
+    pub state: Status,
+    pub restarts: u32 = 0,
+    /// last finished process in current run; 0=none exited
+    pub exit_code: i32 = 0,
+    /// ""=none
+    pub error: str = "",
+    pub dependencies: std.Vec<ServiceDepInfo> = [],
+    /// active jobs
+    pub jobs: std.Vec<JobInfo> = [],
+    /// ?=older supervisor
+    pub wanted: std.Option<ServiceWantedStatus> = .None,
+    /// ""=untracked
+    pub source_tag: std.Option<str> = .None,
+    /// earliest job; "" unless stamped
+    pub build_sha: std.Option<str> = .None,
+    pub build_state: std.Option<BuildIdentityState> = .None,
+    /// per running job, start order
+    pub job_builds: std.Option<std.Vec<JobBuildIdentity>> = .None,
+    /// last probe error; ""=none; ?=older supervisor
+    pub probe_error: std.Option<str> = .None,
+    /// why the last start was refused, "waiting on X, Y"; ?=none
+    pub not_started: std.Option<str> = .None,
+}
+
+/// input of service_wait
+@derive(rpcbin.Wire, std.Json)
+pub struct ServiceWaitArgs {
+    /// service name
+    pub sid: str,
+    /// ms; 0=60000, max 300000
+    pub timeout_ms: u32 = 0,
 }
 
 /// ignore=unmanaged; spec=def-only
@@ -642,7 +792,26 @@ pub shareable service JobsCalls {
     fn job_info(sid: str) -> JobInfo fails { rpcbin.Fault }
     fn job_logs(req: JobLogsArgs) -> std.Vec<JobLogLine> fails { rpcbin.Fault }
     fn job_stop(sid: str) -> bool fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn service_list_full() -> std.Vec<Service> fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn service_get(sid: str) -> Service fails { rpcbin.Fault }
+    fn service_set(data: Service) -> str fails { rpcbin.Fault }
+    @rpcbin.Op(reads: true)
+    fn service_exists(sid: str) -> bool fails { rpcbin.Fault }
+    fn service_delete(sid: str) -> bool fails { rpcbin.Fault }
+    fn service_quick_submit(r#service: ServiceSpec) -> str fails { rpcbin.Fault }
+    fn service_start(sid: str) -> bool fails { rpcbin.Fault }
+    fn service_stop(sid: str) -> bool fails { rpcbin.Fault }
+    fn service_restart(sid: str) -> bool fails { rpcbin.Fault }
+    fn service_status(sid: str) -> ServiceStatus fails { rpcbin.Fault }
+    fn service_status_full(sid: str) -> ServiceStatusFull fails { rpcbin.Fault }
+    fn service_wait(req: ServiceWaitArgs) -> ServiceStatus fails { rpcbin.Fault }
+    fn service_is_running(sid: str) -> bool fails { rpcbin.Fault }
+    fn service_logs(req: LogsTailInput) -> std.Vec<str> fails { rpcbin.Fault }
+    fn run_quick_submit(spec: RunSpec) -> str fails { rpcbin.Fault }
+    fn run_status(sid: str) -> RunStatus fails { rpcbin.Fault }
 }
 
 /// What each call is known by at a service named `hero_proc`: a test holds ours against it.
-pub const IDS: [(str, str, str); 6] = [("system", "performance", "105caef27464d045"), ("ssh", "ssh_exec", "9d7a9a8807b173a8"), ("ssh", "ssh_copy", "8298a1d83f7ec884"), ("jobs", "job_info", "a6bf8ee1ee1b75f8"), ("jobs", "job_logs", "d5b61cf858972334"), ("jobs", "job_stop", "06c73a27c6223812")]
+pub const IDS: [(str, str, str); 22] = [("system", "performance", "105caef27464d045"), ("ssh", "ssh_exec", "9d7a9a8807b173a8"), ("ssh", "ssh_copy", "8298a1d83f7ec884"), ("jobs", "job_info", "a6bf8ee1ee1b75f8"), ("jobs", "job_logs", "d5b61cf858972334"), ("jobs", "job_stop", "06c73a27c6223812"), ("jobs", "service_list_full", "877a54e5c8868aab"), ("jobs", "service_get", "a224174150634375"), ("jobs", "service_set", "d5f558fa1b6e37c0"), ("jobs", "service_exists", "a8f154e7d1195e1f"), ("jobs", "service_delete", "6395a3024acffb05"), ("jobs", "service_quick_submit", "a4e34cc0a79f61e3"), ("jobs", "service_start", "a87a743615985aab"), ("jobs", "service_stop", "9ded5ba02b5a6528"), ("jobs", "service_restart", "7f3f3c9604614d49"), ("jobs", "service_status", "2d7681bc9d98961f"), ("jobs", "service_status_full", "2cd15fcfdf9d7114"), ("jobs", "service_wait", "4f736b8b4afa48ea"), ("jobs", "service_is_running", "2670223a50ab4e19"), ("jobs", "service_logs", "28fca07f4b268e6e"), ("jobs", "run_quick_submit", "594dc2fa37f240c7"), ("jobs", "run_status", "e561eaa0540561d5")]

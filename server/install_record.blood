@@ -1,0 +1,90 @@
+/// What was installed here of a repo: `install/records/<repo>.toml`. `lab` and the Rust service read and write the same files.
+namespace sal.install
+
+@derive(std.Json) pub struct RecordFile { pub name: str = "", pub kind: str = "", pub drop: str = "", pub sha256: str = "", pub path: str = "" }
+@derive(std.Json) pub struct Record { pub owner: str = "", pub repo: str = "", pub channel: str = "", pub platform: str = "", pub report: str = "", pub report_drop: str = "", pub commit: str = "", pub installed_at: str = "", pub files: Vec<RecordFile> = [] }
+pub fn Record.full(r: Record) -> str { "${r.owner}/${r.repo}" }
+/// The file of this name that was installed.
+pub fn Record.file(r: Record, name: str) -> Option<RecordFile> { for f in r.files { if f.name == name { return .Some(f.clone()) } }; .None }
+
+/// None: the text is no record.
+pub fn record_in(text: str) -> Option<Record> {
+    let v = toml.parse(text) catch { _ => return .None }
+    let r: Option<Record> = try std.json.decode<Record>(toml.encode_json(v, false))
+    r
+}
+
+pub fn record_text(r: Record) -> str {
+    let out = ""
+    for (k, v) in [("owner", r.owner.clone()), ("repo", r.repo.clone()), ("channel", r.channel.clone()), ("platform", r.platform.clone()), ("report", r.report.clone()), ("report_drop", r.report_drop.clone()), ("commit", r.commit.clone()), ("installed_at", r.installed_at.clone())] { out.push("$k = ${toml.format_toml_string(v)}\n") }
+    if r.files.is_empty() { out.push("files = []\n") }
+    for f in r.files { out.push("\n[[files]]\nname = ${toml.format_toml_string(f.name)}\nkind = ${toml.format_toml_string(f.kind)}\ndrop = ${toml.format_toml_string(f.drop)}\nsha256 = ${toml.format_toml_string(f.sha256)}\npath = ${toml.format_toml_string(f.path)}\n") }
+    out
+}
+
+priv fn records_dir() -> str needs { machine.Places } { "${machine.Places.all().var}/install/records" }
+priv fn record_path(repo: str) -> str needs { machine.Places } { "${records_dir()}/${bare(repo)}.toml" }
+priv fn record_at(path: str) -> Option<Record> needs { std.sys.Fs } { record_in(std.sys.Fs.read_text(path) catch { _ => return .None }) }
+
+pub fn record_of(repo: str) -> Option<Record> needs { machine.Places, std.sys.Fs } { record_at(record_path(repo)) }
+
+/// In the order of their names.
+pub fn all_records() -> Vec<Record> needs { machine.Places, std.sys.Fs } {
+    let dir = records_dir()
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir) ?? [] if e.name.ends_with(".toml")]
+    names.sort()
+    let out: Vec<Record> = []
+    for n in names { if record_at("$dir/$n") is .Some(r) { out.push(r) } }
+    out
+}
+
+/// The record of a repo, or of the one from which a program with this name came.
+pub fn record_for(name: str) -> Option<Record> needs { machine.Places, std.sys.Fs } {
+    let own = record_of(name)
+    if own is .Some(_) { return own }
+    for r in all_records() { if r.file(name) is .Some(_) { return .Some(r.clone()) } }
+    .None
+}
+
+/// In one step, so that nobody reads half of it.
+priv fn put_text(path: str, text: str) needs { machine.Disk, std.sys.Fs } fails { machine.Trouble } {
+    machine.make_dirs(std.path.parent(path) ?? "/")?
+    let new = "$path.new"
+    machine.save(new, std.bytes.of_str(text).view_of())?
+    std.sys.Fs.rename(new, path) catch { e => fail machine.of_io(path, e) }
+}
+pub fn Record.save(r: Record) needs { machine.Places, machine.Disk, std.sys.Fs } fails { machine.Trouble } { put_text(record_path(r.repo), record_text(r))? }
+
+/// The file is what was installed: nobody touched it since, or its bytes are the same.
+pub fn Record.is_intact(r: Record, f: RecordFile) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(f.path)) catch { _ => return false }
+    if f.kind != "bin" || f.sha256 == "" { return true }
+    let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(r.installed_at)
+    if at is .Some(t) && s.changed.ns <= t.ns { return true }
+    let b = std.sys.Fs.read(f.path) catch { _ => return false }
+    sha256_of(b.view_of()) == f.sha256
+}
+
+/// The build that ran before one that was only put in place: when the services start on the new one, this is the way back.
+priv fn staged_path(repo: str) -> str needs { machine.Places } { "${machine.Places.all().var}/lab/update/staged/${bare(repo)}.toml" }
+/// The first one stays: that is the build that still runs.
+priv fn stage(r: Record) needs { machine.Places, machine.Disk, std.sys.Fs } fails { machine.Trouble } { let p = staged_path(r.repo); if !machine.is_there(p) { put_text(p, record_text(r))? } }
+priv fn staged(repo: str) -> Option<Record> needs { machine.Places, std.sys.Fs } { record_at(staged_path(repo)) }
+priv fn unstage(repo: str) needs { machine.Places, std.sys.Fs } { drop_quietly(staged_path(repo)) }
+
+pub fn short(commit: str) -> str { commit[0..commit.floor_char_boundary(12)].clone() }
+
+/// One line for each move, in the file that `lab` writes too.
+pub struct MoveNote { pub repo: str, pub r#from: str, pub to: str, pub source: str }
+priv fn note_move(m: MoveNote, result: str) needs { machine.Report, machine.Places, machine.Disk, std.sys.Fs, std.sys.Clock } {
+    let line = "update ${m.repo} ${if m.r#from == "" { "-" } else { short(m.r#from) }} -> ${short(m.to)} (${m.source}): $result"
+    machine.Report.say(.Notice, "release", line)
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1000000000 * 1000000000 })
+    let dir = "${machine.Places.all().var}/lab"
+    try {
+        machine.make_dirs(dir)?
+        let fd = std.sys.Fs.open("$dir/update.log", .Append) catch { e => fail machine.of_io(dir, e) }
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("$now ${line.replace("\n", " ")}\n").view_of()) catch { e => fail machine.of_io(dir, e) }
+    } catch { t => machine.warn("release", "update.log: ${t.message}") }
+}

@@ -17,8 +17,13 @@ pub fn headers_in(text: str) -> Map<str, str> {
 }
 
 /// The body goes to `to`, which is made or written over.
-pub fn get(url: str, to: str, limit_s: u64) -> Got needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
-    let o = machine.run(machine.Spec { program: "curl", args: ["-sSL", "--proto", "=http,https", "--connect-timeout", "20", "--max-time", "$limit_s", "-D", "-", "-o", to.clone(), "-w", "\nx-status: %{http_code}\n", "--", url.clone()], timeout_ms: (limit_s + 30) * 1000, silent: true })?
+pub fn get(url: str, to: str, limit_s: u64) -> Got needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { get_with(url, to, limit_s, [])? }
+
+/// The headers go in through stdin: what is in the arguments of a program, everybody on the machine can read.
+pub fn get_with(url: str, to: str, limit_s: u64, more_headers: Vec<str>) -> Got needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let more = ""
+    for h in more_headers { more.push("header = \"${h.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")}\"\n") }
+    let o = machine.run(machine.Spec { program: "curl", args: ["-q", "-K", "-", "-sSL", "--proto", "=http,https", "--connect-timeout", "20", "--max-time", "$limit_s", "-D", "-", "-o", to.clone(), "-w", "\nx-status: %{http_code}\n", "--", url.clone()], stdin: .Some(std.bytes.of_str(more)), timeout_ms: (limit_s + 30) * 1000, silent: true })?
     if o.cancelled { fail machine.cancelled() }
     let headers = headers_in(o.stdout())
     if o.timed_out || o.code == .Some(28i32) { fail machine.trouble(.Timeout, "download did not finish within ${limit_s / 60} min") }
@@ -62,28 +67,47 @@ priv const BUILD_S: u64 = 600
 priv const ASK_EVERY_S: u64 = 10
 priv const SAY_EVERY_S: u64 = 60
 
-/// Asks until the farm has built it: 202 means that it is at work.
-pub fn from_farm(url: str, what: str, dir: str) -> Packed needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+/// A file of the farm: where it is, what we call it, and the drop of the one that we have, or "".
+pub struct FarmFile { pub url: str, pub what: str, pub have: str = "" }
+
+/// Asks until the farm has built it: 202 means that it is at work. With `have`, the name of the file that we have, a 304 says
+/// that it is that one.
+pub fn ask_until_built(w: FarmFile, part: str) -> Got needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
     let begun = std.sys.Clock.now() / 1000000000
     let next_word: u64 = 0
-    let part = "$dir/.download.${std.sys.Clock.now()}"
-    defer drop_quietly(part)
-    let answer = get(url, part, 900)?
+    let more: Vec<str> = if w.have == "" { [] } else { ["if-none-match: \"${w.have}\""] }
+    let answer = get_with(w.url, part, 900, more)?
     while answer.status == 202 {
         let flow = answer.headers.lookup("x-hero-flow") ?? "unknown"
         let waited = std.sys.Clock.now() / 1000000000 - begun
-        if waited >= BUILD_S { fail unreachable("the build farm did not finish building $what (flow $flow) within ${waited}s") }
-        if waited >= next_word { machine.info("release", "the build farm is building $what (flow $flow), waiting... (${waited}s)"); next_word = waited + SAY_EVERY_S }
+        if waited >= BUILD_S { fail machine.trouble(.Timeout, "the build farm did not finish building ${w.what} (flow $flow) within ${waited}s") }
+        if waited >= next_word { machine.info("release", "the build farm is building ${w.what} (flow $flow), waiting... (${waited}s)"); next_word = waited + SAY_EVERY_S }
         let until = std.num.min(waited + ASK_EVERY_S, BUILD_S)
         while std.sys.Clock.now() / 1000000000 - begun < until { machine.go_on()?; std.sys.Clock.sleep(std.time.millis(250)) }
-        answer = get(url, part, 900)?
+        answer = get_with(w.url, part, 900, more)?
     }
+    if answer.status != 200 && !(answer.status == 304 && w.have != "") {
+        let body = std.sys.Fs.read(part) ?? []
+        fail machine.trouble(if answer.status == 404 || answer.status == 422 || answer.status == 400 { .NotFound } else { .DependencyUnavailable }, "HTTP ${answer.status}: ${machine.cut(std.text.from_utf8_lossy(body.view_of()).trim(), 200)}")
+    }
+    answer
+}
+
+pub fn from_farm(url: str, what: str, dir: str) -> Packed needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let part = "$dir/.download.${std.sys.Clock.now()}"
+    defer drop_quietly(part)
+    let answer = ask_until_built(FarmFile { url: url.clone(), what: what.clone() }, part)?
     let body = std.sys.Fs.read(part) catch { e => fail machine.of_io(part, e) }
-    if answer.status != 200 { fail machine.trouble(if answer.status == 404 || answer.status == 422 || answer.status == 400 { .NotFound } else { .DependencyUnavailable }, "HTTP ${answer.status}: ${machine.cut(std.text.from_utf8_lossy(body.view_of()).trim(), 200)}") }
-    let drop = (answer.headers.lookup("x-hero-drop") ?? "").lower()
-    if drop.len() != 48 { fail unreachable("the answer names no drop id (x-hero-drop)") }
+    let drop = drop_named(answer)?
     let packing = answer.headers.lookup("x-hero-packing") ?? ""
     if packing != "zstd" { fail unreachable("the farm's file is not packed as zstd (x-hero-packing: ${std.json.encode(packing)})") }
     if drop_id(body) != drop { fail unreachable("the bytes hash to ${drop_id(body)}, the farm names drop $drop") }
     Packed { drop, commit: answer.headers.lookup("x-hero-commit") ?? "", bytes: body }
+}
+
+/// Which file the farm says that it gives.
+pub fn drop_named(g: Got) -> str fails { machine.Trouble } {
+    let drop = (g.headers.lookup("x-hero-drop") ?? "").lower()
+    if !is_drop(drop) { fail unreachable("the answer names no drop id (x-hero-drop)") }
+    drop
 }
