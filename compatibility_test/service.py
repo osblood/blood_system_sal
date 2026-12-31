@@ -10,6 +10,7 @@ bad = 0
 
 # What we do in another way on purpose. More of each is in the manual, "Blood and Rust".
 KNOWN = {
+    "engine: deploy to a wrong host": "the hint names the supervisor hproc, as it is called now",
     "run: input": "Rust adds a line end that the program did not write; ours gives the bytes as they came",
     "run: input as base64": "the same line end",
     "run: wrong base64": "ours does not name the place of the wrong character",
