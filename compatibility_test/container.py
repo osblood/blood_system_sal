@@ -90,7 +90,7 @@ def networks(service):
         seen = [v for v in call(service, "container", "network_list", {"target": {}}) if v["name"] == me]
     finally:
         gone = call(service, "container", "network_remove", {"req": {"name": me}})
-    return re.sub(r"\d+\.\d+/(16|24)", r"<net>/\1", json.dumps(tidy([made, seen, gone, call(service, "container", "network_remove", {"req": {"name": me}})], service)))
+    return re.sub(r"\d+\.\d+\.\d+\.\d+/(16|24)", r"<net>/\1", json.dumps(tidy([made, seen, gone, call(service, "container", "network_remove", {"req": {"name": me}})], service)))
 
 
 def images(service):
