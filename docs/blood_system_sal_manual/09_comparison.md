@@ -20,7 +20,7 @@ State of 31 December 2026.
 | `install` | 47 | 0 | tools, builds of the farm, refusals |
 | `user` | 44 | 0 | what is there, repairs that are not done, refusals |
 | `btrfs` | 38 | 0 | what is there, refusals |
-| `container` | 61 | 0 | containers, images, volumes, networks, files, clones, on Podman |
+| `container` | 61 | 0 | containers, images, volumes, networks, files, clones, on Podman and on Docker |
 | `git` | 720 | 0 | each on its own copy of a repository, which is compared too |
 | `guest`, `build`, solutions, and the rest | 51 | 0 | what is there, and refusals |
 
@@ -60,7 +60,7 @@ An image was also sent to a registry and fetched again, once, by hand.
 - guests; `prune` of containers and images
 - `system_free` on real folders, and the parts of the benchmark for disk and network
 - `git` with a remote over https or ssh that really answers: only remotes on the same disk were used
-- Docker as the engine: only Podman was there
+- on Docker: solutions and releases. The 61 container cases of the comparison ran there too, with Docker 29, and were the same
 
 ## On macOS
 
