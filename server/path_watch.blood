@@ -59,7 +59,8 @@ priv fn serve() needs { sal.engine.Engine, sal.engine.Audience, rpcbin.Live, mac
     let mine: Option<WatchAsk> = .None
     sal.engine.Engine.watched() { mut w => mine = try w.asks.pop() }
     let .Some(a) = mine else { return }
-    serve_one(a) catch { e => sal.engine.tell(.Warning, "sal.path", "cannot watch ${a.path}: ${e.kind}", []) }
+    // The files of the system itself: a layer over them, such as mac_proc.Proc, cannot give on what a watch needs (ENOSYS).
+    provide { std.sys.SystemFs } { serve_one(a)? } catch { e => sal.engine.tell(.Warning, "sal.path", "cannot watch ${a.path}: ${e.kind}", []) }
     sal.engine.Engine.watched() { mut w => w.watches -= 1 }
 }
 
