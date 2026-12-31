@@ -1,6 +1,6 @@
 # How it works
 
-**One program: a server on one socket, with a library below it that knows the machine and nothing of a service.**
+**One app: a server on one socket, with a library below it that knows the machine and nothing of a service.**
 
 ```text
 server/                 the program hsal

@@ -9,10 +9,10 @@
 | `hsal --status` | does it run? Exit code 0: yes, 3: no |
 | `hsal --health` | asks the running service |
 | `hsal --logs -n 200 -f` | its last lines, and what follows |
-| `hsal --list` | all that runs of this program |
+| `hsal --list` | all that runs of this app |
 | `hsal --register` | tells hero_proc how to run it, and starts nothing |
 | `hsal --delete` | takes it out of hero_proc; its data stays |
-| `hsal --version`, `--info`, `--meta` | who it is, and what is in the program |
+| `hsal --version`, `--info`, `--meta` | who it is, and what is in the app |
 | `hnav --app services/hero_system_sal/happs/system_sal` | opens the native System Navigator UI (`--light` for light theme) |
 
 `--status`, `--list`, `--health`, `--version` and `--info` also take `--json`. A wrong command ends with 2.

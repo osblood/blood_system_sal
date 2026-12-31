@@ -6,7 +6,7 @@ The whole text is in `LICENSE`. You may use, change and sell it, also in a produ
 
 ## What comes from others
 
-Blood System SAL has no code of others in its own folders. In the program that you build are also the standard library of Blood and its packages `sql`, `sql.sqlite`, `bsqlite`, `brotli`, `git.config`, `regex`, `tar`, `toml`, `walk` and `watch`. They are under the MIT License, copyright 2026 Anomaly. Parts of those come from others again: `THIRD_PARTY.md` names them.
+Blood System SAL has no code of others in its own folders. In the app that you build are also the standard library of Blood and its packages `sql`, `sql.sqlite`, `bsqlite`, `brotli`, `git.config`, `regex`, `tar`, `toml`, `walk` and `watch`. They are under the MIT License, copyright 2026 Anomaly. Parts of those come from others again: `THIRD_PARTY.md` names them.
 
 `curl`, `git`, `ip`, `ssh` and the other [tools](02_first_start.md) are programs of your system. They are called, and are not in this one.
 

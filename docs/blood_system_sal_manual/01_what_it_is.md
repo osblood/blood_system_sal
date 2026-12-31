@@ -52,7 +52,7 @@ All 333 RPC methods span 17 operational domains plus `shared` common types (18 O
 | `system` | 14 | what the machine is, how it is doing, what fills its disk, how fast it is |
 | `package` | 12 | the package manager of the system: apt, apk, pacman, brew; here or over ssh |
 | `user` | 17 | accounts, and those in which a Hero lives |
-| `install` | 17 | build tools, and Hero programs that are built already |
+| `install` | 17 | build tools, and Hero apps that are built already |
 | `git` | 98 | a whole git client as methods |
 | `build` | 6 | build a repo, and fetch what came out |
 | `container` | 69 | containers, images, volumes, networks, engines elsewhere, solutions |
