@@ -35,6 +35,7 @@ Some methods change a whole machine, or replace programs that run. Those ran in 
 | `release_install`, `release_update`, `release_update_all`, `release_remove`: also a build that does not start, and the way back | `lab test --hflow --scenario releases` |
 | packages: index, install, update, remove, on Ubuntu | `lab test --hflow --scenario machine` |
 | accounts: prepare the machine, make, limits, repair, reset, delete | the same |
+| taking the name `hero_system_sal` on a Hero without the Rust app | the same |
 | `build_run`: real builds of a small Rust repo | `integration_test/builds.py` |
 | `solution_build` and its stages, start, export, import, and a build that is stopped | `integration_test/solutions.py`, by hand: the first time takes ten minutes |
 | subvolumes and snapshots of btrfs | `integration_test/subvolumes.py`, on the disk of this Hero |
