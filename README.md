@@ -4,7 +4,7 @@
 
 ![Who calls it, and what it works on](docs/blood_system_sal_manual/svg/01_overview.svg)
 
-> **It runs beside the Rust `hero_system_sal`**, with a socket and data of its own. No Hero depends on it yet.
+> **Beside the Rust `hero_system_sal`, or in its place.** `make run` starts it as `blood_system_sal`, with a socket and data of its own. `make take-over` starts it as `hero_system_sal`; the Rust program and its files stay, and `make give-back` returns to them. Finished operations that Rust kept are not carried over.
 
 ## Why one wants it
 

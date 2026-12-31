@@ -3,6 +3,8 @@
 namespace sal
 
 pub const NAME: str = "blood_system_sal"
+/// The Rust service. A program file of this name takes its place: `make take-over`. What we store stays in the folder of NAME.
+priv const RUST: str = "hero_system_sal"
 pub const VERSION: str = "0.1.0"
 /// Whose schemas these are.
 pub const CONTRACT: str = "hero_system_sal"
@@ -169,7 +171,7 @@ priv fn serve(about: command_line.About) -> u8
 {
     let places = machine.read_places(NAME)
     let file = "${places.own}/$NAME.sqlite"
-    let server = rpcbin.Server { path: rpcbin.socket_of(NAME), router: rpcbin.router(), service: NAME.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(NAME), carried: about.carried.clone(), workers: WORKERS, reserve: 16, long: 32 }
+    let server = rpcbin.Server { path: rpcbin.socket_of(about.name), router: rpcbin.router(), service: about.name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(about.name), carried: about.carried.clone(), workers: WORKERS, reserve: 16, long: 32 }
     try {
         if !std.sys.Fs.exists(places.own)? { std.sys.Fs.make_dir_all(places.var)?; std.sys.Fs.create_dir_mode(places.own, 0o700)? }
         provide { sql.sqlite.Open(file, readers: 4), machine.Places.At(places) } {
@@ -187,6 +189,9 @@ pub fn main() -> u8 {
         let args = std.os.args()
         // All of services/NAME is in this program: see gen/carried.blood.
         let about = about("", provide { Inside } { carried() })
+        about.name = command_line.name_here(RUST, NAME)
+        if command_line.is_second(RUST, NAME, args) { return 2 }
+        if command_line.is_in_place_of(RUST) && args == ["--info"] { return command_line.say_lab_info(RUST, NAME, ABOUT, VERSION, COMMIT) }
         // First the standard commands: none of them opens the rows or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
         if args != ["--server"] { return command_line.wrong_command(about.name) }
