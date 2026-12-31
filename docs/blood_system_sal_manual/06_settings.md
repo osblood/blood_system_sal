@@ -8,8 +8,8 @@ In Hero Navigator (`hnav`), the **Config** workspace lists all 43 settings with 
 ![SAL Configuration view in hnav](img/06_config.png)
 
 ```bash
-hero_router call blood_system_sal config config_set '{"req":{"key":"cmd.default_timeout_ms","value":"900000","note":"slow builds"}}'
-hero_router call blood_system_sal config config_reset '{"key":"cmd.default_timeout_ms"}'
+hrouter call blood_system_sal config config_set '{"req":{"key":"cmd.default_timeout_ms","value":"900000","note":"slow builds"}}'
+hrouter call blood_system_sal config config_reset '{"key":"cmd.default_timeout_ms"}'
 ```
 
 | Setting | Default | Meaning |

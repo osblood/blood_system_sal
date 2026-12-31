@@ -1,0 +1,187 @@
+/// `hsal flow list|show|check|run`: the flows that this program carries. hero_reflex checks and runs them; it is asked
+/// through hero_router, as the Rust program does.
+namespace sal.flows
+
+pub const COMMANDS: str = """
+
+  flow list                     the flows in this program
+  flow show NAME                the text of one
+  flow check NAME|all           hero_reflex checks it
+  flow run NAME [KEY=VALUE ...] hero_reflex runs it; an interrupt cancels the run
+"""
+
+priv const LOOK_NS: u64 = 500000000
+
+/// A flow in this program.
+pub struct Flow { pub name: str, pub title: str = "", pub text: str = "" }
+
+pub struct Wrong { pub text: str }
+
+/// The value of `title = "..."` in a flow.otoml.
+priv fn title_in(text: str) -> str {
+    for l in text.lines() {
+        if !l.starts_with("title") { continue }
+        let parts = l.split("\"")
+        if parts.len() > 2 { return parts[1].clone() }
+    }
+    ""
+}
+
+/// The flows among the files of a service, by name.
+pub fn flows_in(files: Vec<rpcbin.MetaFile>) -> Vec<Flow> {
+    let out: Vec<Flow> = []
+    for f in files {
+        let p = f.path.split("/")
+        if p.len() != 5 || p[2] != "flows" || p[4] != "${p[3]}.hflow" { continue }
+        let flow = Flow { name: p[3].clone(), text: std.text.from_utf8_lossy(f.data.view_of()) }
+        for o in files { if o.path == "${p[0]}/${p[1]}/flows/${p[3]}/flow.otoml" { flow.title = title_in(std.text.from_utf8_lossy(o.data.view_of())) } }
+        out.push(flow)
+    }
+    out
+}
+
+priv fn one_of(all: Vec<Flow>, name: str) -> Flow fails { Wrong } {
+    for f in all { if f.name == name { return f.clone() } }
+    fail Wrong { text: "unknown flow '$name': see flow list" }
+}
+
+/// One value of an input: yes or no, a whole number, JSON in brackets, or else a text.
+priv fn value_of(key: str, raw: str) -> str fails { Wrong } {
+    if raw == "true" || raw == "false" { return raw.clone() }
+    let n: Option<i64> = try std.num.parse_i64(raw)
+    if n is .Some(x) { return "$x" }
+    if (raw.starts_with("[") && raw.ends_with("]")) || (raw.starts_with("{") && raw.ends_with("}")) {
+        let v = std.json.Value.parse(raw) catch { _ => fail Wrong { text: "invalid JSON value for input '$key'" } }
+        return std.json.encode(v)
+    }
+    std.json.encode(raw)
+}
+
+/// `key=value` words as a JSON object. The last of a key counts.
+pub fn inputs_of(words: Vec<str>) -> str fails { Wrong } {
+    let all: Map<str, str> = Map.new()
+    for w in words {
+        let at: Option<u64> = try w.find("=")
+        let .Some(i) = at else { fail Wrong { text: "invalid input '$w': expected key=value" } }
+        let key = w[0..i].trim().clone()
+        if key == "" { fail Wrong { text: "invalid input '$w': empty key" } }
+        all.insert(key.clone(), value_of(key, w[i + 1..w.len()].clone())?)
+    }
+    "{${std.text.join(["${std.json.encode(k)}:$v" for (k, v) in all.entries()], ",")}}"
+}
+
+/// A method of the hero_reflex of this Hero.
+priv fn ask(domain: str, method: str, params: str) -> std.json.Value needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Wrong } {
+    let c = sal.container.Conn { socket: "${machine.Places.all().sockets}/local/hero_router/rpc.sock", until: sal.container.clock_ms() + 120000 }
+    let what = "hero_reflex $domain.$method"
+    let a = c.collect("POST", "/local/hero_reflex/api/$domain/rpc", [("Content-Type", "application/json")], .Json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}")) catch { t => fail Wrong { text: "hero_router is not reachable: ${t.message}\nhint: a flow runs in hero_reflex, which hero_router gives access to. Are both running?" } }
+    let v = std.json.Value.parse_bytes(a.body.view_of()) catch { _ => fail Wrong { text: "$what: HTTP ${a.status} without JSON\nhint: is hero_reflex running?" } }
+    if sal.container.find(v, "error") is .Some(e) { fail Wrong { text: "$what failed: ${sal.container.text(e, "message")}" } }
+    let .Some(r) = sal.container.find(v, "result") else { fail Wrong { text: "$what: an answer without a result" } }
+    r.to_owned()
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+/// The words of a list of texts in an answer.
+priv fn texts(v: std.json.Value, name: str) -> str {
+    let out: Vec<str> = []
+    if sal.container.find(v, name) is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(x) { out.push((x.as_str() ?? "").clone()) } } }
+    std.text.join(out, "; ")
+}
+
+/// What is said of a flow that was checked. The first line goes to the output, the others are findings.
+pub fn verdict(name: str, r: std.json.Value) -> (bool, Vec<str>) {
+    let good = sal.container.yes(r, "valid") ?? false
+    let lines: Vec<str> = []
+    if sal.container.find(r, "diagnostics") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(d) = all.at_view(i) else { continue }
+            lines.push("  [${sal.container.text(d, "severity")}] L${sal.container.number(d, "line")}:${sal.container.number(d, "column")} ${sal.container.text(d, "code")}: ${sal.container.text(d, "message")}")
+        }
+    }
+    let head = if good && lines.is_empty() { "ok    $name" } else { "${if good { "warn" } else { "FAIL" }}  $name (${lines.len()} diagnostic(s))" }
+    let out: Vec<str> = [head]
+    for l in lines { out.push(l.clone()) }
+    (good, out)
+}
+
+priv fn check(flows: Vec<Flow>) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    let all_good = true
+    for f in flows {
+        let (good, lines) = verdict(f.name, ask("check", "check_document", "{\"req\":{\"format\":\"hflow\",\"content\":${std.json.encode(f.text)},\"save\":false,\"store\":false}}")?)
+        say(lines[0])
+        for i in 1..lines.len() { std.sys.Stdio.eprintln(lines[i]) }
+        if !good { all_good = false }
+    }
+    all_good
+}
+
+priv fn run(f: Flow, words: Vec<str>, watch: std.sys.SignalWatcher) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { Wrong } {
+    let head = "[flow ${f.name}]"
+    let inputs = inputs_of(words)?
+    let kept = ask("define", "flow_import", "{\"req\":{\"format\":\"hflow\",\"content\":${std.json.encode(f.text)},\"overwrite\":true,\"note\":\"imported by hero_system_sal CLI\"}}")?
+    let sid = sal.container.text(kept, "flow_sid")
+    if sid == "" { fail Wrong { text: "hero_reflex did not take the flow: ${texts(kept, "errors")}" } }
+    let begun = ask("run", "run_flow", "{\"req\":{\"flow_sid\":${std.json.encode(sid)},\"inputs\":${std.json.encode(inputs)},\"label\":${std.json.encode("hero_system_sal:${f.name}")}}}")?
+    let id = sal.container.text(begun, "run_sid")
+    if id == "" { fail Wrong { text: "the run did not start: ${texts(begun, "errors")}" } }
+    say("$head run $id started via hero_reflex")
+    while true {
+        let r = ask("run", "run_get", "{\"sid\":${std.json.encode(id)}}")?
+        let state = sal.container.text(r, "status")
+        if state == "succeeded" {
+            say("$head succeeded")
+            if sal.container.find(r, "outputs") is .Some(o) { say(sal.container.pretty(o.to_owned())) }
+            return true
+        }
+        if state == "failed" || state == "cancelled" {
+            std.sys.Stdio.eprintln("$head $state")
+            if sal.container.find(r, "error") is .Some(e) { std.sys.Stdio.eprintln(sal.container.pretty(e.to_owned())) }
+            return false
+        }
+        let told: bool = try { std.sys.Signals.wait(watch, .Some(LOOK_NS))? is .Some(_) } catch { _ => true }
+        if told {
+            std.sys.Stdio.eprintln("$head interrupted: cancelling run $id")
+            let _ = ask("run", "run_cancel", "{\"run_sid\":${std.json.encode(id)}}") catch { Wrong { text } => { std.sys.Stdio.eprintln("$head run $id was not cancelled: $text"); .Null } }
+            return false
+        }
+    }
+    false
+}
+
+priv fn show_list(all: Vec<Flow>) needs { std.sys.Stdio } {
+    let wide: u64 = 0
+    for f in all { wide = std.num.max(wide, f.name.len()) }
+    for f in all {
+        let gap = ""
+        for _ in f.name.len()..wide + 2 { gap.push(" ") }
+        say("  ${f.name}$gap${f.title}")
+    }
+}
+
+/// `args`: from the word `flow` on. Nothing when these are no words of ours.
+pub fn command(args: Vec<str>, carried: rpcbin.Carried) -> Option<u8> needs { machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
+    if args.len() < 2 { return .None }
+    let word = args[1].clone()
+    let fits = match word { "list" => args.len() == 2, "show" | "check" => args.len() == 3, "run" => args.len() >= 3, _ => false }
+    if !fits { return .None }
+    let all = flows_in(rpcbin.unpack_meta(carried.files, carried.hash) catch { rpcbin.BadMeta { what } => { std.sys.Stdio.eprintln("hsal: $what"); return .Some(1) } })
+    let good = provide { machine.Report.Quiet } {
+        try {
+            match word {
+                "list" => { show_list(all); true },
+                "show" => { std.sys.Stdio.write_out(one_of(all, args[2])?.text) ?? (); true },
+                "check" => { let which: Vec<Flow> = if args[2] == "all" { all.clone() } else { [one_of(all, args[2])?] }; check(which)? },
+                _ => {
+                    let f = one_of(all, args[2])?
+                    let watch = rpcbin.stop_signals() catch { e => fail Wrong { text: "$e" } }
+                    let went = try run(f, args.slice(3, args.len()), watch)
+                    std.sys.Signals.close(move watch) ?? ()
+                    went?
+                },
+            }
+        } catch { Wrong { text } => { std.sys.Stdio.eprintln("hsal: $text"); false } }
+    }
+    .Some(if good { 0 } else { 1 })
+}

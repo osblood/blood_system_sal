@@ -1,10 +1,13 @@
-# hsal installs and removes packages in one box, and makes, changes and removes an account in the other.
-flow blood_system_sal_e2e_machine_run "Packages and accounts"
+# hsal installs and removes packages in one box, and makes, changes and removes an account in another. In the third it
+# takes the name hero_system_sal, on a Hero that has no Rust program.
+flow blood_system_sal_e2e_machine_run "Packages, accounts and the old name"
 
-fn script(part: string) -> string = 'for _ in $(seq 100); do hero_proc system ping >/dev/null 2>&1 && break; sleep 0.1; done; hero_proc -q service add hero_router; hero_proc -q service add-job hero_router hero_router --exec "exec /opt/hero/bin/hero_router --server" --restart always; hero_proc -q service start hero_router; for _ in $(seq 100); do [ -S $HOME/hero/var/sockets/local/hero_router/rpc.sock ] && break; sleep 0.1; done; hsal --start; python3 /opt/hero/bin/box.py ' + part
+fn script(part: string) -> string = 'for _ in $(seq 100); do hproc system ping >/dev/null 2>&1 && break; sleep 0.1; done; hproc -q service add hrouter; hproc -q service add-job hrouter hrouter --exec "exec /opt/hero/bin/hrouter --server" --restart always; hproc -q service start hrouter; for _ in $(seq 100); do [ -S $HOME/hero/var/sockets/local/hero_router/rpc.sock ] && break; sleep 0.1; done; hsal --start; python3 /opt/hero/bin/box.py ' + part
 
 one = blood_system_sal_e2e_sh(box='test_blood_system_sal_packages', user='root', script=script('packages'))
 two = blood_system_sal_e2e_sh(box='test_blood_system_sal_accounts', user='root', script=script('accounts'))
+three = blood_system_sal_e2e_sh(box='test_blood_system_sal_old_name', user='root', script=script('old_name'))
 
 output packages = one.stdout
 output accounts = two.stdout
+output old_name = three.stdout

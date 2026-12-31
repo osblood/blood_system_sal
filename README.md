@@ -20,7 +20,7 @@ Linux or macOS, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib)
 ```bash
 make setup          # installs Blood 0.0.28 and the libraries, when they are missing
 make run            # builds it, installs ~/hero/bin/hsal and starts it
-hero_router call blood_system_sal system system_stats '{}'
+hrouter call blood_system_sal system system_stats '{}'
 ```
 
 ## The commands one needs most

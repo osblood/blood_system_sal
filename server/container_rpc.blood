@@ -21,6 +21,6 @@ pub fn ask_service(to: Method, params: str) -> std.json.Value needs { machine.Re
     r.to_owned()
 }
 
-pub fn no_proc(n: NoAnswer) -> machine.Trouble { machine.trouble(.DependencyUnavailable, "hero_proc: ${n.text}").hinted("is hero_proc running? hero_proc system ping") }
+pub fn no_proc(n: NoAnswer) -> machine.Trouble { machine.trouble(.DependencyUnavailable, "hero_proc: ${n.text}").hinted("is hero_proc running? hproc system ping") }
 
 pub fn ask_proc(domain: str, method: str, params: str) -> std.json.Value needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { ask_service(Method { service: "hero_proc", domain: domain.clone(), name: method.clone() }, params) catch { n => fail no_proc(n) } }

@@ -4,4 +4,4 @@ tag = "1"
 network = "test_blood_system_sal_net"
 script_file = "/home/builder/hero/code/blood_system_sal/integration_tests/e2e/releases/box.py"
 # Programs of this machine that go into the box: name=whole path.
-programs = ["hero_proc=/home/builder/hero/bin/hero_proc", "hero_router=/home/builder/hero/bin/hero_router", "hrouter=/home/builder/hero/code/blood_router/target/hrouter", "hsal=/home/builder/hero/code/blood_system_sal/target/hsal"]
+programs = ["hproc=/home/builder/hero/bin/hproc", "hrouter=/home/builder/hero/bin/hrouter", "hsal=/home/builder/hero/code/blood_system_sal/target/hsal"]

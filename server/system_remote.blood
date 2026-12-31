@@ -74,11 +74,11 @@ pub fn Ran.why(r: Ran) -> str {
 priv const REFUSALS: Vec<str> = ["host key verification failed", "remote host identification has changed", "permission denied (publickey", "permission denied (password", "authentication failed", "too many authentication failures", "ssh authentication as", "changed: recorded"]
 pub fn is_refusal(text: str) -> bool { let t = text.lower(); for r in REFUSALS { if t.contains(r) { return true } }; false }
 
-priv const CHECK_KEY: str = "check the host key (hero_proc ssh known hosts) and that the key is authorised on the host"
+priv const CHECK_KEY: str = "check the host key (hproc ssh known hosts) and that the key is authorised on the host"
 
 pub fn proc_trouble(f: rpcbin.Fault) -> machine.Trouble {
     let m = "hero_proc: ${f.text}"
-    if is_refusal(m) { machine.trouble(.Forbidden, m).hinted(CHECK_KEY) } else { machine.trouble(.DependencyUnavailable, m).hinted("is hero_proc running? hero_proc system ping") }
+    if is_refusal(m) { machine.trouble(.Forbidden, m).hinted(CHECK_KEY) } else { machine.trouble(.DependencyUnavailable, m).hinted("is hero_proc running? hproc system ping") }
 }
 
 /// Until a job of hero_proc is over. Who cancels the work here, and the time limit, stop the job too.
@@ -127,7 +127,7 @@ pub fn run_there(r: Remote, name: str, script: str, limit_s: u64, tell: bool) ->
         let why = if ran.ok { "" } else { never_opened(ran, job.error) }
         if why != "" {
             let text = "ssh ${r.addr.shown()}: $why"
-            fail if is_refusal(why) { machine.trouble(.Forbidden, text).hinted(CHECK_KEY) } else { machine.trouble(.DependencyUnavailable, text).hinted("is the host up and its SSH port open? hero_proc ssh test") }
+            fail if is_refusal(why) { machine.trouble(.Forbidden, text).hinted(CHECK_KEY) } else { machine.trouble(.DependencyUnavailable, text).hinted("is the host up and its SSH port open? hproc ssh test") }
         }
         if tell { for l in ran.out { machine.Report.output(.Stdout, "ssh", l) }; for l in ran.err { machine.Report.output(.Stderr, "ssh", l) } }
         ran
@@ -146,7 +146,7 @@ pub fn send_file(r: Remote, name: str, file: str, to: str, limit_s: u64) needs {
         for l in out { if l.trim() != "" { last = l.trim().clone() } }
         for l in err { if l.trim() != "" { last = l.trim().clone() } }
         let why = if last == "" { job.error.clone() } else if job.error == "" { last } else { "${job.error}: $last" }
-        fail machine.trouble(if is_refusal(why) { .Forbidden } else { .DependencyUnavailable }, "upload $file to ${r.addr.shown()}:$to failed: $why").hinted("hero_proc job logs of the ssh_copy job say more")
+        fail machine.trouble(if is_refusal(why) { .Forbidden } else { .DependencyUnavailable }, "upload $file to ${r.addr.shown()}:$to failed: $why").hinted("hproc job logs of the ssh_copy job say more")
     }
 }
 

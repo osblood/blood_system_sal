@@ -188,12 +188,16 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let args = std.os.args()
         // All of services/NAME is in this program: see gen/carried.blood.
-        let about = about(OWN_COMMANDS, provide { Inside } { carried() })
+        let about = about("${sal.flows.COMMANDS}$OWN_COMMANDS", provide { Inside } { carried() })
         about.name = command_line.name_here(RUST, NAME)
         if command_line.is_second(RUST, NAME, args) { return 2 }
         if command_line.is_in_place_of(RUST) && args == ["--info"] { return command_line.say_lab_info(RUST, NAME, ABOUT, VERSION, COMMIT) }
         // First the standard commands: none of them opens the rows or makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
+        if args[0] == "flow" {
+            let done = provide { std.sys.Signals.Live, machine.Places.At(machine.read_places(NAME)) } { sal.flows.command(args, about.carried) }
+            return done ?? command_line.wrong_command(about.name)
+        }
         if args != ["--server"] { return provide { std.sys.Signals.Live } { own_command(about.name, args) } }
         provide { std.sys.Signals.Live, machine.DiskSys, machine.VolumeSys } { provide { machine.Disk.Real } { serve(about) } }
     } }

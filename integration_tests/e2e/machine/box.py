@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What changes a whole machine, in a box where we are root: packages and accounts. Runs only in a box."""
+"""What changes a whole machine, in a box where we are root: packages, accounts and the name of the service. Runs only in a box."""
 import json, os, pathlib, pwd, subprocess, sys, time
 
 HOME = pathlib.Path.home()
@@ -109,7 +109,28 @@ def accounts():
     ok("root is never taken away", isinstance(r, dict) and "error" in r and sh("id root")[0] == 0, r)
 
 
-PARTS = {"packages": packages, "accounts": accounts}
+def old_name():
+    """The steps of `make swap` on a Hero without a Rust hero_system_sal."""
+    ok("first under its own name", isinstance(call("system", "system_info", {}), dict) and "error" not in call("system", "system_info", {}))
+    ok("and not under the old one", "error" in call("system", "system_info", {}, "hero_system_sal"))
+    ok("it goes out", sh("hsal --stop && hsal --delete")[0] == 0)
+    (VAR / "blood_system_sal/in_place").touch()
+    for word in ("--start", "--restart"):
+        c, said = sh("hsal " + word)
+        ok("hsal " + word, c == 0, said)
+        for _ in range(50):
+            r = call("system", "system_info", {}, "hero_system_sal")
+            if "error" not in r: break
+            time.sleep(0.2)
+        ok("it answers as hero_system_sal", "error" not in r, r)
+    ok("not under its own name any more", "error" in call("system", "system_info", {}))
+    ok("its socket has the old name", (VAR / "sockets/local/hero_system_sal/rpc_bin.sock").is_socket() and not (VAR / "sockets/local/blood_system_sal/rpc_bin.sock").exists())
+    ok("hero_proc knows it as hsal, once", sh("hproc service list | grep -c hsal")[1] == "1" and "hero_system_sal" not in sh("hproc service list")[1], sh("hproc service list"))
+    ok("status and health", sh("hsal --status")[0] == 0 and sh("hsal --health")[0] == 0, sh("hsal --health"))
+    ok("the flows are listed", "system_health_and_cleanup" in sh("hsal flow list")[1])
+
+
+PARTS = {"packages": packages, "accounts": accounts, "old_name": old_name}
 for name in sys.argv[1:] or PARTS:
     PARTS[name]()
 print("all good" if not bad else f"{bad} WRONG")

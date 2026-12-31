@@ -1,7 +1,7 @@
 # hsal installs, moves, goes back and removes in each box. Each part has a box of its own, so they run at the same time.
 flow blood_system_sal_e2e_releases_run "Releases"
 
-fn script(part: string) -> string = 'for _ in $(seq 100); do hero_proc system ping >/dev/null 2>&1 && break; sleep 0.1; done; hero_proc -q service add hero_router; hero_proc -q service add-job hero_router hero_router --exec "exec /opt/hero/bin/hero_router --server" --restart always; hero_proc -q service start hero_router; for _ in $(seq 100); do [ -S $HOME/hero/var/sockets/local/hero_router/rpc.sock ] && break; sleep 0.1; done; hsal --start; python3 /opt/hero/bin/box.py ' + part
+fn script(part: string) -> string = 'for _ in $(seq 100); do hproc system ping >/dev/null 2>&1 && break; sleep 0.1; done; hproc -q service add hrouter; hproc -q service add-job hrouter hrouter --exec "exec /opt/hero/bin/hrouter --server" --restart always; hproc -q service start hrouter; for _ in $(seq 100); do [ -S $HOME/hero/var/sockets/local/hero_router/rpc.sock ] && break; sleep 0.1; done; hsal --start; python3 /opt/hero/bin/box.py ' + part
 
 one = blood_system_sal_e2e_sh(box='test_blood_system_sal_single', script=script('single'))
 two = blood_system_sal_e2e_sh(box='test_blood_system_sal_group', script=script('group'))

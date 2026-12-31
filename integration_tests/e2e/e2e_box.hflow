@@ -15,7 +15,7 @@ input user: string = 'hero'
 input home: string = '/home/hero'
 input privileged: bool = false
 
-started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, network=network, pull=false, init=true, user=user, workdir=home, privileged=privileged, cpus=cpus, memory_bytes=4294967296u, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': home, 'USER': user}, labels={'test': 'blood_system_sal'}, cmd=['taskset', '-c', processors, 'hero_proc', '--server'], mounts=programs.map(p, {'source': p.substring(p.indexOf('=') + 1), 'target': '/opt/hero/bin/' + p.substring(0, p.indexOf('=')), 'read_only': true})}})
+started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, network=network, pull=false, init=true, user=user, workdir=home, privileged=privileged, cpus=cpus, memory_bytes=4294967296u, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': home, 'USER': user}, labels={'test': 'blood_system_sal'}, cmd=['taskset', '-c', processors, 'hproc', '--server'], mounts=programs.map(p, {'source': p.substring(p.indexOf('=') + 1), 'target': '/opt/hero/bin/' + p.substring(0, p.indexOf('=')), 'read_only': true})}})
     label "Start the container"
     no retry
 

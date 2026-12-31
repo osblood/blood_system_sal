@@ -55,20 +55,20 @@ The service speaks binary RPC on `rpc_bin.sock`. `hero_router call` translates J
 
 ```bash
 # Host telemetry & mounted disks
-hero_router call blood_system_sal system system_stats '{}'
-hero_router call blood_system_sal system system_disks '{}'
+hrouter call blood_system_sal system system_stats '{}'
+hrouter call blood_system_sal system system_disks '{}'
 
 # Path metadata (with symlink resolution & policy enforcement)
-hero_router call blood_system_sal path path_stat '{"req":{"path":"~/hero","follow_symlinks":true}}'
+hrouter call blood_system_sal path path_stat '{"req":{"path":"~/hero","follow_symlinks":true}}'
 
 # Detected OS package manager (apt, apk, pacman, or brew)
-hero_router call blood_system_sal package package_manager '{}'
+hrouter call blood_system_sal package package_manager '{}'
 
 # Active container engine socket forwards (use container_list once Docker/Podman is running)
-hero_router call blood_system_sal container engine_forward_list '{}'
+hrouter call blood_system_sal container engine_forward_list '{}'
 
 # Git repository status (branch, ahead/behind, modified & untracked paths)
-hero_router call blood_system_sal git status "{\"input\":{\"at\":{\"path\":\"$HOME/hero/code/blood_system_sal\"}}}"
+hrouter call blood_system_sal git status "{\"input\":{\"at\":{\"path\":\"$HOME/hero/code/blood_system_sal\"}}}"
 ```
 
 Every answer is structured JSON. Policy or validation refusals return a deterministic error code and explanation:
@@ -82,13 +82,13 @@ error -32003: /etc is outside the allowed roots
 Long-running work returns an operation id immediately. Passing `op.wait_ms` waits up to that duration before replying:
 
 ```bash
-hero_router call blood_system_sal cmd cmd_exec '{"req":{"program":"uname","args":["-a"],"op":{"wait_ms":5000}}}'
+hrouter call blood_system_sal cmd cmd_exec '{"req":{"program":"uname","args":["-a"],"op":{"wait_ms":5000}}}'
 ```
 
 Then fetch the typed outcome with the matching `_result` method (or inspect its live log in the **Operations** tab of `hnav`):
 
 ```bash
-hero_router call blood_system_sal cmd cmd_exec_result '{"op_id":"op_..."}'
+hrouter call blood_system_sal cmd cmd_exec_result '{"op_id":"op_..."}'
 ```
 
 ## Tools that it calls

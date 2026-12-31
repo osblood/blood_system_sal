@@ -235,7 +235,7 @@ elif command -v rc-update >/dev/null 2>&1; then
   else
     $SUDO rc-update add docker default; $SUDO service docker start
   fi
-elif HP=$(command -v hero_proc 2>/dev/null || ls "$HOME/hero/bin/hero_proc" /hero/bin/hero_proc 2>/dev/null | head -1) && [ -n "$HP" ]; then
+elif HP=$(command -v hproc 2>/dev/null || command -v hero_proc 2>/dev/null || ls "$HOME/hero/bin/hproc" "$HOME/hero/bin/hero_proc" /hero/bin/hproc /hero/bin/hero_proc 2>/dev/null | head -1) && [ -n "$HP" ]; then
   # A Hero box with no init system (hero_os: busybox init, hero_proc supervises
   # everything): the engine's daemon becomes a hero_proc service, kept running.
   if [ "$WANT" = podman ]; then

@@ -1,0 +1,30 @@
+namespace sal.flows
+
+priv fn file(path: str, text: str) -> rpcbin.MetaFile { rpcbin.MetaFile { path: path.clone(), data: std.bytes.of_str(text) } }
+
+test "the flows of a service are found by their folder, with their title" {
+    let all = flows_in([
+        file("services/x/flows/one/flow.otoml", "O:\nname = \"one\"\ntitle  = \"The first\"\n"),
+        file("services/x/flows/one/one.hflow", "flow one\n"),
+        file("services/x/flows/one/other.hflow", "flow other\n"),
+        file("services/x/happs/one/one.hflow", "no"),
+    ])
+    assert all.len() == 1 && all[0].name == "one" && all[0].title == "The first" && all[0].text == "flow one\n"
+}
+
+test "inputs become JSON with a type" {
+    assert inputs_of([])? == "{}"
+    assert inputs_of(["a=true", "b=-7", "c=1.5", "d=", "e=x=\"y\""])? == "{\"a\":true,\"b\":-7,\"c\":\"1.5\",\"d\":\"\",\"e\":\"x=\\\"y\\\"\"}"
+    assert inputs_of(["a=[1,2]", "a={\"b\":1}"])? == "{\"a\":{\"b\":1}}"
+    assert (try inputs_of(["a"])).is_err() && (try inputs_of([" =1"])).is_err() && (try inputs_of(["a=[1,"])).is_ok() && (try inputs_of(["a=[1,]"])).is_err()
+}
+
+test "a warning is no failure, an error is one" {
+    let warned = std.json.Value.parse("{\"valid\":true,\"diagnostics\":[{\"severity\":\"warning\",\"line\":4,\"column\":1,\"code\":\"X\",\"message\":\"m\"}]}")?
+    let (good, lines) = verdict("f", warned)
+    assert good && lines == ["warn  f (1 diagnostic(s))", "  [warning] L4:1 X: m"]
+    let (fine, one) = verdict("f", std.json.Value.parse("{\"valid\":true,\"diagnostics\":[]}")?)
+    assert fine && one == ["ok    f"]
+    let (bad, said) = verdict("f", std.json.Value.parse("{\"valid\":false,\"diagnostics\":[]}")?)
+    assert !bad && said == ["FAIL  f (0 diagnostic(s))"]
+}
