@@ -22,3 +22,5 @@
 hsal --delete                          # out of hero_proc
 rm -r ~/hero/var/blood_system_sal      # its settings, log and stored operations
 ```
+
+<!-- mdbooklet:page-break -->

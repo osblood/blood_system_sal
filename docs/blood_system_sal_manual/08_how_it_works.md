@@ -35,10 +35,12 @@ A file is never whole in memory. Archives are read and written in parts of a meg
 
 ## Tests
 
-| | |
+| Suite | What it tests |
 |---|---|
 | `lib/machine/*_tests.blood` in blood_lib | the library, with files in memory |
 | `server/*_tests.blood` | the rules of the service |
 | `integration_test/` | the running service: commands, each call that this manual shows, streams, locks, builds, subvolumes, a stop, a crash. By hand: `solutions.py` |
 | `integration_tests/e2e/` | what changes a whole machine, in containers: releases, packages, accounts |
 | `compatibility_test/` | each call to both services, answer against answer |
+
+<!-- mdbooklet:page-break -->

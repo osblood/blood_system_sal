@@ -6,6 +6,7 @@ hero_router says who is behind each call, and the service checks it for every me
 
 ## Which paths
 
+<!-- mdbooklet:image width="100%" align="center" caption="Path policy evaluation pipeline: variable expansion, normalization, symlink resolution, and allow/deny enforcement" -->
 ![How a path is judged](svg/03_path.svg)
 
 1. `~` and the variables of Hero are filled in. A variable that we do not know is an error.
@@ -40,3 +41,5 @@ Process 1, this service and hero_proc. If one of them is in a tree, none of that
 ## Not for production yet
 
 Blood is young, and its cryptography was not looked at by others. This service uses that only for sums of files. TLS is that of `curl`, and ssh that of your system.
+
+<!-- mdbooklet:page-break -->

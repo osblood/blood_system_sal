@@ -1,42 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="The life of an operation">
-<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
-<rect width="960" height="330" fill="#0a0a0a"/>
-<rect x="20" y="40" width="170" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="34" y="66" font-size="15" fill="#f4f1ee" font-weight="600">queued</text>
-<text x="34" y="89" font-size="13" fill="#c9c3bc">waits for a lock</text>
-<text x="34" y="109" font-size="13" fill="#c9c3bc">or a slot</text>
-<rect x="270" y="40" width="190" height="84" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
-<text x="284" y="66" font-size="15" fill="#f4f1ee" font-weight="600">running</text>
-<text x="284" y="89" font-size="13" fill="#c9c3bc">log, progress,</text>
-<text x="284" y="109" font-size="13" fill="#c9c3bc">parts of the result</text>
-<rect x="560" y="40" width="170" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="574" y="66" font-size="15" fill="#f4f1ee" font-weight="600">succeeded</text>
-<text x="574" y="89" font-size="13" fill="#c9c3bc">its result</text>
-<rect x="560" y="144" width="170" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="574" y="170" font-size="15" fill="#f4f1ee" font-weight="600">failed</text>
-<text x="574" y="193" font-size="13" fill="#c9c3bc">its error</text>
-<rect x="270" y="214" width="190" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="284" y="240" font-size="15" fill="#f4f1ee" font-weight="600">cancelling</text>
-<text x="284" y="263" font-size="13" fill="#c9c3bc">SIGTERM, and later</text>
-<text x="284" y="283" font-size="13" fill="#c9c3bc">SIGKILL</text>
-<rect x="560" y="248" width="170" height="64" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="574" y="274" font-size="15" fill="#f4f1ee" font-weight="600">cancelled</text>
-<text x="574" y="297" font-size="13" fill="#c9c3bc"></text>
-<polyline points="190,82 268,82" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<polyline points="460,72 558,72" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<polyline points="460,100 510,100 510,186 558,186" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<polyline points="365,124 365,212" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
-<polyline points="460,270 558,270" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
-<rect x="790" y="40" width="150" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="804" y="66" font-size="15" fill="#f4f1ee" font-weight="600">in memory</text>
-<text x="804" y="89" font-size="13" fill="#c9c3bc">5 minutes,</text>
-<text x="804" y="109" font-size="13" fill="#c9c3bc">1 hour if failed</text>
-<rect x="790" y="144" width="150" height="84" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="804" y="170" font-size="15" fill="#f4f1ee" font-weight="600">on the disk</text>
-<text x="804" y="193" font-size="13" fill="#c9c3bc">if failed, or</text>
-<text x="804" y="213" font-size="13" fill="#c9c3bc">with keep</text>
-<polyline points="730,82 788,82" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
-<polyline points="730,186 788,186" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<text x="290" y="172" font-size="12" fill="#c9c3bc"></text>
-<text x="378" y="172" font-size="12" fill="#c9c3bc">op_cancel, or its time is over</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" role="img" aria-label="The life of an operation">
+<defs>
+  <marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#dc2626"/></marker>
+  <marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#475569"/></marker>
+</defs>
+<rect width="960" height="330" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<rect x="20" y="40" width="170" height="84" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="34" y="67" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#0f172a" font-weight="700">queued</text>
+<text x="34" y="90" font-size="13" fill="#475569">waits for a lock</text>
+<text x="34" y="109" font-size="13" fill="#475569">or domain slot</text>
+<rect x="270" y="40" width="190" height="84" rx="8" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
+<text x="284" y="67" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#dc2626" font-weight="700">running</text>
+<text x="284" y="90" font-size="13" fill="#334155">streams log, progress,</text>
+<text x="284" y="109" font-size="13" fill="#334155">and partial items</text>
+<rect x="560" y="40" width="170" height="84" rx="8" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+<text x="574" y="67" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#15803d" font-weight="700">succeeded</text>
+<text x="574" y="90" font-size="13" fill="#334155">typed _result ready</text>
+<rect x="560" y="144" width="170" height="84" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="574" y="171" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#b91c1c" font-weight="700">failed</text>
+<text x="574" y="194" font-size="13" fill="#334155">structured error</text>
+<rect x="270" y="214" width="190" height="84" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+<text x="284" y="241" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#b45309" font-weight="700">cancelling</text>
+<text x="284" y="264" font-size="13" fill="#475569">SIGTERM, then</text>
+<text x="284" y="283" font-size="13" fill="#475569">SIGKILL after grace</text>
+<rect x="560" y="248" width="170" height="58" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="574" y="282" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#334155" font-weight="700">cancelled</text>
+<polyline points="190,82 268,82" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="460,72 558,72" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="460,100 510,100 510,186 558,186" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="365,124 365,212" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#d)"/>
+<polyline points="460,277 558,277" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#d)"/>
+<rect x="790" y="40" width="150" height="84" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="804" y="67" font-size="15" fill="#0f172a" font-weight="600">In memory</text>
+<text x="804" y="90" font-size="13" fill="#475569">5 min (succeeded)</text>
+<text x="804" y="109" font-size="13" fill="#475569">1 hour (failed)</text>
+<rect x="790" y="144" width="150" height="84" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+<text x="804" y="171" font-size="15" fill="#1e3a8a" font-weight="600">On disk</text>
+<text x="804" y="194" font-size="13" fill="#334155">archived on error</text>
+<text x="804" y="213" font-size="13" fill="#334155">or when keep=true</text>
+<polyline points="730,82 788,82" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#d)"/>
+<polyline points="730,186 788,186" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<text x="378" y="172" font-size="12" fill="#475569">op_cancel or timeout</text>
 </svg>

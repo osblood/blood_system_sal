@@ -8,7 +8,7 @@
 
 State of 31 December 2026.
 
-| Part | Cases | Differ | What was compared |
+| Part | Cases | Diff | What was compared |
 |---|---|---|---|
 | `cmd`, `op`, `log`, `config` | 61 | 0 | commands with input, limits, cancel, logs, settings |
 | `path` | 62 | 0 | reading, writing, copies, links, search, sums, refusals |
@@ -117,4 +117,21 @@ Middle times in milliseconds, each measured several times, by turns, through her
 | tar.gz of 3,000 files | 69 | 68 |
 | tar.zst of 256 MB | 413 | 395 |
 
-So neither is faster in all. Of the 7 ms of a small call most is the router and the start of the program that calls. The Rust program was the one that was installed there; how it was built was not looked into. The program of Blood is 15 MB.
+```chart
+type   = "bar"
+title  = "Median Call Latency: Rust vs Blood (ms, lower is faster)"
+height = 360
+x      = ["path_exists", "cmd true", "process_list", "path_find", "path_grep", "sha256 256M", "tar.gz 3k", "tar.zst 256M"]
+
+[[series]]
+name = "Rust (hero_system_sal)"
+data = [6.6, 14.5, 105.0, 24.0, 77.0, 160.0, 69.0, 413.0]
+
+[[series]]
+name = "Blood (hsal)"
+data = [7.3, 16.7, 20.0, 22.0, 36.0, 173.0, 68.0, 395.0]
+```
+
+Neither is faster in all cases: of the 7 ms on a small call, most is the router and client startup. The Blood binary (`hsal`) is 15 MB.
+
+<!-- mdbooklet:page-break -->

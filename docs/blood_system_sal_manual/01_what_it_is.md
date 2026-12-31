@@ -2,9 +2,43 @@
 
 **The machine below a Hero, as calls with a type: files, processes, commands, packages, containers, git and more.**
 
-A service that wants to unpack an archive, start a container or make an account should not have to write a script for it. It asks this one. Every call says what goes in and what comes out, checks which paths it may touch, and leaves a trail. In Hero OS that is `hero_system_sal`, a program in Rust. Blood System SAL does the same work, written in the language Blood. Its program is called `hsal`, its service `blood_system_sal`.
+A service that wants to unpack an archive, start a container or make an account should not have to write a script for it. It asks Blood System SAL. Every call declares its input and output types, checks which paths it may touch, and leaves an auditable trail. In Hero OS that contract is `hero_system_sal` (originally in Rust). Blood System SAL implements the same contract in the Blood language: its binary is `hsal`, its service is `blood_system_sal`, and its native desktop interface runs in Hero Navigator (`hnav`).
 
+<!-- mdbooklet:image width="100%" align="center" caption="Blood System SAL architecture: callers, single SQLite store, and host subsystems" -->
 ![Who calls it, and what it works on](svg/01_overview.svg)
+
+## Capability map
+
+All 333 RPC methods span 17 operational domains plus `shared` common types (18 OSchema domains in total; full SVG diagrams are rendered at the end of this manual).
+
+```mindmap
+# Blood System SAL (18 Domains)
+- Host & Telemetry
+  - system (14)
+  - process (11)
+  - net (13)
+- Files & Archives
+  - path (26)
+  - archive (5)
+  - btrfs (10)
+- Execution & Ops
+  - cmd (5)
+  - op (12)
+  - log (6)
+  - config (5)
+  - shared types
+- Machine & Packages
+  - package (12)
+  - user (17)
+  - install (17)
+- Code & Containers
+  - git (98)
+  - build (6)
+  - container (69)
+  - guest (7)
+```
+
+<!-- mdbooklet:page-break -->
 
 ## What it can do
 
@@ -27,6 +61,7 @@ A service that wants to unpack an archive, start a container or make an account 
 | `op` | 12 | the operations: look, wait, cancel, keep, read their log |
 | `log` | 6 | the log of the service |
 | `config` | 5 | its settings |
+| `shared` | types | shared enums, operation references, progress and error models |
 
 ## Three ideas to know
 
@@ -38,4 +73,4 @@ A service that wants to unpack an archive, start a container or make an account 
 
 ## Where it stands
 
-State of 30 December 2026. **It runs beside the Rust one, with a name, a socket and data of its own.** No Hero depends on it yet. What was compared with Rust, and what was not tested, stands in [Blood and Rust](09_comparison.md).
+State of 31 December 2026. **It runs beside the Rust service with a name, socket and SQLite store of its own, or takes over `hero_system_sal` in place via `make take-over`.** What was compared with Rust, and what was not tested yet, stands in [Blood and Rust](09_comparison.md).

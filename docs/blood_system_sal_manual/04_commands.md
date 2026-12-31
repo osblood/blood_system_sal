@@ -13,14 +13,15 @@
 | `hsal --register` | tells hero_proc how to run it, and starts nothing |
 | `hsal --delete` | takes it out of hero_proc; its data stays |
 | `hsal --version`, `--info`, `--meta` | who it is, and what is in the program |
+| `hnav --app services/hero_system_sal/happs/system_sal` | opens the native System Navigator UI (`--light` for light theme) |
 
 `--status`, `--list`, `--health`, `--version` and `--info` also take `--json`. A wrong command ends with 2.
 
-The methods have no commands of their own. Use `hero_router call`, a flow, or a client.
+The methods have no commands of their own. Use `hero_router call`, the `hnav` System app, a flow, or a client.
 
 ## With make, in the repo
 
-| Command | |
+| Command | What it does |
 |---|---|
 | `make build` | `target/hsal`, quickly |
 | `make run` | build, install and restart |
@@ -28,4 +29,4 @@ The methods have no commands of their own. Use `hero_router call`, a flow, or a 
 | `make test-integration` | the running service: its life, streams, a crash |
 | `make test-compat` | the same calls to this one and to `hero_system_sal`, and compares |
 | `make contract` | takes the schemas of `hero_system_sal` again |
-| `make manual` | this book, as one HTML file |
+| `make manual` | this book as an HTML ebook in `ebook/` (`hdocs build docs/blood_system_sal_manual` builds PDF + ebook into `~/Downloads/`) |

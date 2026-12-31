@@ -31,8 +31,19 @@ server_args = ["--server"]
 description = "The server (--server) and the command line."
 
 [[content]]
-name = "blood_system_sal_manual"
-path = "docs/blood_system_sal_manual"
-display = "Blood System SAL: the manual"
-description = "What it does, its commands and methods, how it works, how it compares with hero_system_sal, and what is not in it yet."
+name         = "blood_system_sal_docs"
+path         = "docs"
+display      = "Blood System SAL Docs"
+description  = "Documentation collection for blood_system_sal."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_system_sal_manual"
+path         = "docs/blood_system_sal_manual"
+display      = "Blood System SAL Manual"
+description  = "End-user and operator manual for Blood System SAL (hsal): 5-minute walkthrough, System Navigator app, recipes, operations, security, architecture, comparison with Rust, and all 18 OSchema domains."
+status       = "ok"
 content_type = "hero_doc"
+dependencies = []

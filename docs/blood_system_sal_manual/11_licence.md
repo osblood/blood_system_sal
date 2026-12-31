@@ -16,3 +16,5 @@ Blood System SAL has no code of others in its own folders. In the program that y
 - The shared libraries: [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib)
 - The router, with `hero_router call`: [blood_router](https://forge.ourworld.tf/blood_code/blood_router)
 - All repos and how to begin: [blood_home](https://forge.ourworld.tf/blood_code/blood_home)
+
+<!-- mdbooklet:page-break -->

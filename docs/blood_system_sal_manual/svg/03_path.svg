@@ -1,29 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" width="960" height="270" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="How a path is judged">
-<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
-<rect width="960" height="270" fill="#0a0a0a"/>
-<rect x="20" y="40" width="200" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="34" y="66" font-size="15" fill="#f4f1ee" font-weight="600">What you name</text>
-<text x="34" y="89" font-size="13" fill="#c9c3bc">$PATH_VAR/a/../b</text>
-<polyline points="220,85 253,85" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<rect x="255" y="40" width="200" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="269" y="66" font-size="15" fill="#f4f1ee" font-weight="600">Filled in</text>
-<text x="269" y="89" font-size="13" fill="#c9c3bc">/home/me/hero/</text>
-<text x="269" y="109" font-size="13" fill="#c9c3bc">var/b</text>
-<polyline points="455,85 488,85" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<rect x="490" y="40" width="200" height="90" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
-<text x="504" y="66" font-size="15" fill="#f4f1ee" font-weight="600">Links followed</text>
-<text x="504" y="89" font-size="13" fill="#c9c3bc">/data/b</text>
-<polyline points="690,85 723,85" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<rect x="725" y="40" width="215" height="90" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="739" y="66" font-size="15" fill="#f4f1ee" font-weight="600">In path.allow?</text>
-<text x="739" y="89" font-size="13" fill="#c9c3bc">and to write: not</text>
-<text x="739" y="109" font-size="13" fill="#c9c3bc">in path.deny?</text>
-<rect x="560" y="184" width="170" height="64" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="574" y="210" font-size="15" fill="#f4f1ee" font-weight="600">path_denied</text>
-<text x="574" y="233" font-size="13" fill="#c9c3bc">-32003</text>
-<rect x="770" y="184" width="170" height="64" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
-<text x="784" y="210" font-size="15" fill="#f4f1ee" font-weight="600">It may</text>
-<text x="784" y="233" font-size="13" fill="#c9c3bc"></text>
-<polyline points="780,130 780,155 645,155 645,182" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
-<polyline points="855,130 855,182" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" width="960" height="270" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" role="img" aria-label="How a path is judged">
+<defs>
+  <marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#dc2626"/></marker>
+  <marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#475569"/></marker>
+</defs>
+<rect width="960" height="270" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<rect x="20" y="40" width="200" height="90" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="34" y="67" font-size="15" fill="#0f172a" font-weight="600">1. Input path</text>
+<text x="34" y="91" font-size="13" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#475569">$PATH_VAR/a/../b</text>
+<polyline points="220,85 253,85" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<rect x="255" y="40" width="200" height="90" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="269" y="67" font-size="15" fill="#0f172a" font-weight="600">2. Expanded</text>
+<text x="269" y="91" font-size="13" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#475569">/home/me/hero/</text>
+<text x="269" y="110" font-size="13" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#475569">var/b</text>
+<polyline points="455,85 488,85" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<rect x="490" y="40" width="200" height="90" rx="8" fill="#ffffff" stroke="#dc2626" stroke-width="2"/>
+<text x="504" y="67" font-size="15" fill="#dc2626" font-weight="600">3. Symlinks resolved</text>
+<text x="504" y="91" font-size="13" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#334155">/data/b</text>
+<polyline points="690,85 723,85" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
+<rect x="725" y="40" width="215" height="90" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="739" y="67" font-size="15" fill="#0f172a" font-weight="600">4. Policy check</text>
+<text x="739" y="90" font-size="13" fill="#475569">Inside path.allow, and</text>
+<text x="739" y="109" font-size="13" fill="#475569">for writes not in path.deny?</text>
+<rect x="560" y="184" width="170" height="64" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+<text x="574" y="211" font-size="15" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#b91c1c" font-weight="700">path_denied</text>
+<text x="574" y="233" font-size="13" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#7f1d1d">-32003</text>
+<rect x="770" y="184" width="170" height="64" rx="8" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+<text x="784" y="220" font-size="15" fill="#15803d" font-weight="700">Allowed</text>
+<polyline points="780,130 780,155 645,155 645,182" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#d)"/>
+<polyline points="855,130 855,182" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#r)"/>
 </svg>

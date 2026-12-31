@@ -2,15 +2,23 @@
 
 **What can take long is an operation: you get its id at once, and the work goes on without you.**
 
+<!-- mdbooklet:image width="100%" align="center" caption="Lifecycle of an asynchronous Blood System SAL operation from queue to memory and SQLite archive" -->
 ![The life of an operation](svg/02_operation.svg)
 
 Such a method has a second one beside it, with `_result` at its end. The first starts the work, the second gives what came out.
+
+## Inspecting operations in Hero Navigator
+
+In the System Navigator app (`hnav`), the **Operations** workspace shows live running, queued, finished, and archive-pending counts, lets you filter or cancel active operations, and opens a searchable structured log viewer whenever you select an operation row.
+
+<!-- mdbooklet:image width="100%" align="center" caption="Operations workspace in hnav: live operation table with selected cmd.cmd_exec job and structured Operation Logs viewer" -->
+![Operations view and structured log viewer in hnav](img/05_operations.png)
 
 ## How to start one
 
 Each has a field `op`, and all in it is optional:
 
-| Field | |
+| Field | Meaning |
 |---|---|
 | `wait_ms` | wait so long for the end before the call answers |
 | `title`, `tags` | to find it again |
@@ -20,7 +28,7 @@ Each has a field `op`, and all in it is optional:
 
 ## What happens to it
 
-| State | |
+| State | Meaning |
 |---|---|
 | `queued` | it waits for a slot of its domain, or for a lock |
 | `running` | it works. `op_logs` and the stream show what it says |
@@ -41,6 +49,8 @@ After its end an operation stays in memory for 5 minutes, or for an hour when it
 
 Its programs are stopped too. At the next start each operation that was cut off is stored as `failed`, with the error `interrupted` and the log up to then. Nothing is started again by itself: only you know whether that is safe.
 
+<!-- mdbooklet:avoid-break-start -->
+
 ## Errors
 
 | Code | Word | Meaning |
@@ -53,3 +63,7 @@ Its programs are stopped too. At the next start each operation that was cut off 
 | -32603 | `internal` | something that should not happen |
 
 The words tell more than the numbers. In an operation they stand in `error.code`, with also `tool_missing`, `process_failed`, `timeout`, `cancelled` and `interrupted`.
+
+<!-- mdbooklet:avoid-break-end -->
+
+<!-- mdbooklet:page-break -->

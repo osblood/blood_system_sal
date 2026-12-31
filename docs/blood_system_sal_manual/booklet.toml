@@ -1,10 +1,10 @@
-title    = "Blood System SAL"
-subtitle = "The manual: the machine below a Hero, as typed calls"
+title    = "Blood System SAL Manual"
+subtitle = "The machine below a Hero, as typed calls — end-user guide and OSchema reference"
 author   = "Incubaid NV, Belgium"
 date     = "December 2026"
-template = "blood_os"
-formats  = ["ebook"]
-tags     = ["blood", "blood-system-sal", "manual"]
+template = "clean-eu"
+formats  = ["pdf", "ebook"]
+tags     = ["blood", "blood-system-sal", "hsal", "manual"]
 
 [input]
 sort      = "alphabetical"
@@ -17,7 +17,7 @@ number_depth = 2
 [toc]
 enabled = true
 depth   = 2
-title    = "Blood System SAL"
+title   = "Table of Contents"
 
 [images]
 default_width  = "100%"
@@ -32,6 +32,5 @@ keep_headings_with_next    = true
 avoid_break_inside_tables  = true
 avoid_break_inside_figures = true
 
-# The style of the ebook is in title/title.md: the look of a dark template does not reach it otherwise.
 [ebook]
 embeds = true
