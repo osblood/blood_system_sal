@@ -18,7 +18,7 @@
 Linux or macOS, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout, and hero_proc and hero_router running.
 
 ```bash
-make setup          # installs Blood 0.0.28 and the libraries, when they are missing
+make setup          # installs Blood 0.0.29 and the libraries, when they are missing
 make run            # builds it, installs ~/hero/bin/hsal and starts it
 hrouter call blood_system_sal system system_stats '{}'
 ```
