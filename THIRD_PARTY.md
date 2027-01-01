@@ -2,11 +2,11 @@
 
 The code in this repo is of Incubaid NV, Belgium, under the Apache License 2.0 (`LICENSE`). No file of others is in it.
 
-The program that is built from it, `hsal`, also holds parts of Blood 0.0.28 (<https://github.com/anomalyco/blood>): its standard library and the packages `sql`, `sql.sqlite`, `bsqlite`, `brotli`, `git.config`, `regex`, `tar`, `toml`, `walk` and `watch`, with the versions in `package.lock`. `bsqlite` reads and writes the file format of SQLite and is written in Blood; the C code of SQLite is not in it.
+The program that is built from it, `hsal`, also holds parts of Blood 0.0.29 (<https://github.com/anomalyco/blood>): its standard library and the packages `sql`, `sql.sqlite`, `bsqlite`, `brotli`, `git.config`, `regex`, `tar`, `toml`, `walk` and `watch`, with the versions in `package.lock`. `bsqlite` reads and writes the file format of SQLite and is written in Blood; the C code of SQLite is not in it.
 
 Programs of the system that are called and not included: `git`, `curl`, `ip`, `ssh`, the package manager and the tools for accounts and btrfs. The C library of the system is linked when the program starts.
 
-The texts below are taken unchanged from the files `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` of Blood 0.0.28: only the entries for its standard library and for the packages above. An entry may also name files that are not in `hsal`.
+The texts below are taken unchanged from the files `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` of Blood 0.0.29: only the entries for its standard library and for the packages above. An entry may also name files that are not in `hsal`.
 
 ## Blood
 

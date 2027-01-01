@@ -6,7 +6,7 @@ You need Linux (`x86_64`) or macOS, the `blood_lib` checkout beside this repo, a
 
 ```bash
 cd ~/hero/code/blood_system_sal
-make setup        # Blood 0.0.28 and shared libraries, when missing
+make setup        # Blood 0.0.29 and shared libraries, when missing
 make run          # builds target/hsal, installs ~/hero/bin/hsal, starts under hero_proc
 hsal --status     # "running": exit code 0
 ```
