@@ -23,26 +23,26 @@ IN_PLACE = $(HOME)/hero/var/blood_system_sal/in_place
 .PHONY: take-over swap give-back
 take-over: release swap ## Put it in the place of hero_system_sal. A Rust program is kept. Again later: installs a new version
 
-# Without a Rust program (hero_system_sal) hsal itself serves under that name. For another user: sudo env HOME=/root make swap BIN=/root/hero/bin
+# hsal itself serves as hero_system_sal: no program of the old name is left. For another user: sudo env HOME=/root make swap BIN=/root/hero/bin
 swap:
 	@test -x target/$(NAME)
 	@mkdir -p -m 700 $(RUST_KEPT) $(HOME)/hero/var/blood_system_sal
 	@# Out under its own name, before the note gives it the other one.
 	@if [ ! -e $(IN_PLACE) ] && [ -x $(BIN)/$(NAME) ]; then $(BIN)/$(NAME) --stop; $(BIN)/$(NAME) --delete; fi
+	@# The program of the old name goes out, and is kept.
 	@if [ -x $(BIN)/hero_system_sal ]; then set -e; \
-	    $(BIN)/hero_system_sal --info 2>&1 | grep -q blood_system_sal || cp -p $(BIN)/hero_system_sal $(RUST_KEPT)/hero_system_sal; \
-	    $(BIN)/hero_system_sal --stop; \
-	elif [ -e $(IN_PLACE) ]; then $(BIN)/$(NAME) --stop; fi
+	    $(BIN)/hero_system_sal --stop; $(BIN)/hero_system_sal --delete; \
+	    if $(BIN)/hero_system_sal --info 2>&1 | grep -q blood_system_sal; then mv -f $(BIN)/hero_system_sal $(RUST_KEPT)/hero_system_sal_blood; \
+	    else mv -f $(BIN)/hero_system_sal $(RUST_KEPT)/hero_system_sal; fi; \
+	elif [ -e $(IN_PLACE) ] && [ -x $(BIN)/$(NAME) ]; then $(BIN)/$(NAME) --stop; fi
 	@touch $(IN_PLACE)
-	@# Its own name stays as a command. It is this same build: an older one does not know that it may not start a server.
 	@cp target/$(NAME) $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
-	@if [ -x $(BIN)/hero_system_sal ]; then cp target/$(NAME) $(BIN)/hero_system_sal.new && mv -f $(BIN)/hero_system_sal.new $(BIN)/hero_system_sal; fi
 	@rm -f $(HOME)/hero/var/sockets/local/hero_system_sal/rpc.sock
-	@if [ -x $(BIN)/hero_system_sal ]; then $(BIN)/hero_system_sal --start; else $(BIN)/$(NAME) --start; fi
+	@$(BIN)/$(NAME) --start
 
 give-back: ## Put the kept Rust program back. Its own files were never touched
 	@test -x $(RUST_KEPT)/hero_system_sal
-	@if [ -x $(BIN)/hero_system_sal ]; then $(BIN)/hero_system_sal --stop; else $(BIN)/$(NAME) --stop; $(BIN)/$(NAME) --delete; fi
+	@$(BIN)/$(NAME) --stop; $(BIN)/$(NAME) --delete
 	@rm -f $(IN_PLACE)
 	@cp -p $(RUST_KEPT)/hero_system_sal $(BIN)/hero_system_sal.new && mv -f $(BIN)/hero_system_sal.new $(BIN)/hero_system_sal
 	@$(BIN)/hero_system_sal --start
