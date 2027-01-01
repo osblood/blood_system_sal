@@ -16,7 +16,7 @@ hsal --status     # "running": exit code 0
 Launch the bundled System happ directly from the checkout (use `--light` for light theme, or omit it for your default theme):
 
 ```bash
-~/hero/bin/hnav --app ~/hero/code/blood_system_sal/services/hero_system_sal/happs/system_sal
+~/hero/bin/hnav --app ~/hero/code/blood_system_sal/services/hero_system_sal/happs2/system_sal
 ```
 
 The left navigation bar exposes four live workspaces: **Overview**, **Files**, **Operations**, and **Config**. The bottom-left status indicator confirms the host name, platform, and live SAL connection.

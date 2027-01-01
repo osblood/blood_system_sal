@@ -17,7 +17,7 @@
 | `hsal flow check NAME` or `all` | hero_reflex checks it. A warning is no failure |
 | `hsal flow run NAME key=value` | hero_reflex runs it, and you see what came out. Ctrl-C cancels the run |
 | `hsal solutions stage NAME` | one stage of a solutions build; the build itself calls this |
-| `hnav --app services/hero_system_sal/happs/system_sal` | opens the native System Navigator UI (`--light` for light theme) |
+| `hnav --app services/hero_system_sal/happs2/system_sal` | opens the native System Navigator UI (`--light` for light theme) |
 
 `--status`, `--list`, `--health`, `--version` and `--info` also take `--json`. A wrong command ends with 2.
 
