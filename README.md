@@ -36,11 +36,11 @@ hrouter call blood_system_sal system system_stats '{}'
 
 | | |
 |---|---|
-| [What it is](docs/blood_system_sal_manual/01_what_it_is.md) | the domains, and three ideas to know |
+| [What it is](docs/blood_system_sal_manual/01_what_it_is.md) | what it is, why we made it, how it fits together, and how far it is |
 | [First start](docs/blood_system_sal_manual/02_first_start.md), [Recipes](docs/blood_system_sal_manual/03_recipes.md) | calls to copy |
 | [Operations](docs/blood_system_sal_manual/05_operations.md), [Settings](docs/blood_system_sal_manual/06_settings.md) | long work, and what you can set |
 | [Security](docs/blood_system_sal_manual/07_security.md) | who may call, and which paths |
-| [How it works](docs/blood_system_sal_manual/08_how_it_works.md) | the folders, and a call from start to end |
+| [How it works](docs/blood_system_sal_manual/08_how_it_works.md) | the folders, a call from start to end, and all domains |
 | [Blood and Rust](docs/blood_system_sal_manual/09_comparison.md) | what differs, and what was not tested |
 
 ## Licence

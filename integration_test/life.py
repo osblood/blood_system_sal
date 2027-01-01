@@ -3,7 +3,7 @@
 import json, os, pathlib, signal, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "compatibility_test"))
-from service import BLOOD, call
+from service import OURS as BLOOD, call
 
 HERO = pathlib.Path.home() / "hero"
 BIN = pathlib.Path(os.environ.get("PATH_BIN", HERO / "bin")) / "hsal"

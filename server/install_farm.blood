@@ -97,8 +97,9 @@ pub fn offers(repo: str, channel: str) -> Vec<Offer> needs { machine.Report, mac
     serving(look_up(repo, tag)?, repo, tag, platforms())
 }
 
-pub fn latest(repo: str, channel: str) -> Vec<ReleaseBuild> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+pub fn latest(repo: str, channel: str) -> Vec<ReleaseBuild> needs { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { machine.Trouble } {
     for name in candidates(repo) {
+        if is_blood(name) { return latest_blood(name, channel)? }
         let all = offers(name, channel)?
         if !all.is_empty() { return [ReleaseBuild { repo: name.clone(), commit: o.commit.clone(), platform: o.platform.clone(), report: o.report.clone(), sid: o.sid.clone() } for o in all] }
     }

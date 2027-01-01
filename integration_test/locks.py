@@ -3,7 +3,7 @@
 import os, pathlib, sys, threading
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "compatibility_test"))
-from service import BLOOD, call
+from service import OURS as BLOOD, call
 
 late = []
 
