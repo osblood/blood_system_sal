@@ -6,7 +6,7 @@ CONTRACT = hero_system_sal
 ##@ blood_system_sal
 .PHONY: contract
 contract: ## Copy the contract again from ../hero_system_sal. Commit it by itself
-	@rsync -a --delete --exclude=/oschema ../hero_system_sal/services/hero_system_sal/ services/hero_system_sal/
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_system_sal/services/hero_system_sal/ services/hero_system_sal/
 	@git status --short services
 
 .PHONY: manual
