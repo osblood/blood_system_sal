@@ -29,6 +29,58 @@ services/hero_system_sal/   the contract, a copy of that of the Rust repo
 
 One SQLite file, `~/hero/var/blood_system_sal/blood_system_sal.sqlite`: settings that were changed, the log, stored operations, and what runs now. It is the file of this service alone. hero_db is not needed.
 
+## The domains
+
+The 333 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
+
+```mindmap
+# Blood System SAL (18 Domains)
+- Host & Telemetry
+  - system (14)
+  - process (11)
+  - net (13)
+- Files & Archives
+  - path (26)
+  - archive (5)
+  - btrfs (10)
+- Execution & Ops
+  - cmd (5)
+  - op (12)
+  - log (6)
+  - config (5)
+  - shared types
+- Machine & Packages
+  - package (12)
+  - user (17)
+  - install (17)
+- Code & Containers
+  - git (98)
+  - build (6)
+  - container (69)
+  - guest (7)
+```
+
+| Domain | Methods | What it is for |
+|---|---|---|
+| `path` | 26 | look at files, read, write, copy, move, remove, find, search in them, hash, watch |
+| `archive` | 5 | make, list and unpack tar, tar.gz, tar.zst and zip |
+| `cmd` | 5 | run a program by its arguments, with input, signals and a time limit |
+| `process` | 11 | list processes and their tree, signal and stop them, whose socket or port it is |
+| `net` | 13 | interfaces, routes, ports, names, checks of TCP and HTTP, downloads |
+| `system` | 14 | what the machine is, how it is doing, what fills its disk, how fast it is |
+| `package` | 12 | the package manager of the system: apt, apk, pacman, brew; here or over ssh |
+| `user` | 17 | accounts, and those in which a Hero lives |
+| `install` | 17 | build tools, and Hero apps that are built already |
+| `git` | 98 | a whole git client as methods |
+| `build` | 6 | build a repo, and fetch what came out |
+| `container` | 69 | containers, images, volumes, networks, engines elsewhere, solutions |
+| `guest` | 7 | containers that another Hero has on this machine |
+| `btrfs` | 10 | subvolumes, snapshots, quotas |
+| `op` | 12 | the operations: look, wait, cancel, keep, read their log |
+| `log` | 6 | the log of the service |
+| `config` | 5 | its settings |
+| `shared` | types | shared enums, operation references, progress and error models |
+
 ## Large files
 
 A file is never whole in memory. Archives are read and written in parts of a megabyte, zip too, also beyond 4 GB.
