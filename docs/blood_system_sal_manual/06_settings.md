@@ -29,4 +29,15 @@ hrouter call blood_system_sal config config_reset '{"key":"cmd.default_timeout_m
 
 `path.allow` and `path.deny` are lists in JSON, and may name `$HOME`, `$PATH_VAR` and the other folders of Hero. A few denied paths are built in and cannot be taken away.
 
+## Where programs come from
+
+`release_install`, `release_update`, `release_check`, `release_latest` and `release_place` take the newest good build of a repository. Its owner decides from where:
+
+| Owner | From | Another one |
+|---|---|---|
+| `blood_code` | the build master, `https://builds.twin.tf` | `HERO_BUILDS_URL` |
+| all others | the build farm, through `hero_router`, or its public download | `HERO_BUILD_FARM`, `HERO_BUILD_FARM_URL` |
+
+Each program of Blood is asked for by its SHA-256 and checked against it. There are only builds of public repositories, for `linux-x86_64` and `macos-arm64`. They have no install report: `report` is empty. With `farm_url`, `release_place` asks that farm, also for Blood.
+
 <!-- mdbooklet:page-break -->

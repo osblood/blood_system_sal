@@ -63,6 +63,14 @@ priv fn fetch_failed(t: machine.Trouble, what: str, base: str) -> machine.Troubl
     unreachable("fetch $what from the build farm ($base): ${t.message}").hinted("is the farm reachable from this host? farm_url overrides it").at_step("fetch")
 }
 
+/// A program in Blood, from the build master.
+priv fn from_shelf(w: Wish, platform: str, dir: str) -> Packed needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let repo = "${w.owner}/${w.name}"
+    let shelf = shelf_of(Place { repo: repo.clone(), channel: w.channel.clone(), platform: platform.clone() }, dir)? ?? fail machine.missing("the build master has no build of $repo on ${w.channel} for $platform")
+    for r in shelf.programs { if r.name == w.binary { let p = blood_file(r, dir)?; return Packed { drop: p.drop.clone(), commit: shelf.commit.clone(), bytes: p.bytes.clone() } } }
+    fail machine.missing("the build of $repo on ${w.channel} has no ${w.binary}: it has ${std.text.join([r.name.clone() for r in shelf.programs], ", ")}")
+}
+
 pub fn place(w: Wish) -> ReleasePlaceResult needs { machine.Report, machine.Places, machine.Disk, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
     let label = sal.system.label_of(w.to)
     let on = if label == "" { "this host" } else { label.clone() }
@@ -71,10 +79,12 @@ pub fn place(w: Wish) -> ReleasePlaceResult needs { machine.Report, machine.Plac
     machine.go_on()?
     let dir = "${machine.Places.all().own}/release_place/$platform"
     std.sys.Fs.make_dir_all(dir) catch { e => fail machine.of_io(dir, e) }
-    let base = farm_of(w)
+    let from_master = w.farm == "" && is_blood("${w.owner}/${w.name}")
+    if from_master { platform = blood_platform(platform) }
+    let base = if from_master { master_url() } else { farm_of(w) }
     let what = "${w.owner}/${w.name} ${w.binary} (${w.channel}, $platform)"
     machine.info("release", "fetch $what from $base")
-    let got = from_farm("$base/packed/${w.owner}/${w.name}/${w.channel}/$platform/${w.binary}?profile=release&wait=false", "${w.name} (${w.binary}) for $platform", dir) catch { t => fail if t.code == machine.Code.Cancelled { t } else { fetch_failed(t, what, base) } }
+    let got = if from_master { from_shelf(w, platform, dir) catch { t => fail t.at_step("fetch") } } else { from_farm("$base/packed/${w.owner}/${w.name}/${w.channel}/$platform/${w.binary}?profile=release&wait=false", "${w.name} (${w.binary}) for $platform", dir) catch { t => fail if t.code == machine.Code.Cancelled { t } else { fetch_failed(t, what, base) } } }
     machine.info("release", "fetched ${w.binary}: drop ${got.drop[0..16]}, ${got.bytes.len()} bytes packed, commit ${if got.commit == "" { "?" } else { got.commit.clone() }}")
     machine.go_on()?
     let bytes = unpack(got.bytes, got.drop) catch { t => fail machine.internal("unpack $what: ${t.message}").at_step("unpack") }

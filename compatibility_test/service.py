@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 repo = pathlib.Path(__file__).resolve().parent.parent
 caller = repo.parent / "blood_router/target/hrouter"
 RUST, BLOOD = "hero_system_sal", "blood_system_sal"
+# The name that hsal answers to here: after `make take-over` it is that of the Rust one. For tests of hsal alone.
+OURS = RUST if (pathlib.Path.home() / "hero/var/blood_system_sal/in_place").exists() else BLOOD
 bad = 0
 
 # What we do in another way on purpose. More of each is in the manual, "Blood and Rust".

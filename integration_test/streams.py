@@ -3,7 +3,7 @@
 import json, os, pathlib, shutil, subprocess, sys, threading, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "compatibility_test"))
-from service import BLOOD, call
+from service import OURS as BLOOD, call
 
 VAR = pathlib.Path(os.environ.get("PATH_VAR", pathlib.Path.home() / "hero/var"))
 router = VAR / "sockets/local/hero_router/rpc.sock"

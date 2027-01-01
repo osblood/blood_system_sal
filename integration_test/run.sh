@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Our own service, installed and under hero_proc, through the real hero_router. First: make run. It only touches
-# blood_system_sal, never the hero_system_sal of this Hero. Parts may be named: run.sh commands manual streams locks builds subvolumes life. By hand: solutions.py
+# hsal, under the name that it has here: hero_system_sal after make take-over, never a Rust one. Parts may be named: run.sh commands manual streams locks builds subvolumes life. By hand: solutions.py
 set -uo pipefail
 cd "$(dirname "$0")"
 bin=${PATH_BIN:-$HOME/hero/bin}/hsal

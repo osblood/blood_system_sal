@@ -1,0 +1,145 @@
+/// Programs in Blood. They come from blood_buildmaster on the web, where everybody can take them: it is the one that builds
+/// the repos of `blood_code`. All other repos come from the build farm.
+namespace sal.install
+
+priv const MASTER: str = "https://builds.twin.tf"
+priv const BLOOD_OWNER: str = "blood_code/"
+priv const LIST_S: u64 = 60
+priv const PROGRAM_S: u64 = 900
+
+pub fn is_blood(repo: str) -> bool { without_git(repo).starts_with(BLOOD_OWNER) }
+
+/// Another master than ours: HERO_BUILDS_URL, as for `hlab` and `hproc`.
+priv fn master_url() -> str needs { machine.Places, std.sys.Net } {
+    let own = without_slash(sal.system.from_env(machine.Places.all().env, "HERO_BUILDS_URL").trim())
+    let named = if own != "" { own } else { without_slash((setting("HERO_BUILDS_URL") ?? "").trim()) }
+    if named == "" { MASTER } else { named }
+}
+
+/// Blood is built for the libraries of the system only: there are no static programs of it.
+pub fn blood_platform(p: str) -> str { p.replace("linux-musl-", "linux-") }
+pub fn blood_platforms(all: Vec<str>) -> Vec<str> { let out: Vec<str> = []; for p in all { let b = blood_platform(p); if !out.contains(b) { out.push(b) } }; out }
+
+/// One program that the master has: its name and the SHA-256 of it.
+@derive(std.Eq, std.Show) pub struct Ready { pub name: str, pub sum: str }
+/// What it has of a repo for a platform: all of one commit.
+@derive(std.Eq, std.Show) pub struct Shelf { pub commit: str, pub programs: Vec<Ready> }
+
+/// The programs of a repo in VERSIONS (`program repository commit`), with the sums of SHA256SUMS (`sum  program`).
+pub fn shelf_in(versions: str, sums: str, repo: str) -> Option<Shelf> fails { machine.Trouble } {
+    let of: Map<str, str> = Map.new()
+    for l in std.text.lines(sums) { let w = std.text.split_whitespace(l); if w.len() == 2 { let _ = of.insert(if w[1].starts_with("*") { w[1][1..w[1].len()].clone() } else { w[1].clone() }, checksum_in(w[0])) } }
+    let out = Shelf { commit: "", programs: [] }
+    for l in std.text.lines(versions) {
+        let w = std.text.split_whitespace(l)
+        if w.len() != 3 || w[1] != repo || !is_plain(w[0]) { continue }
+        if out.commit != "" && out.commit != w[2] { fail unreachable("the build master names two commits of $repo: ${short(out.commit)} and ${short(w[2])}") }
+        let sum = of.lookup(w[0]) ?? ""
+        if sum == "" { fail unreachable("the build master names no checksum of ${w[0]}") }
+        out.commit = w[2].clone()
+        out.programs.push(Ready { name: w[0].clone(), sum })
+    }
+    if out.programs.is_empty() { .None } else { .Some(out) }
+}
+
+/// A list of the master. Empty: it has none of this branch and platform.
+priv fn list_of(url: str, dir: str) -> str needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let part = "$dir/.list.${std.sys.Clock.now()}"
+    defer drop_quietly(part)
+    let g = get(url, part, LIST_S)?
+    if g.status == 404 { return "" }
+    if g.status != 200 { fail unreachable("GET $url: HTTP ${g.status}") }
+    std.sys.Fs.read_text(part) catch { _ => fail unreachable("GET $url: it is no text") }
+}
+
+/// A repo on a branch, for a platform.
+pub struct Place { pub repo: str, pub channel: str, pub platform: str }
+
+/// What the master has now. VERSIONS is read before and after the sums: when a build landed in between, we look again.
+pub fn shelf_of(w: Place, dir: str) -> Option<Shelf> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    plain("channel", w.channel, "/")?
+    let at = "${master_url()}/latest/${w.channel}/${w.platform}"
+    for _ in 0..3 {
+        let before = list_of("$at/VERSIONS", dir)?
+        if before == "" { return .None }
+        let sums = list_of("$at/SHA256SUMS", dir)?
+        if list_of("$at/VERSIONS", dir)? == before { return shelf_in(before, sums, w.repo)? }
+    }
+    fail unreachable("the lists of the build master change all the time; run it again")
+}
+
+/// The packed file of one program. It is asked for by its SHA-256, so it is that one or none, also when a newer build lands.
+pub fn blood_file(r: Ready, dir: str) -> Packed needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let url = "${master_url()}/sha256/${r.sum}.zst"
+    let part = "$dir/.download.${std.sys.Clock.now()}"
+    defer drop_quietly(part)
+    let g = get(url, part, PROGRAM_S)?
+    if g.status != 200 { fail unreachable("GET $url (${r.name}): HTTP ${g.status}") }
+    let bytes = std.sys.Fs.read(part) catch { e => fail machine.of_io(part, e) }
+    let drop = drop_id(bytes)
+    let is = sha256_of(unpack(bytes, drop)?.view_of())
+    if is != r.sum { fail unreachable("${r.name}: what came has sha256 $is, not ${r.sum}") }
+    Packed { drop, commit: "", bytes }
+}
+
+/// What is installed is of that commit, and each program of it is the one that the master has.
+pub fn is_shelf(rec: Record, s: Shelf) -> bool {
+    let some = false
+    for f in rec.files {
+        if f.kind != "bin" { continue }
+        let same = false
+        for r in s.programs { if r.name == f.name && r.sum == f.sha256 { same = true } }
+        if !same || !is_drop(f.drop) { return false }
+        some = true
+    }
+    some && rec.commit == s.commit
+}
+priv fn all_there(rec: Record) -> bool needs { machine.Disk } { for f in rec.files { if f.kind == "bin" && !machine.is_there(f.path) { return false } }; true }
+
+/// The build that a repo moves to. What is installed of that commit already is not sent again.
+pub fn find_blood(repo: str, rec: Option<Record>, channel: str) -> Found needs { Moving } fails { machine.Trouble } {
+    let parts = repo.split("/")
+    if parts.len() != 2 || !is_plain(parts[1]) { fail machine.invalid("repo ${std.json.encode(repo)}: owner/repo, e.g. blood_code/blood_proc") }
+    machine.make_dirs(store_dir())?
+    let wanted = blood_platforms(platforms())
+    for p in wanted {
+        let shelf = shelf_of(Place { repo: repo.clone(), channel: channel.clone(), platform: p.clone() }, store_dir())? ?? { continue }
+        let files: Vec<ReportFile> = []
+        let current = false
+        if rec is .Some(x) { current = is_shelf(x, shelf) && all_there(x) }
+        for r in shelf.programs {
+            // Somebody who took only some programs of it misses nothing.
+            if current && (if rec is .Some(x) { x.file(r.name) is .None } else { false }) { continue }
+            let f = ReportFile { name: r.name.clone(), kind: "bin", sha256: r.sum.clone() }
+            let had: Option<RecordFile> = if rec is .Some(x) { x.file(r.name) } else { .None }
+            if had is .Some(h) && h.sha256 == r.sum && is_drop(h.drop) && machine.is_there(h.path) {
+                let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(h.path)) catch { e => fail machine.of_io(h.path, e) }
+                f.packed = h.drop.clone()
+                f.size = s.len
+            } else {
+                let got = blood_file(r, store_dir())?
+                f.packed = got.drop.clone()
+                f.size = size_in(got.bytes.view_of())?
+                f.packed_size = got.bytes.len()
+                let to = "${store_dir()}/${got.drop}"
+                std.sys.Fs.write_atomic(to, got.bytes) catch { e => fail machine.of_io(to, e) }
+            }
+            files.push(f)
+        }
+        let b = Build {
+            owner: parts[0].clone(), repo: parts[1].clone(), channel: channel.clone(), platform: p.clone(), report_drop: "",
+            report: Report { id: "${parts[0]}__${parts[1]}/$channel/release/$p/${short(shelf.commit)}", platform: p.clone(), ql: channel.clone(), source: ReportSource { repo: repo.clone(), commit: shelf.commit.clone() }, files },
+        }
+        b.report.manifest = manifest_at(b) catch { t => { if t.code is .Cancelled { fail t }; machine.info("release", "  note: no hero_repo.toml of $repo at ${short(shelf.commit)} (${t.message})"); "" } }
+        return Found { current, target: Target { primary: b, source: "the build master (${master_url()})" } }
+    }
+    fail machine.missing("the build master (${master_url()}) has no build of $repo on $channel for ${std.text.join(wanted, " or ")}")
+}
+
+/// What the master has of a repo for this machine, without a report: it makes none.
+pub fn latest_blood(repo: str, channel: str) -> Vec<ReleaseBuild> needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, machine.Disk } fails { machine.Trouble } {
+    machine.make_dirs(store_dir())?
+    let out: Vec<ReleaseBuild> = []
+    for p in blood_platforms(platforms()) { if shelf_of(Place { repo: repo.clone(), channel: channel.clone(), platform: p.clone() }, store_dir())? is .Some(s) { out.push(ReleaseBuild { repo: repo.clone(), commit: s.commit.clone(), platform: p.clone(), report: "", sid: "" }) } }
+    out
+}

@@ -49,6 +49,7 @@ pub fn find_build(name: str, rec: Option<Record>, channel: str) -> Found needs {
 priv fn find_in(name: str, rec: Option<Record>, channel: str) -> Found needs { Moving } fails { machine.Trouble } {
     let tried: Vec<str> = if rec is .Some(r) { [r.full()] } else { candidates(name) }
     for repo in tried {
+        if is_blood(repo) { return find_blood(repo, rec, channel)? }
         // A repo that moved to another owner has its builds there.
         let all: Vec<Offer> = []
         let why = ""

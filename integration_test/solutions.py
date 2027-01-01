@@ -4,7 +4,7 @@ the images are there, two. It removes what is called test_, and leaves the image
 import json, os, pathlib, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "compatibility_test"))
-from service import BLOOD, call
+from service import OURS as BLOOD, call
 
 VAR = pathlib.Path.home() / "hero/var"
 FILE, CORE = VAR / "test_sal_core.tgz", "hero_os_core:development"

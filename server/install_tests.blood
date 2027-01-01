@@ -108,3 +108,24 @@ test "a place for a program is checked" {
 test "the steps to Rust" { assert rust_steps("x86_64")[3] == ["target", "add", "--toolchain", "1.99", "x86_64-unknown-linux-musl"] }
 
 test "the calls to hero_router have the ids of the interface" { for (_, _, id) in sal.secrets.IDS { assert id.len() == 16 } }
+
+test "what the build master has of a repo in Blood" {
+    let (c, d) = ("1c4b449e062727e7a19039724da7051b8bb3f379", "edc82924fe8a0089d197e7a8c8ce013f81fcf3b2")
+    let (a, b) = ("a".repeat(64), "b".repeat(64))
+    let versions = "hcal blood_code/blood_communicator $d\nhproc blood_code/blood_proc $c\nhmail blood_code/blood_communicator $d\n"
+    let sums = "$a  hcal\n$b *hmail\n${"c".repeat(64)}  hproc\n"
+    assert shelf_in(versions, sums, "blood_code/blood_communicator")? == .Some(Shelf { commit: d.clone(), programs: [Ready { name: "hcal", sum: a.clone() }, Ready { name: "hmail", sum: b.clone() }] })
+    assert shelf_in(versions, sums, "blood_code/blood_pro")? is .None && shelf_in("", "", "blood_code/blood_proc")? is .None
+    // No checksum, two commits of one repo, and a name that leads elsewhere.
+    assert (try shelf_in(versions, "$a  hcal\n", "blood_code/blood_communicator")) is .Err(_)
+    assert (try shelf_in("hcal x/y $c\nhmail x/y $d\n", sums, "x/y")) is .Err(_)
+    assert shelf_in("../hcal x/y $c\n", sums, "x/y")? is .None
+    let shelf = Shelf { commit: d.clone(), programs: [Ready { name: "hcal", sum: a.clone() }, Ready { name: "hmail", sum: b.clone() }] }
+    let one = RecordFile { name: "hcal", kind: "bin", drop: DROP, sha256: a.clone(), path: "/x/hcal" }
+    // One of the two was taken: that is no reason to move. Another commit, another file, or nothing installed is.
+    assert is_shelf(Record { commit: d.clone(), files: [one.clone()] }, shelf)
+    assert !is_shelf(Record { commit: c.clone(), files: [one.clone()] }, shelf) && !is_shelf(Record { commit: d.clone() }, shelf)
+    assert !is_shelf(Record { commit: d.clone(), files: [RecordFile { sha256: b.clone(), ..one.clone() }] }, shelf) && !is_shelf(Record { commit: d.clone(), files: [RecordFile { name: "hgone", ..one.clone() }] }, shelf)
+    assert is_blood("blood_code/blood_proc.git") && !is_blood("lhumina_code/blood_x") && !is_blood("blood_codes/x") && !is_blood("blood_proc")
+    assert blood_platforms(["linux-musl-x86_64", "linux-x86_64"]) == ["linux-x86_64"] && blood_platforms(["macos-arm64"]) == ["macos-arm64"]
+}
