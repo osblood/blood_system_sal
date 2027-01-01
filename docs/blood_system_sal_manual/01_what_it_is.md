@@ -2,6 +2,8 @@
 
 **The machine below a Hero, as calls with a type: files, processes, commands, packages, containers, git and more.**
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hsal` is one of them.
+
 A service that wants to unpack an archive, start a container or make an account should not have to write a script for it. It asks Blood System SAL. Every call declares its input and output types, checks which paths it may touch, and leaves an auditable trail. In Hero OS that contract is `hero_system_sal` (originally in Rust). Blood System SAL implements the same contract in the Blood language: its binary is `hsal`, its service is `blood_system_sal`, and its native desktop interface runs in Hero Navigator (`hnav`).
 
 <!-- mdbooklet:image width="100%" align="center" caption="Blood System SAL architecture: callers, single SQLite store, and host subsystems" -->

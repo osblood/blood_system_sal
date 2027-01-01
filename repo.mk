@@ -11,7 +11,7 @@ contract: ## Copy the contract again from ../hero_system_sal. Commit it by itsel
 
 .PHONY: manual
 manual: ## The manual as one HTML file, in ebook/ (needs hdocs, of blood_doc_generator)
-	@hdocs check docs/blood_system_sal_manual >/dev/null && hdocs build docs/blood_system_sal_manual -f ebook --strict -o ebook
+	@hdocs check docs/blood_system_sal_manual >/dev/null && hdocs build docs/blood_system_sal_manual -f ebook --strict -o ebook --output-name blood-system-sal
 
 .PHONY: clients
 clients: ## The calls that we make to hero_proc and hero_router, from their schemas (only when they changed)
