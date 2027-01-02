@@ -1,0 +1,32 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+
+# The contract is that of hero_system_sal; the service keeps the name blood_system_sal.
+[[program]]
+name = "hsal"
+dir  = "server"
+
+[[task]]
+name = "contract"
+line = "Copy the contract again from ../hero_system_sal; what is only ours stays. Commit it by itself"
+run  = [["scripts/contract.sh"]]
+
+[[task]]
+name = "clients"
+line = "The calls that we make to hero_proc and hero_router, from their schemas (only when they changed)"
+run  = [["scripts/clients.sh"]]
+
+[[task]]
+name = "manual"
+line = "The manual as one HTML file, in ebook/"
+run  = [["hdocs", "check", "docs/blood_system_sal_manual"], ["hdocs", "build", "docs/blood_system_sal_manual", "-f", "ebook", "--strict", "-o", "ebook", "--output-name", "blood-system-sal"]]
+
+[[task]]
+name  = "take-over"
+line  = "Put it in the place of hero_system_sal. A Rust program is kept. Again later: installs a new version"
+after = ["release"]
+run   = [["scripts/place.sh", "take"]]
+
+[[task]]
+name = "give-back"
+line = "Put the kept Rust program back. Its own files were never touched"
+run  = [["scripts/place.sh", "give"]]
