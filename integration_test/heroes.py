@@ -10,7 +10,7 @@ FLOWS, TOP = REPO / "services/hero_system_sal/flows", HOME / "hero/var/test_hero
 ROOT, SRC, VOLS, IMAGE = f"{TOP}/heroes", f"{TOP}/programs", f"{TOP}/heroes/volumes", "localhost/hero_box:1"
 PROGRAMS, ALL = ["hproc", "hrouter", "hdb", "hindex", "hreflex"], ["hero_host_prepare", "hero_release_add", "hero_make", "hero_update", "hero_remove"]
 given = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else REPO.parent.parent / "bin"
-bad = 0
+bad, flow_sids, run_sids = 0, set(), []
 
 
 def good(what, yes, seen=""):
@@ -36,13 +36,16 @@ def box(method, **req):
 
 
 def document(flow):
-    return dict(format="hflow", content=(FLOWS / flow / f"{flow}.hflow").read_text())
+    """Under a name of its own, so that the one that is imported here stays as it is."""
+    return dict(format="hflow", content=(FLOWS / flow / f"{flow}.hflow").read_text().replace(f"flow {flow} ", f"flow test_{flow} ", 1))
 
 
 def run(flow, **inputs):
     """How it ended, and what was wrong."""
     sid = call("hero_reflex", "define", "flow_import", req=dict(**document(flow), overwrite=True, note=""))["flow_sid"]
+    flow_sids.add(sid)
     r = call("hero_reflex", "run", "run_flow", req=dict(flow_sid=sid, inputs=json.dumps({"root": ROOT, **inputs}), label=f"test_{flow}"))
+    run_sids.append(r.get("run_sid"))
     while r.get("started"):
         g = call("hero_reflex", "run", "run_get", sid=r["run_sid"])
         if g.get("status") in ("succeeded", "failed", "cancelled", "timeout", "unknown"):
@@ -140,6 +143,10 @@ try:
     speed()
 finally:
     clean()
+    for sid in filter(None, run_sids):
+        call("hero_reflex", "run", "run_remove", run_sid=sid)
+    gone = [call("hero_reflex", "define", "flow_remove", flow_sid=sid) for sid in flow_sids]
+    good("the flows are out of hero_reflex again", all(g is True for g in gone), gone)
     had_image or sh(f"podman rmi {IMAGE}")
     call("hero_system_sal", "config", "config_set", req=dict(key="container.socket", value=json.loads(was["value"]) if was["value"].startswith('"') else was["value"])) if was["overridden"] else call("hero_system_sal", "config", "config_reset", key="container.socket")
     good("nothing is left", not TOP.exists() and not sh("podman ps -a --format '{{.Names}}' | grep -E '^hero_(test_|template_test_)'"))
