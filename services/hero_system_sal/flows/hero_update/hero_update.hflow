@@ -1,0 +1,163 @@
+# Put a Hero on another release, in place: volume, keys, name and address stay.
+# A snapshot is made first. When the new programs do not answer, the old ones
+# and the data of before come back, and the flow still ends as failed.
+flow hero_update "Put a Hero on another release, in place"
+folder hero_system_sal
+on_failure fail_fast
+limits timeout 5m
+
+# Name of the Hero.
+input name: string
+# The release that it goes to.
+input release: string
+# The release that it has now.
+input release_now: string
+# End of the name of the snapshot; empty = the release. Give another one when it was updated to this release before.
+input mark: string = ''
+# Memory that it may use, in bytes. So much again may go to swap.
+input memory_bytes: u64 = 2147483648
+# Processors that it may use.
+input cpus: float = 2.0
+# Processes and threads that it may have.
+input pids_max: u32 = 2048
+# Network of the engine; none for a test.
+input network: string = 'podman'
+# Services that must answer, by the name of their socket.
+input services: [string] = ['hero_router', 'blood_db', 'blood_indexer', 'blood_reflex']
+# The folder of hero_host_prepare.
+input root: string = '$PATH_VAR/heroes'
+# The image of hero_host_prepare.
+input image: string = 'localhost/hero_box:1'
+
+# The new release must be here before anything stops.
+there = hero_system_sal.path.path_exists(path=root + '/releases/' + release + '/hproc')
+    expect there
+
+stopped = stop_container(name='hero_' + name)
+    after there
+
+# After the stop, so that every database in it is closed.
+before = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/volumes/' + name, dest=root + '/snapshots/' + name + '_before_' + (mark == '' ? release : mark), readonly=true})
+    after stopped
+
+old_gone = take_container(name='hero_' + name)
+    after before
+
+new = start_hero(name=name, release=release, memory_bytes=memory_bytes, cpus=cpus, pids_max=pids_max, network=network, services=services, root=root, image=image)
+    after old_gone
+
+on fail
+# No snapshot was made, so nothing changed: the container that was stopped goes on.
+goes_on = hero_system_sal.container.container_start(req={id='hero_' + name})
+    when before.failed
+
+# All of this only with the snapshot in hand: else the volume is the only copy.
+new_gone = take_container(name='hero_' + name)
+    when before.ok
+data_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=root + '/volumes/' + name)
+    when before.ok
+    after new_gone
+data_back = hero_system_sal.btrfs.btrfs_snapshot(req={source=before.path, dest=root + '/volumes/' + name, readonly=false})
+    after data_gone
+old_back = start_hero(name=name, release=release_now, memory_bytes=memory_bytes, cpus=cpus, pids_max=pids_max, network=network, services=services, root=root, image=image)
+    when data_back.ok
+# What is in it runs again, and the next try can have its name.
+before_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=before.path)
+    when old_back.ok
+
+output container = new.container
+output release
+output snapshot = before.path
+
+# A container on the volume that is there.
+flow start_hero "Start a Hero on its volume"
+# Name of the Hero.
+input name: string
+# The release that it runs.
+input release: string
+# Memory that it may use, in bytes. So much again may go to swap.
+input memory_bytes: u64 = 2147483648
+# Processors that it may use.
+input cpus: float = 2.0
+# Processes and threads that it may have.
+input pids_max: u32 = 2048
+# Network of the engine; none for a test.
+input network: string = 'podman'
+# Services that must answer, by the name of their socket.
+input services: [string] = ['hero_router', 'blood_db', 'blood_indexer', 'blood_reflex']
+# The folder of hero_host_prepare.
+input root: string = '$PATH_VAR/heroes'
+# The image of hero_host_prepare.
+input image: string = 'localhost/hero_box:1'
+
+sockets = new_sockets(path=root + '/run/' + name)
+
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, labels={'hero.name': name, 'hero.release': release}, network=network, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, cap_add=['NET_ADMIN'], devices=[{host='/dev/net/tun'}], mounts=[{source=root + '/releases/' + release, target='/opt/hero/bin', read_only=true, volume=false}, {source=root + '/volumes/' + name, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760}})
+started = wait_op(op_id=made.op_id)
+up = each services -> service_up(sockets=sockets.path, service=item)
+    after started
+    parallel 8
+output container = 'hero_' + name
+output services_up = size(up)
+
+# One wait for an operation, half a minute at the most.
+flow wait_op "Wait for an operation"
+# The operation.
+input op_id: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+    timeout 30s
+    expect got.state == 'succeeded'
+output state = string(got.state)
+
+# A service answers when its socket is there. We see that from outside, and need no program inside.
+flow service_up "Wait for one service"
+# The folder of its sockets, new at each start.
+input sockets: string
+# The name of the service there.
+input service: string
+up = hero_system_sal.path.path_exists(path=sockets + '/local/' + service + '/rpc_bin.sock')
+    retry 20 every 250ms
+    expect up
+output up
+
+# Stop a container when it is there, with time to close its databases.
+flow stop_container "Stop a container when it is there"
+# Its whole name.
+input name: string
+seen = hero_system_sal.container.container_list(req={all=true, name=name})
+stopped = each seen.filter(c, c.?name.orValue('') == name) -> stop_one(id=item.?id.orValue(''))
+output count = size(stopped)
+
+# Stop one container.
+flow stop_one "Stop one container"
+# Its id.
+input id: string
+done = hero_system_sal.container.container_stop(req={id=id, timeout_ms=10000})
+    timeout 20s
+output done
+
+# Take a container away when it is there. None is fine too, so what comes after this always runs.
+flow take_container "Take a container away when it is there"
+# Its whole name.
+input name: string
+seen = hero_system_sal.container.container_list(req={all=true, name=name})
+gone = each seen.filter(c, c.?name.orValue('') == name) -> take_one(id=item.?id.orValue(''))
+output count = size(gone)
+
+# Take one container away, also while it runs.
+flow take_one "Take one container away"
+# Its id.
+input id: string
+gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
+output gone
+
+# A new folder for the sockets of a container: an old socket would look like a service that answers. It is not on the volume,
+# as the host must not change anything there: who lives in it can make a link that leads out.
+flow new_sockets "Make a new folder for sockets"
+# The folder.
+input path: string
+old = hero_system_sal.path.path_remove(req={path=path, recursive=true, missing_ok=true})
+gone = wait_op(op_id=old.op_id)
+made = hero_system_sal.path.path_mkdir(req={path=path, parents=true})
+    after gone
+output path = made.path

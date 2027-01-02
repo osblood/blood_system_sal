@@ -71,3 +71,12 @@ test "btrfs: what a caller is told" {
     assert said(.Quota, "Operation not permitted").hint == "the SAL's user may not change this subvolume"
     assert said(.Quota, "else").hint == ""
 }
+
+test "btrfs: a subvolume to a file and back" {
+    assert line(send("/a", "", "/f")) == "btrfs send -f /f /a"
+    assert line(send("/a", "/p", "/f")) == "btrfs send -f /f -p /p /a"
+    assert line(receive("/f", "/d")) == "btrfs receive -f /f /d"
+    assert line(enable_simple_quota("/a")) == "btrfs quota enable --simple /a"
+    assert received_name("At subvol web_1\n") == .Some("web_1") && received_name("At snapshot web_2\n") == .Some("web_2")
+    assert received_name("ERROR: no\n") is .None
+}

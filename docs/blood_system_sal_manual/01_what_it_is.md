@@ -22,7 +22,7 @@ The same happens with each container, account or package. Every app has its own 
 | run containers | on Docker or Podman, with their images and networks |
 | manage accounts and disks | accounts of a Hero, snapshots on a Btrfs disk |
 
-There are 333 such calls, which we call methods. [How it works](08_how_it_works.md) lists them by group. It also has a window, **System**, with an overview, your files, the work that runs and the settings: see [First start](02_first_start.md).
+There are 343 such calls, which we call methods. [How it works](08_how_it_works.md) lists them by group. It also has a window, **System**, with an overview, your files, the work that runs and the settings: see [First start](02_first_start.md).
 
 ## How it fits together
 
@@ -49,7 +49,7 @@ A shell script does better when you need something once, for yourself: you write
 
 State of 31 December 2026.
 
-- **It works:** all 333 methods are written. We sent the same requests to the Rust service and to this one, in more than 1,200 cases. None differed, but for a list of differences that we know and name.
+- **It works:** all 343 methods are written, ten of which the Rust service has not. We sent the same requests to the Rust service and to this one, in more than 1,200 cases. None differed, but for a list of differences that we know and name.
 - **Tried in containers:** installing and updating apps, packages on Ubuntu, and accounts.
 - **Never really run:** work on another machine over SSH, packages on other systems than Ubuntu, and limits on a Btrfs disk, among others.
 - **On a Mac** it runs, but containers were not tried there, and some things are for Linux only.

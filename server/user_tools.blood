@@ -121,6 +121,7 @@ priv fn write_with(argv: Vec<str>, text: str, what: str) needs { machine.Report,
     if !is_good(o) { fail machine.internal("$what failed: ${o.stderr().trim()}") }
 }
 pub fn write_as_root(path: str, text: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { write_with(rooted(write_file(path, false), is_root()), text, "sudo tee $path")? }
+pub fn append_as_root(path: str, text: str) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { write_with(rooted(write_file(path, true), is_root()), text, "sudo tee -a $path")? }
 pub fn write_as_user(name: str, path: str, text: str, append: bool) needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } { write_with(person(name, write_file(path, append)), text, "tee $path as $name")? }
 
 /// Whether we see it there. What lies in a folder that we may not enter is not there for us.

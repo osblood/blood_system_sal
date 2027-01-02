@@ -193,3 +193,37 @@ see  = "hero_system_sal.btrfs.btrfs_quota_list"
 [[method.not_for]]
 text = "cap memory or cpu of a hero user"
 see  = "hero_system_sal.user.user_limits_set"
+
+[[method]]
+name    = "btrfs_quota_enable_simple"
+summary = "Turn on quotas that count by owner and cost little with many snapshots"
+purposes = [
+  "enable simple quotas on the disk for the volumes",
+  "disk limits per subvolume without slow snapshots",
+]
+[[method.not_for]]
+text = "enable the older full quotas"
+see  = "hero_system_sal.btrfs.btrfs_quota_enable"
+
+[[method]]
+name    = "btrfs_send"
+summary = "Write a read-only snapshot, or its difference with an older one, to a file"
+purposes = [
+  "export a btrfs snapshot to a file",
+  "send only what changed since the last snapshot",
+  "move a subvolume to another machine",
+]
+[[method.not_for]]
+text = "make a snapshot on the same disk"
+see  = "hero_system_sal.btrfs.btrfs_snapshot"
+
+[[method]]
+name    = "btrfs_receive"
+summary = "Make a snapshot from a file of btrfs_send"
+purposes = [
+  "import a btrfs snapshot from a file",
+  "restore a subvolume that was sent from another host",
+]
+[[method.not_for]]
+text = "unpack a tar archive"
+see  = "hero_system_sal.archive.archive_extract"

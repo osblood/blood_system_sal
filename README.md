@@ -11,7 +11,7 @@
 - A service asks for work on the machine, and writes no scripts.
 - Each call checks who asks, and which paths it may touch.
 - Long work gives an id at once, with progress, a log, a time limit and a result.
-- It has the same contract as the Rust one: 333 methods in 17 domains, and all are written.
+- It has the same contract as the Rust one: 333 methods in 17 domains, and all are written. Ten more are only here, for [containers of others](docs/blood_system_sal_manual/03b_heroes_in_containers.md).
 
 ## Quick start
 

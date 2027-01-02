@@ -13,6 +13,20 @@ priv fn check_device(p: str, what: str) fails { machine.Trouble } {
 
 priv fn some(t: Option<str>) -> Option<str> { if t is .Some(x) && x != "" { .Some(x.clone()) } else { .None } }
 
+/// Written one way, each once: `cap_net_admin` is `NET_ADMIN`.
+pub fn capabilities(caps: Vec<str>) -> Vec<str> fails { machine.Trouble } {
+    let all: Vec<str> = []
+    for c in caps {
+        let up = c.trim().upper()
+        let name = if up.starts_with("CAP_") { up[4..up.len()].clone() } else { up }
+        let bad = name == ""
+        for b in std.bytes.of_str(name) { if !std.text.is_ascii_upper(b) && b != '_' { bad = true } }
+        if bad { fail machine.invalid("capability ${std.json.encode(c)}: a name like NET_ADMIN") }
+        if !all.contains(name) { all.push(name) }
+    }
+    all
+}
+
 /// The same spec with its devices and capabilities checked and written one way: `cap_net_admin` is `NET_ADMIN`, once.
 pub fn ContainerSpec.checked(sp: ContainerSpec) -> ContainerSpec fails { machine.Trouble } {
     let out = sp.clone()
@@ -28,16 +42,7 @@ pub fn ContainerSpec.checked(sp: ContainerSpec) -> ContainerSpec fails { machine
         out.devices = .Some(all)
     }
     if sp.cap_add is .Some(caps) {
-        let all: Vec<str> = []
-        for c in caps {
-            let up = c.trim().upper()
-            let name = if up.starts_with("CAP_") { up[4..up.len()].clone() } else { up }
-            let bad = name == ""
-            for b in std.bytes.of_str(name) { if !std.text.is_ascii_upper(b) && b != '_' { bad = true } }
-            if bad { fail machine.invalid("capability ${std.json.encode(c)}: a name like NET_ADMIN") }
-            if !all.contains(name) { all.push(name) }
-        }
-        out.cap_add = .Some(all)
+        out.cap_add = .Some(capabilities(caps)?)
     }
     out
 }
@@ -64,8 +69,9 @@ pub fn env_list(env: Option<Map<str, str>>) -> Vec<str> { let out: Vec<str> = []
 
 priv fn port_key(p: PortMap) -> str { "${p.container_port}/${match p.proto ?? .Tcp { .Udp => "udp", .Sctp => "sctp", .Tcp => "tcp" }}" }
 
-/// The body of `POST /containers/create`. The paths of its mounts were checked before.
-pub fn ContainerSpec.body(sp: ContainerSpec) -> str {
+/// The body of `POST /containers/create`, with what an isolated container gets on top. The paths of its mounts were checked before.
+pub fn body_of(sp: ContainerSpec, isolation: Option<Isolated>) -> str {
+    let own_users = if isolation is .Some(i) { i.what.own_users } else { false }
     let (exposed, bindings, keys): (Obj, Obj, Vec<str>) = (Obj {}, Obj {}, [])
     let ports = sp.ports.clone() ?? []
     for p in ports { let k = port_key(p); if !keys.contains(k) { keys.push(k) } }
@@ -75,8 +81,9 @@ pub fn ContainerSpec.body(sp: ContainerSpec) -> str {
         for p in ports { if port_key(p) == k { here.push("{\"HostIp\":${std.json.encode(p.host_ip.clone() ?? "")},\"HostPort\":\"${if p.host_port is .Some(n) { "$n" } else { "" }}\"}") } }
         bindings.put(k, list_of(here))
     }
-    let mounts = ["{\"Type\":\"${if m.volume { "volume" } else { "bind" }}\",\"Source\":${std.json.encode(m.source)},\"Target\":${std.json.encode(m.target)},\"ReadOnly\":${m.read_only}}" for m in sp.mounts.clone() ?? []]
+    let mounts = ["{\"Type\":\"${if m.volume { "volume" } else { "bind" }}\",\"Source\":${std.json.encode(m.source)},\"Target\":${std.json.encode(m.target)},\"ReadOnly\":${m.read_only}}" for m in sp.mounts.clone() ?? [] if m.volume || !own_users]
     let host = Obj {}
+    if isolation is .Some(i) { i.put(mut host, sp) }
     host.put("PortBindings", bindings.done())
     host.put("Mounts", list_of(mounts))
     host.flag("AutoRemove", sp.auto_remove)

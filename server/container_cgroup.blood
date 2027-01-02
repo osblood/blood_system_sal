@@ -1,0 +1,126 @@
+/// What the kernel knows of a container, and its limits while it runs. Cgroup v2, on this machine: no engine waits a second
+/// for a sample here, and it is right for a container that is paused.
+namespace sal.container
+
+priv const CGROUPS: str = "/sys/fs/cgroup"
+
+/// The number in a file with only that. `max` is no limit.
+pub fn limit_in(text: str) -> Option<u64> { let n: Option<u64> = try std.num.parse_u64(text.trim()); n }
+/// The number behind a name in a file like `memory.stat`.
+pub fn stat_in(text: str, name: str) -> u64 {
+    for l in text.lines() { if l.starts_with("$name ") { return std.num.parse_u64(l[name.len() + 1..l.len()].trim()) ?? 0 } }
+    0
+}
+/// `some avg10=1.50 avg60=0.25 ..`: the share of the last 10 seconds in which at least one task waited.
+pub fn waiting_in(text: str) -> f64 {
+    for l in text.lines() { for w in l.split(" ") { if l.starts_with("some ") && w.starts_with("avg10=") { return std.num.parse_f64(w[6..w.len()]) catch { _ => 0.0 } } } }
+    0.0
+}
+/// `200000 100000` is two CPUs, `max 100000` has no limit.
+pub fn cpus_in(text: str) -> Option<f32> {
+    let p = text.trim().split(" ")
+    if p.len() != 2 { return .None }
+    let (most, each) = (limit_in(p[0]), limit_in(p[1]) ?? 0)
+    if most is .Some(m) && each > 0 { .Some((m.to_f64() / each.to_f64()).to_f32()) } else { .None }
+}
+/// The folder of the container itself: what it made below that for its own programs is cut off.
+pub fn folder_in(cgroup: str, id: str) -> Option<str> {
+    for line in cgroup.lines() {
+        let l = line.clone()
+        if !l.starts_with("0::") { continue }
+        let at = ""
+        let path = l.replace("0::", "")
+        let parts = path.split("/")
+        for part in parts { if part == "" { continue }; at.push("/$part"); if part.contains(id) { return .Some(at.clone()) } }
+    }
+    .None
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+
+/// Where systemd puts those of Podman and Docker as root. Else its first process says it.
+priv fn Conn.folder(c: Conn, id: str) -> Option<str> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    for p in ["$CGROUPS/machine.slice/libpod-$id.scope", "$CGROUPS/system.slice/docker-$id.scope"] { if sal.user.is_there(p) { return .Some(p.clone()) } }
+    let pid = number(c.look(id)?, "State.Pid")
+    if pid == 0 { return .None }
+    if folder_in(read("/proc/$pid/cgroup"), id) is .Some(f) { .Some("$CGROUPS$f") } else { .None }
+}
+
+priv fn usage_at(at: str, id: str, name: str) -> ContainerUsage needs { std.sys.Fs } {
+    let stat = read("$at/memory.stat")
+    ContainerUsage {
+        id: id.clone(), name: name.clone(), paused: stat_in(read("$at/cgroup.events"), "frozen") == 1,
+        memory_bytes: limit_in(read("$at/memory.current")) ?? 0, anon_bytes: stat_in(stat, "anon"), file_bytes: stat_in(stat, "file"), kernel_bytes: stat_in(stat, "kernel"),
+        swap_bytes: limit_in(read("$at/memory.swap.current")) ?? 0, memory_max: limit_in(read("$at/memory.max")), memory_low: limit_in(read("$at/memory.low")) ?? 0,
+        swap_max: limit_in(read("$at/memory.swap.max")), cpus: cpus_in(read("$at/cpu.max")), cpu_usec: stat_in(read("$at/cpu.stat"), "usage_usec"),
+        pids: limit_in(read("$at/pids.current")) ?? 0, pids_max: limit_in(read("$at/pids.max")),
+        memory_waiting: waiting_in(read("$at/memory.pressure")), cpu_waiting: waiting_in(read("$at/cpu.pressure")),
+    }
+}
+
+/// One that runs, or is paused.
+priv fn Conn.alive(c: Conn, given: str) -> (str, str, str) needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let v = c.look(given)?
+    let (id, name) = (text(v, "Id"), bare(text(v, "Name")))
+    let .Some(at) = c.folder(id)? else { fail machine.conflict("container $name is not running, or this kernel has no cgroup v2") }
+    (at, id, name)
+}
+
+pub fn Conn.usage(c: Conn, name: str, label: str) -> Vec<ContainerUsage> needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    let out: Vec<ContainerUsage> = []
+    for s in c.list(true, name, label)? {
+        if s.state != ContainerState.Running && s.state != ContainerState.Paused { continue }
+        // It may have ended since the list was made.
+        let at = c.folder(s.id) catch { _ => .None }
+        if at is .Some(f) { out.push(usage_at(f, s.id, s.name)) }
+    }
+    out
+}
+
+/// Into the file that is there: these files are the kernel, and cannot be replaced by another.
+priv fn tell_kernel(file: str, what: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Append)?
+    let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(what))
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e }
+}
+
+/// The kernel says "try again" when it got less than was asked. That is no fault: what is left is in the answer.
+pub fn Conn.reclaim(c: Conn, given: str, bytes: Option<u64>) -> ContainerUsage needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let (at, id, name) = c.alive(given)?
+    let file = "$at/memory.reclaim"
+    if !sal.user.is_there(file) { fail machine.unsupported("this kernel cannot push memory out on request (memory.reclaim, Linux 5.19)") }
+    let most = bytes ?? limit_in(read("$at/memory.current")) ?? 0
+    if !sal.user.is_root() { fail machine.trouble(.Forbidden, "only root can push memory of a container out") }
+    // Not with `tee`, as elsewhere: that waits for ever when the kernel says "try again".
+    if (try tell_kernel(file, "$most")) is .Err(e) && (e.kind == .Denied || e.kind == .NotPermitted || e.kind == .Invalid) { fail machine.internal("$file: ${words(e)}") }
+    usage_at(at, id, name)
+}
+
+/// Through the engine, so that it knows them too. Podman takes them only on its own API.
+pub fn Conn.limit(c: Conn, r: ContainerLimitsReq) -> ContainerUsage needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+    if r.swap_bytes is .Some(_) && r.memory_bytes is .None { fail machine.invalid("swap_bytes needs memory_bytes: the engine counts them together") }
+    let (at, id, name) = c.alive(r.id)?
+    let (path, body) = if c.podman { ("/v4.0.0/libpod/containers/$id/update", podman_limits(r)) } else { ("/v${c.api}/containers/$id/update", docker_limits(r)) }
+    c.collect("POST", path, [], Body.Json(body))?.check("container limits")?
+    usage_at(at, id, name)
+}
+
+pub fn docker_limits(r: ContainerLimitsReq) -> str {
+    let o = Obj {}
+    if r.memory_bytes is .Some(n) { o.put("Memory", "$n"); if r.swap_bytes is .Some(s) { o.put("MemorySwap", "${n + s}") } }
+    if r.memory_low_bytes is .Some(n) { o.put("MemoryReservation", "$n") }
+    if r.cpus is .Some(x) { o.put("NanoCpus", "${(x.to_f64() * 1000000000.0).to_i64()}") }
+    if r.pids_max is .Some(n) { o.put("PidsLimit", "$n") }
+    o.done()
+}
+/// The form of OCI: a CPU is 100 ms in each 100 ms.
+pub fn podman_limits(r: ContainerLimitsReq) -> str {
+    let (o, memory) = (Obj {}, Obj {})
+    if r.memory_bytes is .Some(n) { memory.put("limit", "$n"); if r.swap_bytes is .Some(s) { memory.put("swap", "${n + s}") } }
+    if r.memory_low_bytes is .Some(n) { memory.put("reservation", "$n") }
+    if memory.done() != "{}" { o.put("memory", memory.done()) }
+    if r.cpus is .Some(x) { o.put("cpu", "{\"quota\":${(x.to_f64() * 100000.0).to_i64()},\"period\":100000}") }
+    if r.pids_max is .Some(n) { o.put("pids", "{\"limit\":$n}") }
+    o.done()
+}

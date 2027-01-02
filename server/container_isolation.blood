@@ -1,0 +1,78 @@
+/// A container for somebody that we do not trust: what it gets on top of a spec, in the words of the engine. Nothing here
+/// gives a right; each of these only takes one away or sets a limit.
+namespace sal.container
+
+/// So many user ids one container has.
+priv const IDS_EACH: u64 = 65536
+/// Where the range of the containers begins at the least: far above all accounts, and above those of `useradd`.
+priv const IDS_FROM: u64 = 2147483648
+/// Room for 16384 containers.
+priv const IDS: u64 = 1073741824
+
+/// What was asked, for the engine that has to do it.
+pub struct Isolated { pub what: ContainerIsolation, pub podman: bool }
+
+/// The same with its names written one way. Refused is what would take the isolation away again.
+pub fn ContainerIsolation.checked(i: ContainerIsolation, sp: ContainerSpec) -> ContainerIsolation fails { machine.Trouble } {
+    if sp.privileged { fail machine.invalid("an isolated container cannot be privileged") }
+    let net = sp.network.clone() ?? ""
+    if net == "host" || net.starts_with("container:") { fail machine.invalid("an isolated container has a network of its own, not ${std.json.encode(net)}") }
+    if i.swap_bytes is .Some(_) && sp.memory_bytes is .None { fail machine.invalid("swap_bytes needs memory_bytes: the engine counts them together") }
+    if i.pids_max == .Some(0u32) { fail machine.invalid("pids_max 0: nothing could run") }
+    if i.cpu_weight is .Some(w) && (w < 2 || w > 262144) { fail machine.invalid("cpu_weight $w is not 2..262144") }
+    if i.own_users {
+        // Written as `source:target:options`, so a colon would be read as the next part.
+        for m in sp.mounts.clone() ?? [] { if m.source.contains(":") || m.target.contains(":") { fail machine.invalid("mount ${m.source}: with own_users a path cannot have a colon") } }
+    }
+    let out = i.clone()
+    if i.cap_drop is .Some(caps) { out.cap_drop = .Some(capabilities(caps)?) }
+    out
+}
+
+/// Puts it in the `HostConfig` of a new container.
+pub fn Isolated.put(i: Isolated, mut host: Obj, sp: ContainerSpec) {
+    let w = i.what.clone()
+    if w.own_users {
+        host.text("UsernsMode", "auto:size=$IDS_EACH")
+        // What it may write is shifted with its ids, without a change on the disk. Only this form of a mount can say so.
+        host.put("Binds", strings(["${m.source}:${m.target}:${if m.read_only { "ro" } else { "rw,idmap" }}" for m in sp.mounts.clone() ?? [] if !m.volume]))
+    }
+    if w.no_new_privileges { host.put("SecurityOpt", "[\"no-new-privileges\"]") }
+    if w.cap_drop is .Some(c) { host.put("CapDrop", strings(c)) }
+    if w.pids_max is .Some(n) { host.put("PidsLimit", "$n") }
+    if w.memory_low_bytes is .Some(n) { host.put("MemoryReservation", "$n") }
+    if w.swap_bytes is .Some(n) { host.put("MemorySwap", "${(sp.memory_bytes ?? 0) + n}") }
+    if w.cpu_weight is .Some(n) { host.put("CpuShares", "$n") }
+    if w.log_max_bytes is .Some(n) { host.put("LogConfig", "{\"Type\":\"${if i.podman { "k8s-file" } else { "json-file" }}\",\"Config\":{\"max-size\":\"$n\"}}") }
+}
+
+/// Podman says only that it has no ids; we say what to do about it.
+pub fn about_ids(t: machine.Trouble) -> machine.Trouble { if t.message.contains("not enough unused IDs") { t.hinted("call engine_ids_prepare once on this host") } else { t } }
+
+/// The line that gives the containers of Podman their ids, behind all that were given out. `.None`: there is one already.
+pub fn ids_line(files: Vec<str>) -> Option<str> fails { machine.Trouble } {
+    let (from, have): (u64, u64) = (IDS_FROM, 0)
+    for f in files {
+        let here = false
+        for l in f.lines() {
+            let p = l.trim().split(":")
+            if p.len() != 3 { continue }
+            if p[0] == "containers" { here = true }
+            from = std.num.max(from, (std.num.parse_u64(p[1]) ?? 0) + (std.num.parse_u64(p[2]) ?? 0))
+        }
+        if here { have += 1 }
+    }
+    if have == files.len() { return .None }
+    if have > 0 { fail machine.conflict("`containers` is in only one of /etc/subuid and /etc/subgid: make them the same by hand") }
+    if from + IDS > 4294967294 { fail machine.conflict("no room for $IDS ids behind $from in /etc/subuid") }
+    .Some("containers:$from:$IDS\n")
+}
+
+pub fn Conn.prepare_ids(c: Conn) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if !c.podman { fail machine.unsupported("only Podman gives each container users of its own").hinted("name its socket in target, as root /run/podman/podman.sock") }
+    let paths = ["/etc/subuid", "/etc/subgid"]
+    let files = [std.sys.Fs.read_text(p) catch { _ => "" } for p in paths]
+    let .Some(line) = ids_line(files)? else { return false }
+    for i in 0..paths.len() { sal.user.append_as_root(paths[i], "${if files[i] == "" || files[i].ends_with("\n") { "" } else { "\n" }}$line")? }
+    true
+}

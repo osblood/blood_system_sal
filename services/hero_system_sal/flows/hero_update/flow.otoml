@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "hero_update"
+title  = "Put a Hero on another release, in place"
+line   = "Keeps its volume, keys and name; takes a snapshot first, and puts programs and data back when the new ones do not answer"

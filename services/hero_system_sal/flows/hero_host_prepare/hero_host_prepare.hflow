@@ -1,0 +1,76 @@
+# Make this machine ready for Heroes in containers. Safe to run again: what
+# is there stays. The System SAL has to run as root.
+flow hero_host_prepare "Make this machine ready for Heroes in containers"
+folder hero_system_sal
+on_failure fail_fast
+
+# Folder on btrfs for releases, templates, volumes and snapshots.
+input root: string = '$PATH_VAR/heroes'
+# The image that every Hero container starts from; made when it is not there.
+input image: string = 'localhost/hero_box:1'
+# The socket of Podman as root. It becomes the engine of this System SAL.
+input socket: string = '/run/podman/podman.sock'
+
+# Only Podman gives each container users of its own.
+engine_set = hero_system_sal.config.config_set(req={key='container.socket', value=socket})
+
+engine = hero_system_sal.container.engine_info(target={})
+    after engine_set
+    expect engine.kind == 'podman'
+
+ids = hero_system_sal.container.engine_ids_prepare(target={})
+    after engine
+
+home = hero_system_sal.path.path_mkdir(req={path=root, parents=true})
+on_btrfs = hero_system_sal.btrfs.btrfs_usage(path=home.path)
+
+folders = each ['releases', 'templates', 'volumes', 'snapshots', 'run', 'image'] -> folder(path=home.path + '/' + item)
+    after on_btrfs
+    parallel 5
+
+# The image has only what the programs of Hero link to.
+have = hero_system_sal.container.image_inspect(req={image=image})
+    after engine
+    no retry
+
+recipe = hero_system_sal.path.path_write(req={path=home.path + '/image/Dockerfile', data='FROM docker.io/library/ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git iproute2 libssl3t64 openssh-client && rm -rf /var/lib/apt/lists/*\n', mode='overwrite', parents=true, atomic=true})
+    when have.failed
+    after folders
+
+build = hero_system_sal.container.image_build(req={context=home.path + '/image', tags=[image], no_cache=false, pull=false})
+    after recipe
+
+built = loop wait_op(op_id=build.op_id, state='running') until item.state != 'queued' && item.state != 'running'
+    max 20
+    timeout 10m
+
+# There now, whether it was before or not.
+image_there = join have
+    ok: true
+    failed: has(built.op_id)
+
+final = hero_system_sal.container.image_inspect(req={image=image})
+    after image_there
+
+output root = home.path
+output engine = engine.version
+output image_id = final.summary.id
+output ids_added = ids
+
+# One folder.
+flow folder "Make a folder"
+# Where it comes.
+input path: string
+made = hero_system_sal.path.path_mkdir(req={path=path, parents=true})
+output path = made.path
+
+# One wait for an operation, half a minute at the most.
+flow wait_op "Wait for an operation"
+# The operation.
+input op_id: string
+# How it was.
+input state: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+output op_id = op_id
+output before = state
+output state = string(got.state)

@@ -1,0 +1,9 @@
+# hero_system_sal.container — RPCs for containers that are not trusted
+
+service ContainerIsolationService {
+  engine_ids_prepare(target: ContainerTarget)           -> bool              # give Podman a range of user ids for own_users, once per host (root); false=was there
+  container_create_isolated(req: ContainerIsolatedReq)  -> shared:OpRef      # container_create with isolation; ASYNC→container_create_result
+  container_limits_set(req: ContainerLimitsReq)         -> ContainerUsage    # change limits without a restart
+  container_reclaim(req: ContainerReclaimReq)           -> ContainerUsage    # push its memory to swap (root, cgroup v2); best after container_pause
+  container_usage(req: ContainerListReq)                -> [ContainerUsage]  # from the kernel, without waiting; containers that do not run are left out
+}

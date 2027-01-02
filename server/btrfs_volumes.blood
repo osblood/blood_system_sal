@@ -33,10 +33,12 @@ pub fn trouble_of(what: str, f: BtrfsFault) -> machine.Trouble {
 /// So much a list of all subvolumes can be.
 priv const MOST: u64 = 67108864
 
-priv fn run(argv: Vec<str>) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+priv fn run(argv: Vec<str>) -> str needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } { run_both(argv)?.0 }
+/// What it wrote, and what it said beside that.
+priv fn run_both(argv: Vec<str>) -> (str, str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
     let spec = machine.Spec { program: argv[0].clone(), args: argv.slice(1, argv.len()), silent: true, most_bytes: MOST }
     let o = provide { machine.Report.Quiet } { machine.run(spec)? } catch { t => fail BtrfsFault { kind: if t.code == machine.Code.ToolMissing { .Missing } else { .Command }, text: if t.code == machine.Code.ToolMissing { "No such file or directory (os error 2)" } else { t.message.clone() } } }
-    if o.code == .Some(0i32) { return o.stdout() }
+    if o.code == .Some(0i32) { return (o.stdout(), o.stderr()) }
     let said = o.stderr().trim()
     fail BtrfsFault { kind: .Command, text: "Command '${argv[0]}' failed with exit code ${o.code ?? -1}: ${if said == "" { "no error message available" } else { said }}" }
 }
@@ -103,6 +105,30 @@ pub fn turn_quotas_on(path: str) needs { machine.Places, std.sys.Fs, std.sys.Pro
     must_be_btrfs(path)?
     if has_quotas(path)? { return }
     let _ = run_as_root(enable_quota(path)) catch { f => fail inside(f, .Quota, "Failed to enable quota for $path") }
+}
+
+/// They count by who made the data, so a snapshot costs nothing extra. Who has the other kind keeps it.
+pub fn turn_simple_quotas_on(path: str) needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_be_btrfs(path)?
+    if has_quotas(path)? { return }
+    let _ = run_as_root(enable_simple_quota(path)) catch { f => fail inside(f, .Quota, "Failed to enable simple quotas for $path") }
+}
+
+/// A file that is half written does not stay.
+pub fn send_to(source: str, parent: str, dest: str) -> BtrfsSent needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    let part = "$dest.part"
+    let _ = run_as_root(send(source, parent, part)) catch { f => { let _ = try run_as_root(["rm", "-f", part.clone()]); fail inside(f, .Command, "Failed to send $source") } }
+    let _ = run_as_root(["mv", "-f", part.clone(), dest.clone()])?
+    let size = run_as_root(["stat", "-c", "%s", dest.clone()])?
+    BtrfsSent { path: dest.clone(), bytes: std.num.parse_u64(size.trim()) ?? 0 }
+}
+
+pub fn receive_from(src: str, dir: str) -> BtrfsSubvolume needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {
+    must_be_btrfs(dir)?
+    let said = run_both(sal.user.rooted(receive(src, dir), sal.user.is_root())) catch { f => fail inside(f, .Command, "Failed to receive $src in $dir") }
+    // A whole one is named on the one stream, a difference on the other.
+    let .Some(name) = received_name("${said.0}\n${said.1}") else { fail BtrfsFault { kind: .Unreadable, text: "btrfs receive did not say what it made" } }
+    subvolume_at(std.path.join(dir, name))?
 }
 
 priv fn read_quotas(path: str) -> Vec<BtrfsQuotaGroup> needs { machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { BtrfsFault } {

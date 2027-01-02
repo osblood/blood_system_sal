@@ -1,0 +1,55 @@
+namespace sal.container
+
+priv fn spec() -> ContainerSpec { ContainerSpec { image: "a", auto_remove: false, tty: false, privileged: false, start: false, memory_bytes: .Some(1000), mounts: .Some([Mount { source: "/v", target: "/data", read_only: false, volume: false }, Mount { source: "/r", target: "/opt", read_only: true, volume: false }, Mount { source: "named", target: "/n", read_only: false, volume: true }]) } }
+priv fn all_of_it() -> ContainerIsolation { ContainerIsolation { own_users: true, no_new_privileges: true, cap_drop: .Some(["cap_net_raw", "MKNOD"]), pids_max: .Some(64), memory_low_bytes: .Some(10), swap_bytes: .Some(500), cpu_weight: .Some(512), log_max_bytes: .Some(4096) } }
+
+test "isolation: what the engine is asked" {
+    let sp = spec()
+    let b = body_of(sp, .Some(Isolated { what: all_of_it().checked(sp)?, podman: true }))
+    for part in ["\"UsernsMode\":\"auto:size=65536\"", "\"Binds\":[\"/v:/data:rw,idmap\",\"/r:/opt:ro\"]", "\"SecurityOpt\":[\"no-new-privileges\"]", "\"CapDrop\":[\"NET_RAW\",\"MKNOD\"]", "\"PidsLimit\":64", "\"MemoryReservation\":10", "\"MemorySwap\":1500", "\"CpuShares\":512", "\"Type\":\"k8s-file\",\"Config\":{\"max-size\":\"4096\"}"] { assert b.contains(part) }
+    // A volume of the engine stays a mount, and a folder is not there twice.
+    assert b.contains("\"Source\":\"named\"") && !b.contains("\"Source\":\"/v\"")
+}
+
+test "isolation: without it nothing changes" {
+    let b = body_of(spec(), .None)
+    for part in ["UsernsMode", "Binds", "SecurityOpt", "CapDrop", "PidsLimit", "LogConfig"] { assert !b.contains(part) }
+    assert b.contains("\"Source\":\"/v\"")
+}
+
+test "isolation: what would undo it is refused" {
+    let sp = spec()
+    sp.privileged = true
+    assert (try all_of_it().checked(sp)) is .Err(_)
+    for net in ["host", "container:other"] { let s = spec(); s.network = .Some(net.clone()); assert (try all_of_it().checked(s)) is .Err(_) }
+    let s = spec()
+    s.memory_bytes = .None
+    assert (try all_of_it().checked(s)) is .Err(_)
+    let c = spec()
+    c.mounts = .Some([Mount { source: "/v:/etc", target: "/x", read_only: false, volume: false }])
+    assert (try all_of_it().checked(c)) is .Err(_)
+}
+
+test "isolation: a range of ids behind all others, once" {
+    assert ids_line(["a:100000:65536\n", ""])? == .Some("containers:2147483648:1073741824\n")
+    assert ids_line(["a:2147483648:65536\n", "a:2147483648:65536\n"])? == .Some("containers:2147549184:1073741824\n")
+    assert ids_line(["containers:5:6\n", "x:1:2\ncontainers:5:6\n"])? is .None
+    assert (try ids_line(["containers:5:6\n", ""])) is .Err(_)
+    assert (try ids_line(["a:4000000000:100000\n", ""])) is .Err(_)
+}
+
+test "cgroup: the files of the kernel" {
+    assert limit_in("max\n") is .None && limit_in("42\n") == .Some(42u64)
+    assert stat_in("anon 5\nfile 7\nfile_mapped 9\n", "file") == 7 && stat_in("anon 5\n", "kernel") == 0
+    assert waiting_in("some avg10=1.50 avg60=0.25 avg300=0.00 total=9\nfull avg10=0.50 avg60=0.10\n") == 1.5 && waiting_in("") == 0.0
+    assert cpus_in("150000 100000\n") == .Some(1.5f32) && cpus_in("max 100000\n") is .None
+    assert folder_in("0::/machine.slice/libpod-abc.scope/container/x\n", "abc") == .Some("/machine.slice/libpod-abc.scope")
+    assert folder_in("0::/user.slice\n", "abc") is .None
+}
+
+test "cgroup: limits in the words of both engines" {
+    let r = ContainerLimitsReq { id: "x", memory_bytes: .Some(100), swap_bytes: .Some(20), cpus: .Some(1.5), pids_max: .Some(9) }
+    assert docker_limits(r) == "{\"Memory\":100,\"MemorySwap\":120,\"NanoCpus\":1500000000,\"PidsLimit\":9}"
+    assert podman_limits(r) == "{\"memory\":{\"limit\":100,\"swap\":120},\"cpu\":{\"quota\":150000,\"period\":100000},\"pids\":{\"limit\":9}}"
+    assert podman_limits(ContainerLimitsReq { id: "x" }) == "{}"
+}

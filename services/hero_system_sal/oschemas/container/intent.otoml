@@ -996,3 +996,67 @@ purposes = [
 [[method.not_for]]
 text = "start a stage"
 see  = "hero_system_sal.container.solution_stage"
+
+[[method]]
+name    = "engine_ids_prepare"
+summary = "Give Podman a range of user ids for containers, once per host"
+purposes = [
+  "prepare this server so every container gets its own users",
+  "podman says not enough unused IDs in user namespace",
+  "set up subuid and subgid for containers",
+  "make the host ready for isolated containers",
+]
+[[method.not_for]]
+text = "install a container engine"
+see  = "hero_system_sal.container.engine_deploy"
+
+[[method]]
+name    = "container_create_isolated"
+summary = "Create a container for somebody who is not trusted: users, rights and limits of its own"
+purposes = [
+  "run a container for a customer that I do not trust",
+  "root in the container must not be root on the host",
+  "create a container with a process limit and no extra capabilities",
+  "limit the swap and the log size of a new container",
+  "start a hosted Hero in its own user namespace",
+]
+[[method.not_for]]
+text = "create an ordinary container"
+see  = "hero_system_sal.container.container_create"
+
+[[method]]
+name    = "container_limits_set"
+summary = "Change memory, CPU and process limits of a running container"
+purposes = [
+  "give this container more memory without a restart",
+  "limit the running container to one CPU",
+  "change the process limit of a live container",
+]
+[[method.not_for]]
+text = "set limits of an operating system user"
+see  = "hero_system_sal.user.user_limits_set"
+
+[[method]]
+name    = "container_reclaim"
+summary = "Push the memory of a container to swap"
+purposes = [
+  "free the memory of a paused container",
+  "put an idle container to sleep and get its memory back",
+  "move the memory of this container to swap",
+]
+[[method.not_for]]
+text = "stop the processes of a container for a while"
+see  = "hero_system_sal.container.container_pause"
+
+[[method]]
+name    = "container_usage"
+summary = "Memory, swap, CPU, processes and limits of containers, from the kernel"
+purposes = [
+  "how much memory do all containers use right now",
+  "is a container waiting for memory or CPU",
+  "read the limits that the kernel keeps for a container",
+  "memory of a paused container",
+]
+[[method.not_for]]
+text = "network and disk traffic of one container"
+see  = "hero_system_sal.container.container_stats"

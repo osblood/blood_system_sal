@@ -3,6 +3,7 @@ namespace sal.container
 
 pub enum Todo {
     Create(ContainerSpec),
+    CreateIsolated(ContainerIsolatedReq),
     Run(ContainerRunReq),
     Exec { req: ContainerExecReq, most: u64 },
     Export { id: str, dest: str, overwrite: bool },
@@ -36,6 +37,12 @@ pub fn do_container(w: ContainerWork) -> str needs { machine.Report, machine.Pla
             let made = c.create(sp)?
             machine.info("sal.container", "created container ${made.name} (${made.id})")
             if sp.start { let _ = c.switch(made.id, "start", "")?; machine.info("sal.container", "started ${made.name}") }
+            std.json.encode(made)
+        }
+        .CreateIsolated(r) => {
+            machine.info("sal.container", "creating isolated container from ${r.spec.image}")
+            let made = c.create_with(r.spec, .Some(Isolated { what: r.isolation.clone(), podman: c.podman }))?
+            if r.spec.start { let _ = c.switch(made.id, "start", "")? }
             std.json.encode(made)
         }
         .Run(r) => std.json.encode(c.run(r)?),

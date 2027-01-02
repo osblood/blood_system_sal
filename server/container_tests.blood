@@ -61,7 +61,7 @@ test "container: the body of a new container" {
         image: "alpine", ports: .Some([PortMap { container_port: 80, host_port: .Some(8080) }, PortMap { container_port: 80 }, PortMap { container_port: 53, proto: .Some(.Udp) }]),
         mounts: .Some([Mount { source: "/data", target: "/d", read_only: true }]), env: .Some(env), cpus: .Some(0.5), memory_bytes: .Some(1024),
     }
-    let v = std.json.Value.parse(sp.body())?
+    let v = std.json.Value.parse(body_of(sp, .None))?
     let web = each_of(v, "HostConfig.PortBindings.80/tcp") { b => text(b, "HostPort") }
     assert web.len() == 2 && web[0] == "8080" && web[1] == ""
     assert find(v, "ExposedPorts.53/udp") is .Some(_)

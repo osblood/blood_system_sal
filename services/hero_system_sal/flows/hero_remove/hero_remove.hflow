@@ -1,0 +1,73 @@
+# Take a Hero away: its container, and its volume with its keys. Unless that is
+# not wanted, a last snapshot stays in the folder snapshots.
+flow hero_remove "Take a Hero away"
+folder hero_system_sal
+on_failure fail_fast
+
+# Name of the Hero.
+input name: string
+# Keep a last snapshot.
+input keep: bool = true
+# The folder of hero_host_prepare.
+input root: string = '$PATH_VAR/heroes'
+
+# Wrong names stop here.
+there = hero_system_sal.btrfs.btrfs_subvolume_info(path=root + '/volumes/' + name)
+
+stopped = stop_container(name='hero_' + name)
+    after there
+
+choice = branch
+    save: keep
+    drop: else
+
+last = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/volumes/' + name, dest=root + '/snapshots/' + name + '_last', readonly=true})
+    when choice.save
+    after stopped
+
+saved = join choice
+    save: last.path
+    drop: ''
+
+container_gone = take_container(name='hero_' + name)
+    after saved, stopped
+
+volume_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=root + '/volumes/' + name)
+    after container_gone
+
+sockets_gone = hero_system_sal.path.path_remove(req={path=root + '/run/' + name, recursive=true, missing_ok=true})
+    after container_gone
+
+output snapshot = saved
+output removed = volume_gone
+
+# Stop a container when it is there, with time to close its databases.
+flow stop_container "Stop a container when it is there"
+# Its whole name.
+input name: string
+seen = hero_system_sal.container.container_list(req={all=true, name=name})
+stopped = each seen.filter(c, c.?name.orValue('') == name) -> stop_one(id=item.?id.orValue(''))
+output count = size(stopped)
+
+# Stop one container.
+flow stop_one "Stop one container"
+# Its id.
+input id: string
+done = hero_system_sal.container.container_stop(req={id=id, timeout_ms=10000})
+    timeout 20s
+output done
+
+# Take a container away when it is there. None is fine too, so what comes after this always runs.
+flow take_container "Take a container away when it is there"
+# Its whole name.
+input name: string
+seen = hero_system_sal.container.container_list(req={all=true, name=name})
+gone = each seen.filter(c, c.?name.orValue('') == name) -> take_one(id=item.?id.orValue(''))
+output count = size(gone)
+
+# Take one container away, also while it runs.
+flow take_one "Take one container away"
+# Its id.
+input id: string
+gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
+output gone

@@ -5,7 +5,7 @@ priv fn failed(what: str, f: BtrfsFault) -> rpcbin.Fault { sal.engine.fault(trou
 /// Before anything is made there.
 priv fn must_be_free(path: str) needs { std.sys.Fs } fails { rpcbin.Fault } { if sal.user.is_there(path) { fail sal.engine.fault(machine.trouble(.AlreadyExists, "$path already exists")) } }
 
-pub layer BtrfsApi.Live: BtrfsApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+pub layer BtrfsApi.Live: BtrfsApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Random } {
     fn btrfs_mounts() -> std.Vec<BtrfsMount> fails { rpcbin.Fault } { all_mounts() catch { f => fail failed("btrfs mounts", f) } }
     fn btrfs_usage(path: str) -> BtrfsUsage fails { rpcbin.Fault } {
         let p = sal.engine.path(path, .Read)?
@@ -52,4 +52,29 @@ pub layer BtrfsApi.Live: BtrfsApi needs { sal.engine.Engine, rpcbin.Caller, mach
             .Err(group) => fail sal.engine.fault(machine.internal("btrfs quota limit: qgroup $group is gone after the change")),
         }
     }
+    fn btrfs_quota_enable_simple(path: str) -> bool fails { rpcbin.Fault } {
+        let p = sal.engine.path(path, .Write)?
+        turn_simple_quotas_on(p) catch { f => fail failed("btrfs quota enable", f) }
+        true
+    }
+    fn btrfs_send(req: BtrfsSendReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let source = sal.engine.path(req.source, .Read)?
+        let parent = if req.parent is .Some(p) { sal.engine.path(p, .Read)? } else { "" }
+        let dest = sal.engine.path(req.dest, .Write)?
+        if !req.overwrite { must_be_free(dest)? }
+        sal.engine.submit(sal.engine.Order {
+            kind: "btrfs.btrfs_send", title: "btrfs send $source -> $dest", options: req.op.clone(), work: .Btrfs(.Send { source: source.clone(), parent, dest: dest.clone() }),
+            locks: [sal.engine.Lock { key: "path:$source", alone: false }, sal.engine.Lock { key: "path:$dest", alone: true }],
+        })
+    }
+    fn btrfs_send_result(op_id: str) -> BtrfsSent fails { rpcbin.Fault } { sal.engine.result<BtrfsSent>(op_id, "btrfs.btrfs_send")? }
+    fn btrfs_receive(req: BtrfsReceiveReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let src = sal.engine.path(req.src, .Read)?
+        let dir = sal.engine.path(req.dir, .Write)?
+        sal.engine.submit(sal.engine.Order {
+            kind: "btrfs.btrfs_receive", title: "btrfs receive $src -> $dir", options: req.op.clone(), work: .Btrfs(.Receive { src: src.clone(), dir: dir.clone() }),
+            locks: [sal.engine.Lock { key: "path:$src", alone: false }, sal.engine.Lock { key: "path:$dir", alone: true }],
+        })
+    }
+    fn btrfs_receive_result(op_id: str) -> BtrfsSubvolume fails { rpcbin.Fault } { sal.engine.result<BtrfsSubvolume>(op_id, "btrfs.btrfs_receive")? }
 }

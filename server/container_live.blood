@@ -29,6 +29,11 @@ pub fn audit(what: str) needs { sal.engine.Engine, rpcbin.Caller, std.sys.Clock 
 pub fn is_master() -> bool needs { rpcbin.Caller } { let who = rpcbin.Caller.who(); who.box || who.admin }
 priv fn need_master(why: str) needs { rpcbin.Caller } fails { rpcbin.Fault } { if !is_master() { fail sal.engine.fault(machine.trouble(.Forbidden, why)) } }
 
+/// The kernel that we ask is that of this machine.
+priv fn here_only(target: Option<ContainerTarget>) needs { sal.engine.Engine, rpcbin.Caller, machine.Places, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    if host_of(socket_of(target)?) is .Some(h) { fail sal.engine.fault(machine.unsupported("the engine is on $h: ask the System SAL there")) }
+}
+
 /// On another host the same name is another container: `container:web` is `container:<host>/web` there. Here the host is "".
 pub fn host_key(key: str, host: str) -> str {
     if host == "" { return key.clone() }
@@ -106,6 +111,7 @@ priv fn secret_of(a: Option<RegistryAuth>) -> Vec<str> { if a is .Some(x) && som
 
 pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, sql.Db, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.ProcSys } {
     fn engine_info(target: ContainerTarget) -> EngineInfo fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.info() catch { t => fail sal.engine.fault(t) } } }
+    fn engine_ids_prepare(target: ContainerTarget) -> bool fails { rpcbin.Fault } { audit("engine ids prepare"); here_only(.Some(target.clone()))?; provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.prepare_ids() catch { t => fail sal.engine.fault(t) } } }
     fn engine_deploy(req: EngineDeployReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
         let host = (req.ssh.clone() ?? "").trim()
         let title = "engine deploy ${req.ssh.clone() ?? "local"}"
@@ -128,6 +134,11 @@ pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Call
         let sp = check_spec(req)?
         begin(Plan { kind: "container_create", title: "container create ${sp.image}", target: sp.target.clone(), options: sp.op.clone(), alone: named(sp.name), todo: .Create(sp.clone()) })?
     }
+    fn container_create_isolated(req: ContainerIsolatedReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
+        let sp = check_spec(req.spec)?
+        let isolation = req.isolation.checked(sp) catch { t => fail sal.engine.fault(t) }
+        begin(Plan { kind: "container_create", title: "container create isolated ${sp.image}", target: sp.target.clone(), options: sp.op.clone(), alone: named(sp.name), todo: .CreateIsolated(ContainerIsolatedReq { spec: sp.clone(), isolation }) })?
+    }
     fn container_create_result(op_id: str) -> ContainerCreated fails { rpcbin.Fault } { sal.engine.result<ContainerCreated>(op_id, "container.container_create")? }
     fn container_run(req: ContainerRunReq) -> sal.shared.OpRef fails { rpcbin.Fault } {
         let sp = check_spec(req.spec)?
@@ -148,6 +159,9 @@ pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Call
     }
     fn container_pause(req: ContainerRef) -> bool fails { rpcbin.Fault } { audit("container pause ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "pause", "") catch { t => fail sal.engine.fault(t) } } }
     fn container_unpause(req: ContainerRef) -> bool fails { rpcbin.Fault } { audit("container unpause ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.switch(req.id, "unpause", "") catch { t => fail sal.engine.fault(t) } } }
+    fn container_limits_set(req: ContainerLimitsReq) -> ContainerUsage fails { rpcbin.Fault } { audit("container limits ${req.id}"); here_only(req.target)?; provide { machine.Report.Quiet } { let c = here(req.target)?; c.limit(req) catch { t => fail sal.engine.fault(t) } } }
+    fn container_reclaim(req: ContainerReclaimReq) -> ContainerUsage fails { rpcbin.Fault } { audit("container reclaim ${req.id}"); here_only(req.target)?; provide { machine.Report.Quiet } { let c = here(req.target)?; c.reclaim(req.id, req.bytes) catch { t => fail sal.engine.fault(t) } } }
+    fn container_usage(req: ContainerListReq) -> std.Vec<ContainerUsage> fails { rpcbin.Fault } { here_only(req.target)?; provide { machine.Report.Quiet } { let c = here(req.target)?; c.usage(req.name.clone() ?? "", req.label.clone() ?? "") catch { t => fail sal.engine.fault(t) } } }
     fn container_remove(req: ContainerRemoveReq) -> bool fails { rpcbin.Fault } { audit("container remove ${req.id}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove(req.id, req.force, req.volumes) catch { t => fail sal.engine.fault(t) } } }
     fn container_logs(req: ContainerLogsReq) -> ContainerLogs fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(req.target)?; c.logs(req.id, req.tail, if req.since is .Some(t) { .Some(t.secs) } else { .None }, req.timestamps) catch { t => fail sal.engine.fault(t) } } }
     fn container_prune(target: ContainerTarget) -> PruneResult fails { rpcbin.Fault } { audit("container prune"); provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.prune("container") catch { t => fail sal.engine.fault(t) } } }

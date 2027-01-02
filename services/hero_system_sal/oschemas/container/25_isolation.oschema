@@ -1,0 +1,58 @@
+# hero_system_sal.container — isolation, live limits and use of containers that are not trusted
+
+# What a container gets for itself and what it may not have. ?=as the engine does it
+ContainerIsolation = {
+  own_users:         bool   # root inside is a user without rights outside; writable binds are id-mapped. Podman as root only; first engine_ids_prepare
+  no_new_privileges: bool   # setuid programs give no rights
+  cap_drop?:         [str]  # Linux capabilities taken away, e.g. "NET_RAW" or "ALL"; cap_add of the spec is added after it
+  pids_max?:         u32    # processes and threads
+  memory_low_bytes?: u64    # bytes the kernel leaves it when memory is short
+  swap_bytes?:       u64    # bytes on top of memory; needs memory_bytes in the spec
+  cpu_weight?:       u32    # 2..262144, share when CPUs are busy; 1024=normal
+  log_max_bytes?:    u64    # log file is cut at this size
+}
+
+# A container and its isolation
+ContainerIsolatedReq = {
+  spec:      ContainerSpec  # not privileged, not on the host network
+  isolation: ContainerIsolation
+}
+
+# New limits of a running container; ?=unchanged
+ContainerLimitsReq = {
+  target?:           ContainerTarget  # engine; ?=auto-discovered local engine
+  id:                str              # id or name
+  memory_bytes?:     u64              # bytes
+  memory_low_bytes?: u64              # bytes
+  swap_bytes?:       u64              # bytes on top of memory; needs memory_bytes
+  cpus?:             f32              # e.g. 0.5
+  pids_max?:         u32
+}
+
+# Push memory of a container to swap
+ContainerReclaimReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  id:      str              # id or name
+  bytes?:  u64              # ?=all that can go
+}
+
+# What the kernel counts for a container; also right while it is paused
+ContainerUsage = {
+  id:               str
+  name:             str
+  paused:           bool
+  memory_bytes:     u64   # all that counts for its limit
+  anon_bytes:       u64   # own data of its programs
+  file_bytes:       u64   # page cache charged to it
+  kernel_bytes:     u64
+  swap_bytes:       u64
+  memory_max?:      u64   # bytes; ?=∞
+  memory_low:       u64   # bytes
+  swap_max?:        u64   # bytes; ?=∞
+  cpus?:            f32   # ?=∞
+  cpu_usec:         u64   # CPU time since its start
+  pids:             u64
+  pids_max?:        u64   # ?=∞
+  memory_waiting:   f64   # % of the last 10 s in which a task waited for memory
+  cpu_waiting:      f64   # % of the last 10 s in which a task waited for a CPU
+}

@@ -1,0 +1,31 @@
+# hero_system_sal.btrfs — subvolumes as a file, and quotas that cost little
+
+# Write a read-only snapshot to a file
+BtrfsSendReq = {
+  source:    str               # read-only snapshot
+  parent?:   str               # read-only snapshot both sides have: only the difference goes
+  dest:      str               # file to write
+  overwrite: bool              # replace an existing dest
+  op?:       shared:OpOptions  # async options (wait, keep, title)
+}
+
+# Make a snapshot from a file of btrfs_send
+BtrfsReceiveReq = {
+  src: str               # file; only from a host you trust
+  dir: str               # folder on btrfs; the snapshot gets its old name there
+  op?: shared:OpOptions  # async options (wait, keep, title)
+}
+
+# A file that btrfs_send wrote
+BtrfsSent = {
+  path:  str
+  bytes: u64
+}
+
+service BtrfsStreamService {
+  btrfs_quota_enable_simple(path: str)    -> bool            # quotas that count by owner; only data written from now on. Kernels before 6.7 cannot mount the disk any more
+  btrfs_send(req: BtrfsSendReq)           -> shared:OpRef    # ASYNC→btrfs_send_result; root
+  btrfs_send_result(op_id: str)           -> BtrfsSent
+  btrfs_receive(req: BtrfsReceiveReq)     -> shared:OpRef    # ASYNC→btrfs_receive_result; root
+  btrfs_receive_result(op_id: str)        -> BtrfsSubvolume  # read-only; btrfs_snapshot makes a writable one
+}

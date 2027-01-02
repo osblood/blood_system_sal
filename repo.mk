@@ -4,9 +4,13 @@ NAME     = hsal
 CONTRACT = hero_system_sal
 
 ##@ blood_system_sal
+# What only we have: methods in files of their own, so that no method of the contract gets another id, and flows that use them.
+OURS = oschemas/btrfs/95_streams.oschema oschemas/container/25_isolation.oschema oschemas/container/95_isolation_rpc.oschema \
+       oschemas/btrfs/intent.otoml oschemas/container/intent.otoml \
+       flows/hero_host_prepare flows/hero_release_add flows/hero_make flows/hero_update flows/hero_remove
 .PHONY: contract
-contract: ## Copy the contract again from ../hero_system_sal. Commit it by itself
-	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_system_sal/services/hero_system_sal/ services/hero_system_sal/
+contract: ## Copy the contract again from ../hero_system_sal; what is only ours stays. Commit it by itself
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 $(addprefix --exclude=/,$(OURS)) ../hero_system_sal/services/hero_system_sal/ services/hero_system_sal/
 	@git status --short services
 
 .PHONY: manual

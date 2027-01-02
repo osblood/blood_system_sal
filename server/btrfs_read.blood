@@ -16,6 +16,20 @@ pub fn snapshot(source: str, dest: str, readonly: bool) -> Vec<str> {
     out
 }
 pub fn enable_quota(path: str) -> Vec<str> { ["btrfs", "quota", "enable", path.clone()] }
+pub fn enable_simple_quota(path: str) -> Vec<str> { ["btrfs", "quota", "enable", "--simple", path.clone()] }
+/// `parent` is a snapshot that the other side has too: then only what differs goes in the file.
+pub fn send(source: str, parent: str, dest: str) -> Vec<str> {
+    let out: Vec<str> = ["btrfs", "send", "-f", dest.clone()]
+    if parent != "" { out.push("-p"); out.push(parent.clone()) }
+    out.push(source.clone())
+    out
+}
+pub fn receive(src: str, dir: str) -> Vec<str> { ["btrfs", "receive", "-f", src.clone(), dir.clone()] }
+/// `At subvol web_1`, or `At snapshot web_2` for a difference: the name that it has.
+pub fn received_name(said: str) -> Option<str> {
+    for l in said.lines() { for start in ["At subvol ", "At snapshot "] { if l.starts_with(start) { return .Some(l[start.len()..l.len()].trim()) } } }
+    .None
+}
 pub fn show_quota(path: str) -> Vec<str> { ["btrfs", "qgroup", "show", path.clone()] }
 pub fn read_quota(path: str) -> Vec<str> { ["btrfs", "--format", "json", "qgroup", "show", "--raw", path.clone()] }
 pub fn limit_quota(most: Option<u64>, group: str, path: str) -> Vec<str> { ["btrfs", "qgroup", "limit", if most is .Some(n) { "$n" } else { "none" }, group.clone(), path.clone()] }

@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "hero_make"
+title  = "Make a Hero in a container"
+line   = "A volume from the template of a release, a container with users, limits and a network of its own, and a wait until its services answer; takes away what it made when it fails"

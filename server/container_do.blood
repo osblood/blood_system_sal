@@ -19,7 +19,8 @@ pub fn Conn.switch(c: Conn, id: str, verb: str, more: str) -> bool needs { machi
 pub fn Conn.remove(c: Conn, id: str, force: bool, volumes: bool) -> bool needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { let _ = c.act("DELETE", "/containers/${seg(id, "container")?}?force=$force&v=$volumes", "container remove")?; true }
 
 /// Pulls the image when it is not here and nobody forbade that.
-pub fn Conn.create(c: Conn, given: ContainerSpec) -> ContainerCreated needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
+pub fn Conn.create(c: Conn, given: ContainerSpec) -> ContainerCreated needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } { c.create_with(given, .None)? }
+pub fn Conn.create_with(c: Conn, given: ContainerSpec, isolation: Option<Isolated>) -> ContainerCreated needs { machine.Report, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { machine.Trouble } {
     let _ = seg(given.image, "image")?
     let sp = given.checked()?
     if (sp.pull ?? true) && !c.ask("GET", "/images/${sp.image}/json", Body.None)?.good() {
@@ -29,7 +30,7 @@ pub fn Conn.create(c: Conn, given: ContainerSpec) -> ContainerCreated needs { ma
     let parts: Vec<str> = []
     if some(sp.name) is .Some(n) { parts.push("name=${query(n)}") }
     if some(sp.platform) is .Some(p) { parts.push("platform=${query(p)}") }
-    let v = c.json("POST", "/containers/create${if parts.is_empty() { "" } else { "?${std.text.join(parts, "&")}" }}", Body.Json(sp.body()), "container create")?
+    let v = c.json("POST", "/containers/create${if parts.is_empty() { "" } else { "?${std.text.join(parts, "&")}" }}", Body.Json(body_of(sp, isolation)), "container create") catch { t => fail about_ids(t) }
     let id = text(v, "Id")
     let name = bare(text(c.look(id) catch { _ => std.json.Value.Null }, "Name"))
     machine.info(SRC, "created container $name (${short(id)})")

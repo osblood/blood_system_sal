@@ -1,0 +1,119 @@
+# Put a release of the Hero programs on this machine: one copy for all Heroes,
+# and the empty volume that a new Hero starts from. In that volume the services
+# are only registered, none ever ran: so it has no keys, and can be copied.
+flow hero_release_add "Put a release of the Hero programs on this machine"
+folder hero_system_sal
+on_failure fail_fast
+limits timeout 10m
+
+# Name of the release, e.g. main_118. One that is there is refused.
+input release: string
+# Folder with the programs.
+input source: string
+# The programs of the release, without hproc, which starts the others.
+input programs: [string] = ['hrouter', 'hdb', 'hindex', 'hreflex']
+# The folder of hero_host_prepare.
+input root: string = '$PATH_VAR/heroes'
+# The image of hero_host_prepare.
+input image: string = 'localhost/hero_box:1'
+
+home = hero_system_sal.path.path_mkdir(req={path=root, parents=true})
+
+# Refuses a release that is there: Heroes run from it, so it never changes.
+dir = hero_system_sal.path.path_mkdir(req={path=home.path + '/releases/' + release, parents=false})
+
+copied = each programs + ['hproc'] -> copy_program(source=source + '/' + item, dest=dir.path + '/' + item)
+    parallel 4
+
+volume = hero_system_sal.btrfs.btrfs_subvolume_create(path=home.path + '/templates/' + release + '_new')
+    after dir
+
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_template_' + release, image=image, entrypoint=['hproc'], cmd=['--server'], env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, network='none', auto_remove=false, tty=false, privileged=false, start=true, pull=false, mounts=[{source=dir.path, target='/opt/hero/bin', read_only=true, volume=false}, {source=volume.path, target='/root/hero', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true}})
+    after copied
+
+started = wait_op(op_id=made.op_id)
+
+proc = service_up(sockets=volume.path + '/var/sockets', service='hero_proc')
+    after started
+
+# Known to hproc from now on, and started by it when a Hero of this template starts.
+registered = each programs -> register(container='hero_template_' + release, program=item)
+    after proc
+    parallel 1
+
+stopped = hero_system_sal.container.container_stop(req={id='hero_template_' + release, timeout_ms=8000})
+    after registered
+
+template = hero_system_sal.btrfs.btrfs_snapshot(req={source=volume.path, dest=home.path + '/templates/' + release, readonly=true})
+    after stopped
+
+on fail
+half = hero_system_sal.path.path_remove(req={path=dir.path, recursive=true, missing_ok=true})
+
+finally
+container_gone = take_container(name='hero_template_' + release)
+    when volume.ok
+volume_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=volume.path)
+    after container_gone
+
+output release
+output programs_dir = dir.path
+output template = template.path
+
+# Copy one program.
+flow copy_program "Copy one program"
+# Where it is.
+input source: string
+# Where it goes.
+input dest: string
+copy = hero_system_sal.path.path_copy(req={src=source, dest=dest, recursive=false, overwrite=false, preserve=true})
+done = wait_op(op_id=copy.op_id)
+output state = done.state
+
+# Let one service tell hproc how to run it. It does not start.
+flow register "Register one service"
+# The container.
+input container: string
+# Its program.
+input program: string
+call = hero_system_sal.container.container_exec(req={id=container, cmd=[program, '--register']})
+done = wait_op(op_id=call.op_id)
+res = hero_system_sal.container.container_exec_result(op_id=call.op_id)
+    after done
+    expect has(res.success) && res.success
+output said = res.stdout
+
+# One wait for an operation, half a minute at the most.
+flow wait_op "Wait for an operation"
+# The operation.
+input op_id: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+    timeout 30s
+    expect got.state == 'succeeded'
+output state = string(got.state)
+
+# A service answers when its socket is there. We see that from outside, and need no program inside.
+flow service_up "Wait for one service"
+# The folder of its sockets, new at each start.
+input sockets: string
+# The name of the service there.
+input service: string
+up = hero_system_sal.path.path_exists(path=sockets + '/local/' + service + '/rpc_bin.sock')
+    retry 20 every 250ms
+    expect up
+output up
+
+# Take a container away when it is there. None is fine too, so what comes after this always runs.
+flow take_container "Take a container away when it is there"
+# Its whole name.
+input name: string
+seen = hero_system_sal.container.container_list(req={all=true, name=name})
+gone = each seen.filter(c, c.?name.orValue('') == name) -> take_one(id=item.?id.orValue(''))
+output count = size(gone)
+
+# Take one container away, also while it runs.
+flow take_one "Take one container away"
+# Its id.
+input id: string
+gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
+output gone

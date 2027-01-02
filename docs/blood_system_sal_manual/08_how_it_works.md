@@ -31,7 +31,7 @@ One SQLite file, `~/hero/var/blood_system_sal/blood_system_sal.sqlite`: settings
 
 ## The domains
 
-The 333 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
+The 343 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
 
 ```mindmap
 # Blood System SAL (18 Domains)
@@ -42,7 +42,7 @@ The 333 methods stand in 17 domains. One more, `shared`, has only types that the
 - Files & Archives
   - path (26)
   - archive (5)
-  - btrfs (10)
+  - btrfs (15)
 - Execution & Ops
   - cmd (5)
   - op (12)
@@ -56,7 +56,7 @@ The 333 methods stand in 17 domains. One more, `shared`, has only types that the
 - Code & Containers
   - git (98)
   - build (6)
-  - container (69)
+  - container (74)
   - guest (7)
 ```
 
@@ -73,9 +73,9 @@ The 333 methods stand in 17 domains. One more, `shared`, has only types that the
 | `install` | 17 | build tools, and Hero apps that are built already |
 | `git` | 98 | a whole git client as methods |
 | `build` | 6 | build a repo, and fetch what came out |
-| `container` | 69 | containers, images, volumes, networks, engines elsewhere, solutions |
+| `container` | 74 | containers, images, volumes, networks, engines elsewhere, solutions |
 | `guest` | 7 | containers that another Hero has on this machine |
-| `btrfs` | 10 | subvolumes, snapshots, quotas |
+| `btrfs` | 15 | subvolumes, snapshots, quotas, a snapshot as a file |
 | `op` | 12 | the operations: look, wait, cancel, keep, read their log |
 | `log` | 6 | the log of the service |
 | `config` | 5 | its settings |
@@ -91,7 +91,7 @@ A file is never whole in memory. Archives are read and written in parts of a meg
 |---|---|
 | `lib/machine/*_tests.blood` in blood_lib | the library, with files in memory |
 | `server/*_tests.blood` | the rules of the service |
-| `integration_test/` | the running service: commands, each call that this manual shows, streams, locks, builds, subvolumes, a stop, a crash. By hand: `solutions.py` |
+| `integration_test/` | the running service: commands, each call that this manual shows, streams, locks, builds, subvolumes, a stop, a crash. By hand: `solutions.py`, and as root `isolation.py` and `heroes.py` |
 | `integration_tests/e2e/` | what changes a whole machine, in containers: releases, packages, accounts |
 | `compatibility_test/` | each call to both services, answer against answer |
 
