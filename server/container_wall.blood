@@ -1,0 +1,164 @@
+/// The wall around the networks of containers that are not trusted. It is one table of nftables for all of them, and it only
+/// takes away: what other rules of this machine close stays closed, and what has no walled bridge never meets it.
+///
+/// Each container has a bridge of its own, and the rules go by the name of the bridge. So a new one is behind the wall from its
+/// first packet, and nobody can take the address of a neighbour: with `NET_ADMIN` inside, on one shared bridge, it could.
+namespace sal.container
+
+/// How the name of every walled bridge begins. The kernel takes 15 letters.
+priv const BRIDGES: str = "hwall"
+pub const WALL_LABEL: str = "hero.wall"
+priv const WALL_FILE: str = "/etc/hero_wall.nft"
+priv const WALL_UNIT: str = "hero-wall.service"
+priv const WALL_UNIT_FILE: str = "/etc/systemd/system/hero-wall.service"
+
+/// Every address that is not of the internet.
+priv const NOT_PUBLIC: str = "0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3"
+/// Each rule that stops something says its name, so that a missing one is seen.
+priv fn stops() -> Vec<str> { ["ipv6", "false sender", "this machine", "each other", "closed net", "from outside"] }
+
+priv fn stop(what: str) -> str { "counter drop comment \"hero: $what\"\n" }
+
+/// Before the network and before Podman starts its containers again, and after those that empty the whole firewall.
+pub const WALL_UNIT_TEXT: str = "# Written by hero_system_sal, network_wall_set\n[Unit]\nDescription=Wall around the networks of Hero containers\nDefaultDependencies=no\nAfter=local-fs.target nftables.service ufw.service\nWants=network-pre.target\nBefore=network-pre.target podman.service podman-restart.service shutdown.target\nConflicts=shutdown.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/sbin/nft -f /etc/hero_wall.nft\n\n[Install]\nWantedBy=multi-user.target\n"
+
+pub fn bridge_for(network: str) -> str {
+    let h = std.hash.blake3(std.bytes.of_str(network))
+    let first: Vec<u8> = [h[i] for i in 0..5]
+    let out = BRIDGES.clone()
+    std.enc.push_hex(mut out, first, 5)
+    out
+}
+
+/// `10.1.0.0/16`, and nothing that nft could read as more than an address.
+pub fn is_net(s: str) -> bool {
+    let p = s.split("/")
+    if p.len() != 2 { return false }
+    let bits = std.num.parse_u64(p[1]) catch { _ => return false }
+    let parts = p[0].split(".")
+    if parts.len() != 4 || bits == 0 || bits > 32 { return false }
+    for x in parts { let n = std.num.parse_u64(x) catch { _ => return false }; if n > 255 { return false } }
+    true
+}
+
+/// The networks that this machine is in, whatever their addresses. One with a gateway is further away.
+pub fn nets_beside(all: Vec<sal.net.NetRoute>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in all { if r.gateway is .None && is_net(r.dest) && !r.dest.ends_with("/32") && !r.iface.starts_with(BRIDGES) && !out.contains(r.dest) { out.push(r.dest.clone()) } }
+    out
+}
+
+pub fn NetworkWallReq.checked(r: NetworkWallReq) fails { machine.Trouble } {
+    for p in r.allow_tcp { if p == 0 || p > 65535 { fail machine.invalid("port $p is not 1..65535") } }
+    for n in r.closed.clone() ?? [] { if !is_net(n) { fail machine.invalid("${std.json.encode(n)} is no IPv4 network like 10.1.0.0/16") } }
+}
+
+/// The whole table. The first lines make it new in one step: there is no moment without it.
+pub fn wall_rules(allow: Vec<u32>, closed: Vec<str>) -> str {
+    let (from, to) = ("iifname \"$BRIDGES*\"", "oifname \"$BRIDGES*\"")
+    let ports = std.text.join(["$p" for p in allow], ", ")
+    let open = if allow.is_empty() { "" } else { "        $from fib daddr . iif type local tcp dport { $ports } accept\n" }
+    let more = std.text.join([", $n" for n in closed], "")
+    let lines: Vec<str> = [
+        "# Written by hero_system_sal, network_wall_set. Change it there.\n# allow_tcp: $ports\n# closed: ${std.text.join(closed, ", ")}\n",
+        "table inet hero_wall\ndelete table inet hero_wall\ntable inet hero_wall {\n",
+        "    set closed {\n        type ipv4_addr\n        flags interval\n        auto-merge\n        elements = { $NOT_PUBLIC$more }\n    }\n",
+        "    chain sender {\n        type filter hook prerouting priority -290; policy accept;\n",
+        "        $from meta nfproto ipv6 ${stop("ipv6")}",
+        "        $from fib saddr . iif oif missing ${stop("false sender")}    }\n",
+        "    chain machine {\n        type filter hook input priority -10; policy accept;\n",
+        "        $from ct state established,related accept\n$open",
+        "        $from ${stop("this machine")}    }\n",
+        "    chain through {\n        type filter hook forward priority -10; policy accept;\n",
+        "        $from $to ${stop("each other")}",
+        "        $from ct state established,related accept\n",
+        "        $from ip daddr @closed ${stop("closed net")}",
+        "        $to ct state established,related accept\n        $to ct status dnat accept\n",
+        "        $to ${stop("from outside")}    }\n}\n",
+    ]
+    std.text.join(lines, "")
+}
+
+/// What stands behind `# name: ` in our file.
+pub fn noted(file: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in file.lines() {
+        if !l.starts_with("# $name: ") { continue }
+        let rest = l[name.len() + 4..l.len()].clone()
+        for x in rest.split(",") { let one = x.trim().clone(); if one != "" { out.push(one) } }
+    }
+    out
+}
+/// Whether the kernel has every rule that stops something.
+pub fn stands(shown: str) -> bool { for s in stops() { if !shown.contains("drop comment \"hero: $s\"") { return false } }; true }
+/// The packets of all rules that stop something.
+pub fn dropped_in(shown: str) -> u64 {
+    let n: u64 = 0
+    for l in shown.lines() {
+        if !l.contains("drop comment \"hero: ") { continue }
+        let w = std.text.split_whitespace(l)
+        for i in 0..w.len() { if w[i] == "packets" && i + 1 < w.len() { n += std.num.parse_u64(w[i + 1]) ?? 0 } }
+    }
+    n
+}
+
+pub fn wall_now() -> NetworkWall needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    let file = std.sys.Fs.read_text(WALL_FILE) catch { _ => "" }
+    let shown = sal.user.probe_text(sal.user.rooted(["nft", "list", "table", "inet", "hero_wall"], sal.user.is_root()))
+    NetworkWall {
+        up: stands(shown), at_boot: file != "" && sal.user.probe_ok(["systemctl", "is-enabled", "--quiet", WALL_UNIT.clone()]),
+        allow_tcp: [std.num.parse_u32(p) ?? 0 for p in noted(file, "allow_tcp")], closed: noted(file, "closed"), dropped: dropped_in(shown),
+    }
+}
+
+pub fn wall_set(r: NetworkWallReq) -> NetworkWall needs { machine.Report, machine.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    r.checked()?
+    if !sal.user.is_there("/usr/sbin/nft") { fail machine.unsupported("the wall needs nftables, and /usr/sbin/nft is not here").hinted("install the package nftables") }
+    let closed = nets_beside(sal.net.routes()?)
+    for n in r.closed.clone() ?? [] { if !closed.contains(n) { closed.push(n.clone()) } }
+    // The kernel reads it first: one that it does not take never becomes that of the next start.
+    let fresh = "$WALL_FILE.new"
+    sal.user.write_as_root(fresh, wall_rules(r.allow_tcp, closed))?
+    if (try sal.user.must("nft", ["nft", "-f", fresh.clone()])) is .Err(t) { sal.user.best(["rm", "-f", fresh.clone()]); fail t }
+    sal.user.must("mv", ["mv", "-f", fresh.clone(), WALL_FILE.clone()])?
+    sal.user.write_as_root(WALL_UNIT_FILE, WALL_UNIT_TEXT)?
+    sal.user.must("systemctl daemon-reload", sal.user.reload_units())?
+    sal.user.must("systemctl enable $WALL_UNIT", ["systemctl", "enable", "--quiet", WALL_UNIT.clone()])?
+    // Once more, by the way of the next start: so we know now that this works, and systemd knows that it is up.
+    sal.user.must("systemctl restart $WALL_UNIT", ["systemctl", "restart", WALL_UNIT.clone()])?
+    let w = wall_now()
+    if !w.up { fail machine.internal("the wall was set, and the kernel does not show all of it") }
+    w
+}
+
+pub fn Conn.wall_remove(c: Conn) -> bool needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    let behind = [n.name.clone() for n in c.networks()? if n.labels.contains(WALL_LABEL)]
+    if !behind.is_empty() { fail machine.conflict("behind the wall are still: ${std.text.join(behind, ", ")}").hinted("remove these networks first") }
+    let was = sal.user.is_there(WALL_FILE) || wall_now().up
+    if sal.user.is_there(WALL_UNIT_FILE) {
+        sal.user.best(["systemctl", "disable", "--now", "--quiet", WALL_UNIT.clone()])
+        sal.user.must("rm", ["rm", "-f", WALL_UNIT_FILE.clone()])?
+        sal.user.must("systemctl daemon-reload", sal.user.reload_units())?
+    }
+    sal.user.must("rm", ["rm", "-f", WALL_FILE.clone()])?
+    if sal.user.probe_ok(sal.user.rooted(["nft", "list", "table", "inet", "hero_wall"], sal.user.is_root())) { sal.user.must("nft", ["nft", "delete", "table", "inet", "hero_wall"])? }
+    was
+}
+
+/// On Podman's own API: that of Docker can turn the name server of the network not off.
+pub fn Conn.make_walled(c: Conn, r: NetworkWalledReq) -> NetworkInfo needs { machine.Report, machine.Places, std.sys.Net, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Clock } fails { machine.Trouble } {
+    if !c.podman { fail machine.unsupported("only Podman makes walled networks") }
+    if !wall_now().up { fail machine.conflict("the wall is not up, so this network would be open").hinted("call network_wall_set") }
+    let name = seg(r.name, "network")?
+    let labels = r.labels.clone() ?? Map.new()
+    labels.insert(WALL_LABEL.clone(), "1")
+    let o = Obj {}
+    o.text("name", name)
+    o.text("driver", "bridge")
+    o.text("network_interface", bridge_for(name))
+    o.flag("dns_enabled", false)
+    o.flag("ipv6_enabled", false)
+    o.put("labels", string_map(labels))
+    c.collect("POST", "/v4.0.0/libpod/networks/create", [], Body.Json(o.done()))?.check("network create")?
+    network_of(c.get("/networks/$name", "network inspect")?)
+}

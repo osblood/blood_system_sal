@@ -1060,3 +1060,51 @@ purposes = [
 [[method.not_for]]
 text = "network and disk traffic of one container"
 see  = "hero_system_sal.container.container_stats"
+
+[[method]]
+name    = "network_wall_set"
+summary = "Put up the wall that keeps walled container networks off this machine, its LAN and each other"
+purposes = [
+  "containers of customers may reach only the internet",
+  "block containers from the host and the local network",
+  "firewall between hosted Heroes",
+  "let walled containers reach one port of this machine",
+]
+[[method.not_for]]
+text = "create the network itself"
+see  = "hero_system_sal.container.network_create_walled"
+
+[[method]]
+name    = "network_wall_status"
+summary = "Whether the wall around container networks is up, and what it lets through"
+purposes = [
+  "is the container firewall active",
+  "does the wall come back after a reboot",
+  "how many packets did the wall stop",
+]
+[[method.not_for]]
+text = "list container networks"
+see  = "hero_system_sal.container.network_list"
+
+[[method]]
+name    = "network_wall_remove"
+summary = "Take the wall around container networks down"
+purposes = [
+  "remove the container firewall from this machine",
+  "undo network_wall_set",
+]
+[[method.not_for]]
+text = "delete one container network"
+see  = "hero_system_sal.container.network_remove"
+
+[[method]]
+name    = "network_create_walled"
+summary = "Create a network for one container that is not trusted, behind the wall"
+purposes = [
+  "give a hosted Hero a network of its own",
+  "network where a container cannot see the other containers",
+  "container network with only internet access",
+]
+[[method.not_for]]
+text = "an ordinary network that containers share"
+see  = "hero_system_sal.container.network_create"

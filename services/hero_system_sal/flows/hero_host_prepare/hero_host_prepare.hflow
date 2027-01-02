@@ -10,6 +10,10 @@ input root: string = '$PATH_VAR/heroes'
 input image: string = 'localhost/hero_box:1'
 # The socket of Podman as root. It becomes the engine of this System SAL.
 input socket: string = '/run/podman/podman.sock'
+# TCP ports of this machine that Heroes may reach, each time all of them: one that is not here is closed.
+input wall_ports: [u32] = []
+# More networks that they may not reach, like 203.0.113.0/24. Private ones and those of this machine are closed anyhow.
+input wall_closed: [string] = []
 
 # Only Podman gives each container users of its own.
 engine_set = hero_system_sal.config.config_set(req={key='container.socket', value=socket})
@@ -20,6 +24,11 @@ engine = hero_system_sal.container.engine_info(target={})
 
 ids = hero_system_sal.container.engine_ids_prepare(target={})
     after engine
+
+# Heroes reach the internet, and not this machine, its network or each other.
+wall = hero_system_sal.container.network_wall_set(req={allow_tcp=wall_ports, closed=wall_closed})
+    after engine
+    expect wall.?up.orValue(false) && wall.?at_boot.orValue(false)
 
 home = hero_system_sal.path.path_mkdir(req={path=root, parents=true})
 on_btrfs = hero_system_sal.btrfs.btrfs_usage(path=home.path)
@@ -56,6 +65,7 @@ output root = home.path
 output engine = engine.version
 output image_id = final.summary.id
 output ids_added = ids
+output wall_up = wall.?up.orValue(false)
 
 # One folder.
 flow folder "Make a folder"

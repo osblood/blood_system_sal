@@ -258,6 +258,10 @@ pub layer ContainerApi.Live: ContainerApi needs { sal.engine.Engine, rpcbin.Call
     fn network_list(target: ContainerTarget) -> std.Vec<NetworkInfo> fails { rpcbin.Fault } { provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.networks() catch { t => fail sal.engine.fault(t) } } }
     fn network_create(req: NetworkCreateReq) -> NetworkInfo fails { rpcbin.Fault } { audit("network create ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.make_network(req) catch { t => fail sal.engine.fault(t) } } }
     fn network_remove(req: NetworkRef) -> bool fails { rpcbin.Fault } { audit("network remove ${req.name}"); provide { machine.Report.Quiet } { let c = here(req.target)?; c.remove_network(req.name) catch { t => fail sal.engine.fault(t) } } }
+    fn network_wall_set(req: NetworkWallReq) -> NetworkWall fails { rpcbin.Fault } { need_master("the wall needs an admin or box caller")?; audit("network wall set"); provide { machine.Report.Quiet } { wall_set(req) catch { t => fail sal.engine.fault(t) } } }
+    fn network_wall_status() -> NetworkWall fails { rpcbin.Fault } { provide { machine.Report.Quiet } { wall_now() } }
+    fn network_wall_remove(target: ContainerTarget) -> bool fails { rpcbin.Fault } { need_master("the wall needs an admin or box caller")?; audit("network wall remove"); here_only(.Some(target.clone()))?; provide { machine.Report.Quiet } { let c = here(.Some(target.clone()))?; c.wall_remove() catch { t => fail sal.engine.fault(t) } } }
+    fn network_create_walled(req: NetworkWalledReq) -> NetworkInfo fails { rpcbin.Fault } { audit("network create walled ${req.name}"); here_only(req.target)?; provide { machine.Report.Quiet } { let c = here(req.target)?; c.make_walled(req) catch { t => fail sal.engine.fault(t) } } }
     fn solution_services(refresh: bool) -> std.Vec<SolutionService> fails { rpcbin.Fault } {
         let set = solve_settings()
         set.check() catch { t => fail sal.engine.fault(t) }

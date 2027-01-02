@@ -39,6 +39,7 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sal.
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
     fn may_wait(index: u64) -> bool { !methods[index].reads }
     fn is_long(index: u64) -> bool { for m in LONG { if methods[index].full.ends_with(m) { return true } }; false }
+    fn rest() -> rpcbin.Resting { sal.engine.resting() }
 }
 
 priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sal.engine.Engine, sal.engine.Audience, machine.Places, rpcbin.Live, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, machine.Disk, machine.VolumeSys, std.tasks.Tasks, std.sys.Random } fails { rpcbin.Fault, rpcbin.Malformed } {

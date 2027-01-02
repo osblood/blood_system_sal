@@ -71,8 +71,16 @@ def release(hero): return sh(f"podman inspect -f '{{{{index .Config.Labels \"her
 def box_id(hero): return sh(f"podman inspect -f '{{{{.Id}}}}' hero_{hero}")
 
 
+def alone(hero):
+    """Behind the wall: the internet answers, and not this machine: its SSH is open to all others."""
+    way = lambda host, port: sh(f"podman exec hero_{hero} timeout 3 bash -c 'exec 3<>/dev/tcp/{host}/{port}' 2>/dev/null; echo $?") == "0"
+    gate = sh(f"podman inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.Gateway}}}}{{{{end}}}}' hero_{hero}")
+    return way("1.1.1.1", 443) and not way(gate, 22)
+
+
 def clean():
     sh("podman ps -a --format '{{.Names}}' | grep -E '^hero_(test_|template_test_)' | xargs -r podman rm -f -t 0")
+    sh("podman network ls --format '{{.Name}}' | grep '^hero_test_' | xargs -r podman network rm")
     sh(f"for v in {ROOT}/volumes/* {ROOT}/snapshots/* {ROOT}/templates/*; do btrfs subvolume delete $v; done; rm -rf {TOP}")
 
 
@@ -96,27 +104,28 @@ def flows():
     good("the machine is ready, also when asked twice", done("hero_host_prepare") and done("hero_host_prepare"))
     good("a release without its programs leaves nothing", failed("copied", "hero_release_add", release="test_0", source=f"{TOP}/nowhere") and not sh(f"find {ROOT}/releases {ROOT}/templates -mindepth 1"))
     good("two releases", all([done("hero_release_add", release=r, source=SRC) for r in ("test_1", "test_2")]))
-    seen = sh(f"cd {ROOT}/templates/test_1; find . -type f")
+    seen = sh(f"cd {ROOT}/templates/test_1 && find . -type f")
     good("a template has the list of services and no key", seen == "./var/hero_proc.db", seen)
     good("a release does not change any more", failed("dir", "hero_release_add", release="test_1", source=SRC))
     # The third has a router that does not run.
     sh(f"cp -r {ROOT}/releases/test_2 {ROOT}/releases/test_3; printf '#!/bin/sh\\nexit 1\\n' > {ROOT}/releases/test_3/hrouter")
     good("a Hero", done("hero_make", name="test_a", release="test_1") and answers("test_a"))
+    good("it reaches the internet and not this machine", alone("test_a"))
     mine, first = key("test_a"), box_id("test_a")
     pathlib.Path(VOLS, "test_a/var/test_note").write_text("mine")
     same = lambda: len(mine) == 64 and key("test_a") == mine and pathlib.Path(VOLS, "test_a/var/test_note").read_text() == "mine" and answers("test_a")
     good("a second of that name fails, and the first does not notice", failed("volume", "hero_make", name="test_a", release="test_1") and same() and box_id("test_a") == first)
     good("to a release that is not here: nothing happens", failed("there", "hero_update", name="test_a", release="test_9", release_now="test_1") and same() and box_id("test_a") == first)
-    good("updated in place: key and data stay", done("hero_update", name="test_a", release="test_2", release_now="test_1") and same() and release("test_a") == "test_2")
+    good("updated in place: key and data stay", done("hero_update", name="test_a", release="test_2", release_now="test_1") and same() and release("test_a") == "test_2" and alone("test_a"))
     good("no snapshot possible: it goes on as it was", failed("before", "hero_update", name="test_a", release="test_2", release_now="test_2") and same())
     good("a broken release: back on the old one by itself", failed("new", "hero_update", name="test_a", release="test_3", release_now="test_2") and same() and release("test_a") == "test_2")
-    good("taken away, with a last snapshot", done("hero_remove", name="test_a") and sh(f"ls {ROOT}/snapshots | grep last") == "test_a_last" and not box_id("test_a") and not pathlib.Path(VOLS, "test_a").exists())
+    good("taken away, with a last snapshot", done("hero_remove", name="test_a") and sh(f"ls {ROOT}/snapshots | grep last") == "test_a_last" and not box_id("test_a") and not sh("podman network ls -q --filter name=hero_test_a") and not pathlib.Path(VOLS, "test_a").exists())
     good("one that is not there cannot be taken away", failed("there", "hero_remove", name="test_a"))
 
 
 def speed():
     heroes = [f"test_n{i}" for i in range(5)]
-    made = [ms(lambda: done("hero_make", name=h, release="test_2", network="none")) for h in heroes]
+    made = [ms(lambda: done("hero_make", name=h, release="test_2")) for h in heroes]
     good("five Heroes, each with a key of its own", len({key(h) for h in heroes}) == 5 and all(answers(h) for h in heroes))
     time.sleep(2)
     use = lambda what: round(statistics.median(u[what] for u in box("container_usage", all=False, name="hero_test_n")) / 1e6, 1)
@@ -135,6 +144,7 @@ if os.geteuid():
     sys.exit("as root: sudo env HOME=/root python3 -I heroes.py")
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # so that what was made goes away then too
 was = next(c for c in call("hero_system_sal", "config", "config_list") if c["key"] == "container.socket")
+wall = call("hero_system_sal", "container", "network_wall_status")
 had_image = bool(sh(f"podman image exists {IMAGE} && echo yes"))
 try:
     clean()
@@ -147,6 +157,7 @@ finally:
         call("hero_reflex", "run", "run_remove", run_sid=sid)
     gone = [call("hero_reflex", "define", "flow_remove", flow_sid=sid) for sid in flow_sids]
     good("the flows are out of hero_reflex again", all(g is True for g in gone), gone)
+    call("hero_system_sal", "container", "network_wall_set", req=dict(allow_tcp=wall["allow_tcp"], closed=wall["closed"])) if wall["up"] else call("hero_system_sal", "container", "network_wall_remove", target={})
     had_image or sh(f"podman rmi {IMAGE}")
     call("hero_system_sal", "config", "config_set", req=dict(key="container.socket", value=json.loads(was["value"]) if was["value"].startswith('"') else was["value"])) if was["overridden"] else call("hero_system_sal", "config", "config_reset", key="container.socket")
     good("nothing is left", not TOP.exists() and not sh("podman ps -a --format '{{.Names}}' | grep -E '^hero_(test_|template_test_)'"))

@@ -1,0 +1,23 @@
+# hero_system_sal.container — the wall around the networks of containers that are not trusted
+
+# What goes through the wall. The internet is open; this machine, its networks, private addresses, other walled networks and IPv6 are not
+NetworkWallReq = {
+  allow_tcp: [u32]  # ports of this machine, only at the gateway of their own network; []=none
+  closed?:   [str]  # IPv4 CIDR, closed on top of the private ones and the networks of this machine
+}
+
+# The wall as it is
+NetworkWall = {
+  up:        bool   # its rules are in the kernel; false=walled networks are open
+  at_boot:   bool   # it comes before the network when the machine starts
+  allow_tcp: [u32]
+  closed:    [str]  # CIDR, on top of the private ones
+  dropped:   u64    # packets since it was set or the machine started
+}
+
+# A network for one container that is not trusted
+NetworkWalledReq = {
+  target?: ContainerTarget  # engine; ?=auto-discovered local engine
+  name:    str
+  labels?: {str: str}
+}

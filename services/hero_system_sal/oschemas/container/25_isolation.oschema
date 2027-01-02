@@ -10,6 +10,7 @@ ContainerIsolation = {
   swap_bytes?:       u64    # bytes on top of memory; needs memory_bytes in the spec
   cpu_weight?:       u32    # 2..262144, share when CPUs are busy; 1024=normal
   log_max_bytes?:    u64    # log file is cut at this size
+  dns?:              [str]  # IP addresses of name servers; ?=those of this machine, which a walled network may not reach
 }
 
 # A container and its isolation

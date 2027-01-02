@@ -259,3 +259,19 @@ pub fn Book.stats(b: Book) -> sal.op.OpStats {
     }
     s
 }
+
+/// Why the service cannot stop: what runs or waits, results that a caller asked to keep for longer, and locks that callers hold.
+pub fn Book.busy(b: Book, now_s: i64) -> Vec<str> {
+    // One that was given up, or forgotten, can still have its worker: then it is in `taken`.
+    let (work, kept): (u64, u64) = (b.taken.len(), 0)
+    b.ops.for_each() { id, o =>
+        if b.taken.contains(id) { return }
+        if !o.settled { work += 1 } else if o.retention is .Some(_) && o.archive_sid is .None && (o.expires_at ?? 0) > now_s { kept += 1 }
+    }
+    let out: Vec<str> = []
+    if work > 0 { out.push(if work == 1 { "1 operation is not over" } else { "$work operations are not over" }) }
+    if kept > 0 { out.push(if kept == 1 { "1 result is kept for its caller" } else { "$kept results are kept for their callers" }) }
+    let locks = b.leases.len()
+    if locks > 0 { out.push(if locks == 1 { "1 repository is locked for a caller" } else { "$locks repositories are locked for callers" }) }
+    out
+}

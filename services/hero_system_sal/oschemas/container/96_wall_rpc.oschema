@@ -1,0 +1,8 @@
+# hero_system_sal.container — RPCs for the wall around networks
+
+service ContainerWallService {
+  network_wall_set(req: NetworkWallReq)         -> NetworkWall  # put the wall up, or change it at once for all (root, nftables); other rules of the firewall stay as they are
+  network_wall_status()                         -> NetworkWall  # fails never for a wall that is not there: up=false
+  network_wall_remove(target: ContainerTarget)  -> bool         # false=was not there; fails while there are walled networks
+  network_create_walled(req: NetworkWalledReq)  -> NetworkInfo  # a network of its own behind the wall, without IPv6 and names (Podman); fails when the wall is not up
+}

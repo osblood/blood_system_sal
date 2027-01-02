@@ -31,7 +31,7 @@ One SQLite file, `~/hero/var/blood_system_sal/blood_system_sal.sqlite`: settings
 
 ## The domains
 
-The 343 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
+The 347 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
 
 ```mindmap
 # Blood System SAL (18 Domains)

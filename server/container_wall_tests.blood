@@ -1,0 +1,32 @@
+namespace sal.container
+
+priv fn way(dest: str, gateway: Option<str>, iface: str) -> sal.net.NetRoute { sal.net.NetRoute { dest: dest.clone(), gateway: gateway.clone(), iface: iface.clone() } }
+
+test "wall: a bridge for each network, in what the kernel allows" {
+    let (a, b) = (bridge_for("hero_anna"), bridge_for("hero_a_name_that_is_far_too_long_for_a_device"))
+    assert a.len() == 15 && b.len() == 15 && a != b && a.starts_with("hwall") && a == bridge_for("hero_anna")
+}
+
+test "wall: the networks of this machine, and not its way out" {
+    let all: Vec<sal.net.NetRoute> = [way("0.0.0.0/0", .Some("1.2.3.1"), "eno1"), way("1.2.3.0/24", .None, "eno1"), way("1.2.3.1/32", .None, "eno1"), way("9.9.0.0/16", .Some("1.2.3.4"), "eno1"), way("10.89.0.0/24", .None, "hwall0011223344"), way("1.2.3.0/24", .None, "eno2"), way("0.0.0.0/0", .None, "ppp0")]
+    assert nets_beside(all) == ["1.2.3.0/24"]
+}
+
+test "wall: only a network is a network" {
+    for yes in ["10.0.0.0/8", "1.2.3.4/32"] { assert is_net(yes) }
+    for no in ["", "10.0.0.0", "10.0.0/8", "10.0.0.256/8", "10.0.0.0/33", "0.0.0.0/0", "::/0", "10.0.0.0/8 } drop", "a.b.c.d/8"] { assert !is_net(no) }
+    assert (try NetworkWallReq { allow_tcp: [0] }.checked()) is .Err(_)
+    assert (try NetworkWallReq { allow_tcp: [65536] }.checked()) is .Err(_)
+    assert (try NetworkWallReq { allow_tcp: [], closed: .Some(["x"]) }.checked()) is .Err(_)
+    NetworkWallReq { allow_tcp: [9988], closed: .Some(["1.0.0.0/8"]) }.checked()?
+}
+
+test "wall: the rules, and back from them" {
+    let w = wall_rules([9988, 53], ["1.2.3.0/24", "5.0.0.0/8"])
+    assert noted(w, "allow_tcp") == ["9988", "53"] && noted(w, "closed") == ["1.2.3.0/24", "5.0.0.0/8"]
+    assert w.contains("tcp dport { 9988, 53 } accept") && w.contains("224.0.0.0/3, 1.2.3.0/24, 5.0.0.0/8 }")
+    assert stands(w) && !stands(w.replace("hero: each other", "")) && !stands("")
+    let none = wall_rules([], [])
+    assert noted(none, "allow_tcp").is_empty() && noted(none, "closed").is_empty() && !none.contains("dport")
+    assert dropped_in("iifname counter packets 3 bytes 9 drop comment \"hero: ipv6\"\ncounter packets 5 bytes 1 accept\ncounter packets 4 bytes 9 drop comment \"hero: each other\"") == 7
+}

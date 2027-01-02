@@ -38,8 +38,21 @@ volume_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=root + '/volumes
 sockets_gone = hero_system_sal.path.path_remove(req={path=root + '/run/' + name, recursive=true, missing_ok=true})
     after container_gone
 
+# Its network, when it has one of its own.
+nets = hero_system_sal.container.network_list(target={})
+    after container_gone
+net_gone = each nets.filter(n, n.?name.orValue('') == 'hero_' + name) -> take_network(name=item.?name.orValue(''))
+
 output snapshot = saved
+output networks_gone = size(net_gone)
 output removed = volume_gone
+
+# Take a network away.
+flow take_network "Take a network away"
+# Its name.
+input name: string
+gone = hero_system_sal.container.network_remove(req={name=name})
+output gone
 
 # Stop a container when it is there, with time to close its databases.
 flow stop_container "Stop a container when it is there"

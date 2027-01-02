@@ -149,6 +149,21 @@ pub fn recover() needs { Engine, sql.Db, std.sys.Fs, std.sys.ProcSys, std.sys.Cl
     }
 }
 
+/// Whether the service may sleep. Who follows something live is counted by the library.
+pub fn resting() -> rpcbin.Resting needs { Engine, machine.Places, std.sys.Fs, std.sys.Clock } {
+    let r = rpcbin.Resting {}
+    let now = now_s()
+    Engine.book() { mut b => r.busy = b.busy(now) }
+    let measures = false
+    Engine.watched() { mut w => measures = w.asked || w.measuring is .Some(_) }
+    if measures { r.busy.push("the disk is measured") }
+    match try sal.container.known() {
+        .Ok(all) => if all.len() > 0 { r.busy.push("it keeps the tunnels to engines on ${all.len()} other host${if all.len() == 1 { "" } else { "s" }}") },
+        .Err(t) => r.busy.push("its list of engines cannot be read: ${t.message}"),
+    }
+    r
+}
+
 /// The server stops: nothing new starts, and the programs of what runs end now. What was cut off is archived at the next start.
 pub fn drain() needs { Engine, std.sys.ProcSys } {
     let groups: Vec<i32> = []

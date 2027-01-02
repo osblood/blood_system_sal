@@ -158,3 +158,23 @@ test "whatever happens in whatever order, in the end nothing is held" (seed: u64
     }
     assert running.is_empty() && b.holds() == 0
 }
+
+test "the service is busy until the worker is back, and while something is kept for a caller" {
+    let b = Book.new()
+    assert b.busy(1) == []
+    b.add(op("a", "cmd.x", []))
+    b.add(op("b", "cmd.x", []))
+    assert b.start(1, 1000) { _ => 1 } == ["a"]
+    assert b.busy(1) == ["2 operations are not over"]
+    // Nobody waits for it any more, but its worker is not back.
+    let _ = b.ops.modify("a") { mut o => o.settled = true; o.expires_at = .Some(50) }
+    b.remove("b")
+    assert b.busy(1) == ["1 operation is not over"]
+    b.release("a")
+    assert b.busy(1) == []
+    let _ = b.ops.modify("a") { mut o => o.retention = .Some(49) }
+    assert b.busy(49) == ["1 result is kept for its caller"]
+    assert b.busy(50) == []
+    let _ = b.leases.insert("l", sal.git.Held { lock: "", note: "", until_ms: 9, fd: -1 })
+    assert b.busy(50) == ["1 repository is locked for a caller"]
+}

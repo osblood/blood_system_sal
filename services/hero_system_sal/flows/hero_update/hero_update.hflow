@@ -20,8 +20,8 @@ input memory_bytes: u64 = 2147483648
 input cpus: float = 2.0
 # Processes and threads that it may have.
 input pids_max: u32 = 2048
-# Network of the engine; none for a test.
-input network: string = 'podman'
+# Name servers that it asks. They have to be on the internet: the wall closes those of this machine and its network.
+input dns: [string] = ['1.1.1.1', '8.8.8.8']
 # Services that must answer, by the name of their socket.
 input services: [string] = ['hero_router', 'blood_db', 'blood_indexer', 'blood_reflex']
 # The folder of hero_host_prepare.
@@ -33,8 +33,12 @@ input image: string = 'localhost/hero_box:1'
 there = hero_system_sal.path.path_exists(path=root + '/releases/' + release + '/hproc')
     expect there
 
+# Without the wall it would reach this machine and all others.
+wall = hero_system_sal.container.network_wall_status()
+    expect wall.?up.orValue(false)
+
 stopped = stop_container(name='hero_' + name)
-    after there
+    after there, wall
 
 # After the stop, so that every database in it is closed.
 before = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/volumes/' + name, dest=root + '/snapshots/' + name + '_before_' + (mark == '' ? release : mark), readonly=true})
@@ -43,7 +47,7 @@ before = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/volumes/' + n
 old_gone = take_container(name='hero_' + name)
     after before
 
-new = start_hero(name=name, release=release, memory_bytes=memory_bytes, cpus=cpus, pids_max=pids_max, network=network, services=services, root=root, image=image)
+new = start_hero(name=name, release=release, memory_bytes=memory_bytes, cpus=cpus, pids_max=pids_max, dns=dns, services=services, root=root, image=image)
     after old_gone
 
 on fail
@@ -59,7 +63,7 @@ data_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=root + '/volumes/'
     after new_gone
 data_back = hero_system_sal.btrfs.btrfs_snapshot(req={source=before.path, dest=root + '/volumes/' + name, readonly=false})
     after data_gone
-old_back = start_hero(name=name, release=release_now, memory_bytes=memory_bytes, cpus=cpus, pids_max=pids_max, network=network, services=services, root=root, image=image)
+old_back = start_hero(name=name, release=release_now, memory_bytes=memory_bytes, cpus=cpus, pids_max=pids_max, dns=dns, services=services, root=root, image=image)
     when data_back.ok
 # What is in it runs again, and the next try can have its name.
 before_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=before.path)
@@ -81,8 +85,8 @@ input memory_bytes: u64 = 2147483648
 input cpus: float = 2.0
 # Processes and threads that it may have.
 input pids_max: u32 = 2048
-# Network of the engine; none for a test.
-input network: string = 'podman'
+# Name servers that it asks. They have to be on the internet: the wall closes those of this machine and its network.
+input dns: [string] = ['1.1.1.1', '8.8.8.8']
 # Services that must answer, by the name of their socket.
 input services: [string] = ['hero_router', 'blood_db', 'blood_indexer', 'blood_reflex']
 # The folder of hero_host_prepare.
@@ -92,7 +96,7 @@ input image: string = 'localhost/hero_box:1'
 
 sockets = new_sockets(path=root + '/run/' + name)
 
-made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, labels={'hero.name': name, 'hero.release': release}, network=network, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, cap_add=['NET_ADMIN'], devices=[{host='/dev/net/tun'}], mounts=[{source=root + '/releases/' + release, target='/opt/hero/bin', read_only=true, volume=false}, {source=root + '/volumes/' + name, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760}})
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, labels={'hero.name': name, 'hero.release': release}, network='hero_' + name, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, cap_add=['NET_ADMIN'], devices=[{host='/dev/net/tun'}], mounts=[{source=root + '/releases/' + release, target='/opt/hero/bin', read_only=true, volume=false}, {source=root + '/volumes/' + name, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760, dns=dns}})
 started = wait_op(op_id=made.op_id)
 up = each services -> service_up(sockets=sockets.path, service=item)
     after started

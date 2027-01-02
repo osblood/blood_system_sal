@@ -43,6 +43,7 @@ pub fn Isolated.put(i: Isolated, mut host: Obj, sp: ContainerSpec) {
     if w.memory_low_bytes is .Some(n) { host.put("MemoryReservation", "$n") }
     if w.swap_bytes is .Some(n) { host.put("MemorySwap", "${(sp.memory_bytes ?? 0) + n}") }
     if w.cpu_weight is .Some(n) { host.put("CpuShares", "$n") }
+    if w.dns is .Some(d) { host.put("Dns", strings(d)) }
     if w.log_max_bytes is .Some(n) { host.put("LogConfig", "{\"Type\":\"${if i.podman { "k8s-file" } else { "json-file" }}\",\"Config\":{\"max-size\":\"$n\"}}") }
 }
 
