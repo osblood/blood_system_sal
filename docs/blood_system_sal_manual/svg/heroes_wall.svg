@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 400" font-family="Inter, -apple-system, 'Segoe UI', 'DejaVu Sans', Helvetica, Arial, sans-serif" role="img"><title>The wall: out to the internet, and nowhere else</title>
+<rect x="0" y="0" width="1100" height="400" rx="14" fill="#f4f4f5"/>
+<rect x="30" y="50" width="210" height="120" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<g transform="translate(46 66) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="74" y="81" font-size="15" fill="#18181b" font-weight="600">anna</text>
+<text x="46" y="108" font-size="12.5" fill="#71717a">a network of its own</text>
+<text x="46" y="128" font-size="12.5" fill="#71717a">may not change it</text>
+<text x="46" y="148" font-size="12.5" fill="#71717a">no open port</text>
+<rect x="30" y="220" width="210" height="120" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<g transform="translate(46 236) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="74" y="251" font-size="15" fill="#18181b" font-weight="600">jonas</text>
+<text x="46" y="278" font-size="12.5" fill="#71717a">a network of its own</text>
+<text x="46" y="298" font-size="12.5" fill="#71717a">may not change it</text>
+<text x="46" y="318" font-size="12.5" fill="#71717a">no open port</text>
+<polyline points="135,170 135,218" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4"/>
+<g transform="translate(124 184) scale(0.9167)" fill="none" stroke="#c81e1e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></g>
+<text x="152" y="199" font-size="12.5" fill="#c81e1e" font-weight="500">not to each other</text>
+<rect x="360" y="24" width="250" height="350" rx="14" fill="#ffffff" stroke="#15803d" stroke-width="1.8"/>
+<g transform="translate(378 42) scale(0.8333)" fill="none" stroke="#15803d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /> <path d="m9 12 2 2 4-4" /></g>
+<text x="408" y="58" font-size="17" fill="#18181b" font-weight="700">The wall</text>
+<text x="378" y="92" font-size="12.5" fill="#71717a">one table of nftables</text>
+<text x="378" y="113" font-size="12.5" fill="#71717a">there before the network</text>
+<text x="378" y="134" font-size="12.5" fill="#71717a">when the machine starts</text>
+<text x="378" y="155" font-size="12.5" fill="#71717a"></text>
+<text x="378" y="176" font-size="12.5" fill="#71717a">only takes away: what you</text>
+<text x="378" y="197" font-size="12.5" fill="#71717a">closed stays closed</text>
+<text x="378" y="218" font-size="12.5" fill="#71717a"></text>
+<text x="378" y="239" font-size="12.5" fill="#71717a">NAT for what goes out</text>
+<text x="378" y="300" font-size="12.5" fill="#71717a">This machine can still</text>
+<text x="378" y="319" font-size="12.5" fill="#71717a">reach its Heroes</text>
+<polyline points="240,110 358,110" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="358.0,110.0 351.7,107.0 351.7,113.0" fill="#71717a"/>
+<polyline points="240,280 358,280" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="358.0,280.0 351.7,277.0 351.7,283.0" fill="#71717a"/>
+<rect x="760" y="24" width="310" height="78" rx="11" fill="#ffffff" stroke="#15803d" stroke-width="1.4"/>
+<text x="778" y="56" font-size="14.5" fill="#18181b" font-weight="600">The internet</text>
+<text x="778" y="78" font-size="12.5" fill="#71717a">web, mail, Mycelium</text>
+<polyline points="610,63 758,63" fill="none" stroke="#15803d" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="758.0,63.0 751.7,60.0 751.7,66.0" fill="#15803d"/>
+<rect x="760" y="114" width="310" height="78" rx="11" fill="#ffffff" stroke="#c81e1e" stroke-width="1.4"/>
+<text x="778" y="146" font-size="14.5" fill="#18181b" font-weight="600">This machine</text>
+<text x="778" y="168" font-size="12.5" fill="#71717a">but for the ports in allow_tcp</text>
+<polyline points="610,153 690,153" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round"/>
+<g transform="translate(690 142) scale(0.9167)" fill="none" stroke="#c81e1e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></g>
+<rect x="760" y="204" width="310" height="78" rx="11" fill="#ffffff" stroke="#c81e1e" stroke-width="1.4"/>
+<text x="778" y="236" font-size="14.5" fill="#18181b" font-weight="600">The machines beside it</text>
+<text x="778" y="258" font-size="12.5" fill="#71717a">and every private address</text>
+<polyline points="610,243 690,243" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round"/>
+<g transform="translate(690 232) scale(0.9167)" fill="none" stroke="#c81e1e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></g>
+<rect x="760" y="294" width="310" height="78" rx="11" fill="#ffffff" stroke="#c81e1e" stroke-width="1.4"/>
+<text x="778" y="326" font-size="14.5" fill="#18181b" font-weight="600">Your own list</text>
+<text x="778" y="348" font-size="12.5" fill="#71717a">closed: more networks</text>
+<polyline points="610,333 690,333" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round"/>
+<g transform="translate(690 322) scale(0.9167)" fill="none" stroke="#c81e1e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></g>
+</svg>

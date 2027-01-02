@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 372" font-family="Inter, -apple-system, 'Segoe UI', 'DejaVu Sans', Helvetica, Arial, sans-serif" role="img"><title>The base: what a container has beside our programs</title>
+<rect x="0" y="0" width="1100" height="372" rx="14" fill="#f4f4f5"/>
+<text x="30" y="43" font-size="14" fill="#18181b" font-weight="600">From scratch</text>
+<text x="30" y="60" font-size="12" fill="#71717a">libraries only</text>
+<rect x="236" y="28" width="26.8211" height="34" rx="6" fill="#15803d"/>
+<text x="274.821" y="43" font-size="13.5" fill="#18181b" font-weight="600">9.1 MB</text>
+<text x="274.821" y="59" font-size="12.5" fill="#71717a">the five core services run</text>
+<text x="30" y="94" font-size="14" fill="#18181b" font-weight="600">hero_small</text>
+<text x="30" y="111" font-size="12" fill="#71717a">and curl, window libraries</text>
+<rect x="236" y="79" width="79.5789" height="34" rx="6" fill="#c81e1e"/>
+<text x="327.579" y="94" font-size="13.5" fill="#18181b" font-weight="600">27 MB</text>
+<text x="327.579" y="110" font-size="12.5" fill="#71717a">all but the agent run: the usual base</text>
+<text x="30" y="145" font-size="14" fill="#18181b" font-weight="600">Debian distroless</text>
+<text x="30" y="162" font-size="12" fill="#71717a">cc-debian13</text>
+<rect x="236" y="130" width="85.4737" height="34" rx="6" fill="#71717a"/>
+<text x="333.474" y="145" font-size="13.5" fill="#18181b" font-weight="600">29 MB</text>
+<text x="333.474" y="161" font-size="12.5" fill="#71717a">our programs start</text>
+<text x="30" y="196" font-size="14" fill="#18181b" font-weight="600">Wolfi</text>
+<text x="30" y="213" font-size="12" fill="#71717a">with libgcc and libcrypto</text>
+<rect x="236" y="181" width="73.6842" height="34" rx="6" fill="#71717a"/>
+<text x="321.684" y="196" font-size="13.5" fill="#18181b" font-weight="600">25 MB</text>
+<text x="321.684" y="212" font-size="12.5" fill="#71717a">our programs start</text>
+<text x="30" y="247" font-size="14" fill="#18181b" font-weight="600">Alpine</text>
+<text x="30" y="264" font-size="12" fill="#71717a">with gcompat</text>
+<rect x="236" y="232" width="28.5895" height="34" rx="6" fill="#b45309"/>
+<text x="276.589" y="247" font-size="13.5" fill="#18181b" font-weight="600">9.7 MB</text>
+<text x="276.589" y="263" font-size="12.5" fill="#b45309">our programs do not start: musl</text>
+<text x="30" y="298" font-size="14" fill="#18181b" font-weight="600">hero_ubuntu</text>
+<text x="30" y="315" font-size="12" fill="#71717a">shell, Git, SSH</text>
+<rect x="236" y="283" width="560" height="34" rx="6" fill="#2563eb"/>
+<text x="784" y="305" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="end">190 MB</text>
+<text x="808" y="305" font-size="12.5" fill="#71717a">all run</text>
+<text x="30" y="350" font-size="12.5" fill="#71717a">Size on the disk, there once for all Heroes of a machine.</text>
+</svg>

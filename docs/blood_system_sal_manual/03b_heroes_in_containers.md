@@ -2,6 +2,8 @@
 
 **A machine can house many Heroes, each in a container of its own, for people who need not trust each other. This service does all that touches the machine: the container, its data, the limits, the wall around its network. Seven flows put the calls in order.**
 
+![The seven flows, and what each of them touches](svg/heroes_machine.svg)
+
 It was measured on 2 January 2027 on one machine (16 cores, Linux 6.8, Podman 4.9.3, NVMe), five Heroes of five programs each:
 
 | What | Measured |
@@ -43,6 +45,8 @@ After `hero_host_prepare` the setting `container.socket` is Podman: all calls of
 
 ## The folders
 
+![Each program once, for all Heroes and all releases](svg/heroes_programs.svg)
+
 All below `$PATH_VAR/heroes`, another place with the input `root`:
 
 | Folder | What is in it |
@@ -63,6 +67,8 @@ All below `$PATH_VAR/heroes`, another place with the input `root`:
 
 ## An update
 
+![An update in place, and the way back](svg/heroes_update.svg)
+
 1. The Hero stops cleanly: hproc asks every service to end, and waits up to 25 seconds.
 2. Its data is copied to `kept/<hero>_before`.
 3. Its link goes to the new release, and the same container starts again.
@@ -75,6 +81,8 @@ hproc inside a Hero does not look for updates itself. Its programs are read-only
 ## The base
 
 The base is what a container has beside our programs. The input `image` of `hero_make` chooses it.
+
+![The bases that we tried, and what runs on them](svg/heroes_bases.svg)
 
 | Base | Size | What is in it | For |
 |---|---|---|---|
@@ -90,6 +98,8 @@ The base is what a container has beside our programs. The input `image` of `hero
 
 A service that keeps nothing of its callers can run once for all Heroes. `blood_embedder` is one: its models take 3.3 GB on the disk, and much memory while it works.
 
+![One service for all Heroes, at the usual place in each](svg/heroes_shared.svg)
+
 ```bash
 hsal flow run hero_share service=blood_embedder program=hembed release=main_118
 hsal flow run hero_make name=anna release=main_118 shared='["blood_embedder"]'
@@ -104,6 +114,8 @@ hsal flow run hero_make name=anna release=main_118 shared='["blood_embedder"]'
 ## Sleep
 
 There are two kinds, and they work together.
+
+![Two kinds of sleep, and what each leaves in memory](svg/heroes_sleep.svg)
 
 **Each service by itself.** `hero_make` starts hproc with `HERO_SLEEP=on`. A service that nobody uses for five minutes ends, and hproc starts it again at the next call. Nobody has to wake it. The input `sleep=false` turns it off.
 
@@ -142,6 +154,8 @@ It refuses a spec that is privileged or on the network of the host.
 ## The wall around the network
 
 **A Hero reaches the internet, and nothing else.** Not this machine at any of its addresses, not the machines beside it, no private address, and no other Hero. This machine still reaches the Hero.
+
+![Out to the internet, and nowhere else](svg/heroes_wall.svg)
 
 | Method | What it does |
 |---|---|

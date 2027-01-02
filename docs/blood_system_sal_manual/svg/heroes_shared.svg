@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 360" font-family="Inter, -apple-system, 'Segoe UI', 'DejaVu Sans', Helvetica, Arial, sans-serif" role="img"><title>One service for all Heroes, at the usual place in each</title>
+<rect x="0" y="0" width="1100" height="360" rx="14" fill="#f4f4f5"/>
+<rect x="30" y="24" width="400" height="94" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="50" y="54" font-size="15" fill="#18181b" font-weight="600">anna</text>
+<text x="50" y="78" font-size="12.5" fill="#71717a">its programs ask</text>
+<text x="50" y="98" font-size="12.5" fill="#18181b" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">sockets/local/blood_embedder</text>
+<polyline points="430,71 520,71 520,177 608,177" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round"/>
+<rect x="30" y="130" width="400" height="94" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="50" y="160" font-size="15" fill="#18181b" font-weight="600">jonas</text>
+<text x="50" y="184" font-size="12.5" fill="#71717a">its programs ask</text>
+<text x="50" y="204" font-size="12.5" fill="#18181b" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">sockets/local/blood_embedder</text>
+<polyline points="430,177 520,177 520,177 608,177" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="608.0,177.0 601.7,174.0 601.7,180.0" fill="#c81e1e"/>
+<rect x="30" y="236" width="400" height="94" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="50" y="266" font-size="15" fill="#18181b" font-weight="600">lies</text>
+<text x="50" y="290" font-size="12.5" fill="#71717a">its programs ask</text>
+<text x="50" y="310" font-size="12.5" fill="#18181b" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">sockets/local/blood_embedder</text>
+<polyline points="430,283 520,283 520,177 608,177" fill="none" stroke="#c81e1e" stroke-width="1.8" stroke-linejoin="round"/>
+<rect x="610" y="24" width="460" height="306" rx="14" fill="#ffffff" stroke="#c81e1e" stroke-width="1.8"/>
+<text x="630" y="54" font-size="17" fill="#c81e1e" font-weight="700">blood_embedder</text>
+<text x="1050" y="54" font-size="12.5" fill="#71717a" text-anchor="end">a container of its own</text>
+<g transform="translate(632 84) scale(0.8333)" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" /> <path d="M12 22V12" /> <polyline points="3.29 7 12 12 20.71 7" /> <path d="m7.5 4.27 9 5.15" /></g>
+<text x="666" y="92" font-size="14" fill="#18181b" font-weight="600">The models once</text>
+<text x="666" y="111" font-size="12.5" fill="#71717a">3.3 GB on the disk, in place of 3.3 GB for each Hero</text>
+<g transform="translate(632 146) scale(0.8333)" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /> <path d="M7 11V7a5 5 0 0 1 10 0v4" /></g>
+<text x="666" y="154" font-size="14" fill="#18181b" font-weight="600">It keeps nothing</text>
+<text x="666" y="173" font-size="12.5" fill="#71717a">text in, numbers out. The database is in each Hero</text>
+<g transform="translate(632 208) scale(0.8333)" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /> <path d="M16 3.128a4 4 0 0 1 0 7.744" /> <path d="M22 21v-2a4 4 0 0 0-3-3.87" /> <circle cx="9" cy="7" r="4" /></g>
+<text x="666" y="216" font-size="14" fill="#18181b" font-weight="600">All callers are equal</text>
+<text x="666" y="235" font-size="12.5" fill="#71717a">HERO_SHARED=on: nobody is its administrator</text>
+<g transform="translate(632 270) scale(0.8333)" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" /></g>
+<text x="666" y="278" font-size="14" fill="#18181b" font-weight="600">A new version</text>
+<text x="666" y="297" font-size="12.5" fill="#71717a">comes at the same place, and no Hero starts again</text>
+</svg>

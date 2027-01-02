@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 330" font-family="Inter, -apple-system, 'Segoe UI', 'DejaVu Sans', Helvetica, Arial, sans-serif" role="img"><title>Two kinds of sleep, and what each leaves in memory</title>
+<rect x="0" y="0" width="1100" height="330" rx="14" fill="#f4f4f5"/>
+<text x="30" y="42" font-size="14.5" fill="#18181b" font-weight="600">All services up</text>
+<text x="30" y="62" font-size="12.5" fill="#71717a">265 MB of their own, 86 MB for the kernel</text>
+<rect x="30" y="72" width="877.5" height="22" rx="5" fill="#71717a"/>
+<text x="919.5" y="88" font-size="13.5" fill="#18181b" font-weight="600">351 MB</text>
+<text x="30" y="130" font-size="14.5" fill="#18181b" font-weight="600">Services sleep by themselves</text>
+<text x="30" y="150" font-size="12.5" fill="#71717a">nobody used them for 5 minutes. The next call starts one again</text>
+<rect x="30" y="160" width="230" height="22" rx="5" fill="#2563eb"/>
+<text x="272" y="176" font-size="13.5" fill="#18181b" font-weight="600">92 MB</text>
+<text x="30" y="218" font-size="14.5" fill="#18181b" font-weight="600">The whole Hero sleeps</text>
+<text x="30" y="238" font-size="12.5" fill="#71717a">container_pause and container_reclaim. It wakes in 53 to 105 ms</text>
+<rect x="30" y="248" width="47.5" height="22" rx="5" fill="#c81e1e"/>
+<text x="89.5" y="264" font-size="13.5" fill="#18181b" font-weight="600">19 MB</text>
+<text x="30" y="308" font-size="12.5" fill="#71717a">A Hero with 31 programs on the small base, without files that can go from memory at any time. What sleeps is in swap.</text>
+</svg>

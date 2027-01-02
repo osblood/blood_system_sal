@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 500" font-family="Inter, -apple-system, 'Segoe UI', 'DejaVu Sans', Helvetica, Arial, sans-serif" role="img"><title>One machine, many Heroes: seven flows, and what each of them touches</title>
+<rect x="0" y="0" width="1100" height="500" rx="14" fill="#f4f4f5"/>
+<rect x="30" y="24" width="1040" height="62" rx="10" fill="#ffffff" stroke="#c81e1e" stroke-width="1.3"/>
+<g transform="translate(45 38) scale(0.75)" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6a9 9 0 0 0-9 9V3" /> <circle cx="18" cy="6" r="3" /> <circle cx="6" cy="18" r="3" /></g>
+<text x="73" y="52" font-size="14.5" fill="#18181b" font-weight="600">hsal flow run</text>
+<text x="46" y="75" font-size="12.5" fill="#71717a">each flow is a list of typed calls. When one fails, the flow takes back what it did</text>
+<polyline points="154,86 154,108" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="154.0,108.0 157.0,101.7 151.0,101.7" fill="#71717a"/>
+<rect x="30" y="110" width="248" height="112" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="46" y="134" font-size="12.5" fill="#c81e1e" font-weight="600">Once</text>
+<text x="46" y="158" font-size="14" fill="#18181b" font-weight="600" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_host_prepare</text>
+<text x="46" y="180" font-size="12.5" fill="#71717a">Podman, the wall,</text>
+<text x="46" y="199" font-size="12.5" fill="#71717a">folders, two bases</text>
+<polyline points="418,86 418,108" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="418.0,108.0 421.0,101.7 415.0,101.7" fill="#71717a"/>
+<rect x="294" y="110" width="248" height="112" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="310" y="134" font-size="12.5" fill="#c81e1e" font-weight="600">A release</text>
+<text x="310" y="158" font-size="14" fill="#18181b" font-weight="600" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_release_add</text>
+<text x="310" y="180" font-size="12.5" fill="#71717a" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_release_remove</text>
+<text x="310" y="199" font-size="12.5" fill="#71717a">programs in the store</text>
+<polyline points="682,86 682,108" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="682.0,108.0 685.0,101.7 679.0,101.7" fill="#71717a"/>
+<rect x="558" y="110" width="248" height="112" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="574" y="134" font-size="12.5" fill="#c81e1e" font-weight="600">A Hero</text>
+<text x="574" y="158" font-size="14" fill="#18181b" font-weight="600" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_make</text>
+<text x="574" y="180" font-size="12.5" fill="#71717a" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_update</text>
+<text x="574" y="199" font-size="12.5" fill="#71717a" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_remove</text>
+<polyline points="946,86 946,108" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="946.0,108.0 949.0,101.7 943.0,101.7" fill="#71717a"/>
+<rect x="822" y="110" width="248" height="112" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="838" y="134" font-size="12.5" fill="#c81e1e" font-weight="600">For all</text>
+<text x="838" y="158" font-size="14" fill="#18181b" font-weight="600" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">hero_share</text>
+<text x="838" y="180" font-size="12.5" fill="#71717a">one service that</text>
+<text x="838" y="199" font-size="12.5" fill="#71717a">keeps nothing</text>
+<rect x="30" y="250" width="1040" height="226" rx="14" fill="#ffffff" stroke="#a1a1aa" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="50" y="280" font-size="15" fill="#18181b" font-weight="600">The machine</text>
+<text x="1050" y="280" font-size="12.5" fill="#71717a" text-anchor="end" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">$PATH_VAR/heroes</text>
+<rect x="50" y="298" width="166" height="92" rx="11" fill="#f4f4f5" stroke="#e4e4e7" stroke-width="1"/>
+<g transform="translate(64 312) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="92" y="327" font-size="14.5" fill="#18181b" font-weight="600">anna</text>
+<text x="64" y="352" font-size="12.5" fill="#15803d" font-weight="500">awake, 72 MB</text>
+<text x="64" y="374" font-size="11.5" fill="#71717a">own users, own network</text>
+<rect x="230" y="298" width="166" height="92" rx="11" fill="#f4f4f5" stroke="#e4e4e7" stroke-width="1"/>
+<g transform="translate(244 312) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="272" y="327" font-size="14.5" fill="#18181b" font-weight="600">jonas</text>
+<text x="244" y="352" font-size="12.5" fill="#2563eb" font-weight="500">asleep, 17 MB</text>
+<text x="244" y="374" font-size="11.5" fill="#71717a">own users, own network</text>
+<rect x="410" y="298" width="166" height="92" rx="11" fill="#f4f4f5" stroke="#e4e4e7" stroke-width="1"/>
+<g transform="translate(424 312) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="452" y="327" font-size="14.5" fill="#18181b" font-weight="600">lies</text>
+<text x="424" y="352" font-size="12.5" fill="#15803d" font-weight="500">awake, 75 MB</text>
+<text x="424" y="374" font-size="11.5" fill="#71717a">own users, own network</text>
+<rect x="590" y="298" width="222" height="92" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(605 312) scale(0.75)" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" /> <path d="M20 2v4" /> <path d="M22 4h-4" /> <circle cx="4" cy="20" r="2" /></g>
+<text x="633" y="326" font-size="13.5" fill="#18181b" font-weight="600">blood_embedder</text>
+<text x="606" y="349" font-size="12.5" fill="#71717a">once, for all of them</text>
+<text x="606" y="367" font-size="12.5" fill="#71717a">the socket is in each Hero</text>
+<rect x="828" y="298" width="222" height="92" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(843 312) scale(0.75)" fill="none" stroke="#15803d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /> <path d="m9 12 2 2 4-4" /></g>
+<text x="871" y="326" font-size="14.5" fill="#18181b" font-weight="600">The wall</text>
+<text x="844" y="349" font-size="12.5" fill="#71717a">out to the internet,</text>
+<text x="844" y="367" font-size="12.5" fill="#71717a">and nowhere else</text>
+<rect x="50" y="406" width="244" height="52" rx="9" fill="#f4f4f5"/>
+<g transform="translate(62 423) scale(0.7083)" fill="none" stroke="#71717a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></g>
+<text x="88" y="428" font-size="13" fill="#18181b" font-weight="600">store, releases</text>
+<text x="88" y="446" font-size="12" fill="#71717a">programs, read-only</text>
+<rect x="302" y="406" width="244" height="52" rx="9" fill="#f4f4f5"/>
+<g transform="translate(314 423) scale(0.7083)" fill="none" stroke="#71717a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></g>
+<text x="340" y="428" font-size="13" fill="#18181b" font-weight="600">data</text>
+<text x="340" y="446" font-size="12" fill="#71717a">a folder for each</text>
+<rect x="554" y="406" width="244" height="52" rx="9" fill="#f4f4f5"/>
+<g transform="translate(566 423) scale(0.7083)" fill="none" stroke="#71717a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></g>
+<text x="592" y="428" font-size="13" fill="#18181b" font-weight="600">kept</text>
+<text x="592" y="446" font-size="12" fill="#71717a">what was taken away</text>
+<rect x="806" y="406" width="244" height="52" rx="9" fill="#f4f4f5"/>
+<g transform="translate(818 423) scale(0.7083)" fill="none" stroke="#71717a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></g>
+<text x="844" y="428" font-size="13" fill="#18181b" font-weight="600">run, shared</text>
+<text x="844" y="446" font-size="12" fill="#71717a">sockets</text>
+</svg>

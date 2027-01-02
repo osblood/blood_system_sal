@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 470" font-family="Inter, -apple-system, 'Segoe UI', 'DejaVu Sans', Helvetica, Arial, sans-serif" role="img"><title>Each program once: on the way, on the disk and in memory</title>
+<rect x="0" y="0" width="1100" height="470" rx="14" fill="#f4f4f5"/>
+<rect x="30" y="130" width="200" height="116" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(45 144) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" /> <path d="M12 22V12" /> <polyline points="3.29 7 12 12 20.71 7" /> <path d="m7.5 4.27 9 5.15" /></g>
+<text x="73" y="158" font-size="14.5" fill="#18181b" font-weight="600">Build farm</text>
+<text x="46" y="181" font-size="12.5" fill="#71717a">each program by the</text>
+<text x="46" y="199" font-size="12.5" fill="#71717a">hash of what is in it</text>
+<rect x="310" y="24" width="760" height="420" rx="16" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.5"/>
+<text x="330" y="54" font-size="17" fill="#18181b" font-weight="700">A host</text>
+<rect x="330" y="72" width="220" height="350" rx="12" fill="#fdecec" stroke="#c81e1e" stroke-width="1.6"/>
+<text x="348" y="100" font-size="15" fill="#c81e1e" font-weight="700">Store</text>
+<text x="348" y="119" font-size="12.5" fill="#71717a">one file for each hash</text>
+<rect x="348" y="136" width="184" height="42" rx="8" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="360" y="162" font-size="13" fill="#18181b" font-weight="600">hrouter</text>
+<text x="520" y="162" font-size="12" fill="#71717a" text-anchor="end" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">7f3a…</text>
+<rect x="348" y="190" width="184" height="42" rx="8" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="360" y="216" font-size="13" fill="#18181b" font-weight="600">hproc  old</text>
+<text x="520" y="216" font-size="12" fill="#71717a" text-anchor="end" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">22c1…</text>
+<rect x="348" y="244" width="184" height="42" rx="8" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="360" y="270" font-size="13" fill="#18181b" font-weight="600">hproc  new</text>
+<text x="520" y="270" font-size="12" fill="#71717a" text-anchor="end" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">e90b…</text>
+<rect x="348" y="298" width="184" height="42" rx="8" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="360" y="324" font-size="13" fill="#18181b" font-weight="600">hdb</text>
+<text x="520" y="324" font-size="12" fill="#71717a" text-anchor="end" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">41d8…</text>
+<rect x="348" y="352" width="184" height="42" rx="8" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+<text x="360" y="378" font-size="13" fill="#18181b" font-weight="600">hreflex</text>
+<text x="520" y="378" font-size="12" fill="#71717a" text-anchor="end" font-family="ui-monospace, Menlo, 'DejaVu Sans Mono', monospace">a5c2…</text>
+<rect x="650" y="72" width="180" height="120" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(665 86) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></g>
+<text x="693" y="100" font-size="14.5" fill="#18181b" font-weight="600">main_117</text>
+<text x="666" y="123" font-size="12.5" fill="#71717a">a folder of hard links,</text>
+<text x="666" y="141" font-size="12.5" fill="#71717a">never changed</text>
+<polyline points="532,157 590,157 648,102" fill="none" stroke="#71717a" stroke-width="1.1" stroke-linejoin="round"/>
+<polyline points="532,211 590,211 648,118" fill="none" stroke="#71717a" stroke-width="1.1" stroke-linejoin="round"/>
+<polyline points="532,319 590,319 648,150" fill="none" stroke="#71717a" stroke-width="1.1" stroke-linejoin="round"/>
+<polyline points="532,373 590,373 648,166" fill="none" stroke="#71717a" stroke-width="1.1" stroke-linejoin="round"/>
+<rect x="650" y="256" width="180" height="120" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(665 270) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></g>
+<text x="693" y="284" font-size="14.5" fill="#18181b" font-weight="600">main_118</text>
+<text x="666" y="307" font-size="12.5" fill="#71717a">a folder of hard links,</text>
+<text x="666" y="325" font-size="12.5" fill="#71717a">never changed</text>
+<polyline points="532,157 590,157 648,286" fill="none" stroke="#c81e1e" stroke-width="1.1" stroke-linejoin="round"/>
+<polyline points="532,265 590,265 648,318" fill="none" stroke="#c81e1e" stroke-width="1.1" stroke-linejoin="round"/>
+<polyline points="532,319 590,319 648,334" fill="none" stroke="#c81e1e" stroke-width="1.1" stroke-linejoin="round"/>
+<polyline points="532,373 590,373 648,350" fill="none" stroke="#c81e1e" stroke-width="1.1" stroke-linejoin="round"/>
+<rect x="890" y="72" width="160" height="50" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(905 86) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="933" y="100" font-size="14.5" fill="#18181b" font-weight="600">Anna</text>
+<polyline points="830,132 888,97" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="888.0,97.0 881.0,97.6 884.2,102.9" fill="#71717a"/>
+<rect x="890" y="134" width="160" height="50" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(905 148) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="933" y="162" font-size="14.5" fill="#18181b" font-weight="600">Jonas</text>
+<polyline points="830,132 888,159" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="888.0,159.0 883.6,153.6 881.0,159.1" fill="#71717a"/>
+<rect x="890" y="256" width="160" height="50" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(905 270) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="933" y="284" font-size="14.5" fill="#18181b" font-weight="600">Lies</text>
+<polyline points="830,316 888,281" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="888.0,281.0 881.0,281.6 884.2,286.9" fill="#71717a"/>
+<rect x="890" y="318" width="160" height="50" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.3"/>
+<g transform="translate(905 332) scale(0.75)" fill="none" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></g>
+<text x="933" y="346" font-size="14.5" fill="#18181b" font-weight="600">Tessa</text>
+<polyline points="830,316 888,343" fill="none" stroke="#71717a" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="888.0,343.0 883.6,337.6 881.0,343.1" fill="#71717a"/>
+<polyline points="230,188 328,188" fill="none" stroke="#c81e1e" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="328.0,188.0 321.7,185.0 321.7,191.0" fill="#c81e1e"/>
+<text x="240" y="176" font-size="12" fill="#71717a">only what</text>
+<text x="240" y="208" font-size="12" fill="#71717a">is new</text>
+<text x="650" y="218" font-size="12.5" fill="#71717a">The same file in both releases</text>
+<text x="650" y="236" font-size="12.5" fill="#71717a">is in memory once</text>
+<text x="650" y="410" font-size="12.5" fill="#71717a">read-only in each Hero</text>
+</svg>
