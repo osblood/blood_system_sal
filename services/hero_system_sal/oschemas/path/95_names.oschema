@@ -1,0 +1,12 @@
+# hero_system_sal.path — one file under more names (hard links): once on the disk and once in memory
+
+# A second name for a file
+HardLinkReq = {
+  target: str  # a file, no link
+  link:   str  # new name, same filesystem; must not exist
+}
+
+service PathNamesService {
+  path_hard_link(req: HardLinkReq) -> PathStat           # both names are the same file: mode and owner too
+  path_names(path: str)            -> u64 @readonly      # how many names a file has; 1=nobody else uses it
+}

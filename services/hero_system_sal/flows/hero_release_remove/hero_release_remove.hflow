@@ -1,0 +1,57 @@
+# Take a release away that no Hero runs any more, and from the store what no other
+# release has. Not while another release is being added.
+flow hero_release_remove "Take a release away"
+folder hero_system_sal
+on_failure fail_fast
+
+# Name of the release.
+input release: string
+# The folder of hero_host_prepare.
+input root: string = '$PATH_VAR/heroes'
+
+# For each Hero a link to its release. None may lead here.
+heroes = hero_system_sal.path.path_list(req={path=root + '/programs', include_hidden=false, descending=false, limit=10000})
+    expect !heroes.?truncated.orValue(true) && !heroes.?entries.orValue([]).exists(h, h.?link_target.orValue('') == '../releases/' + release)
+
+# First the name, so that no new Hero begins on half a release. What an add left behind when the machine went off goes too.
+gone = each ['/releases/' + release, '/releases/' + release + '_new', '/templates/' + release, '/templates/' + release + '_new'] -> take_path(path=root + item)
+    after heroes
+    parallel 1
+
+files = hero_system_sal.path.path_list(req={path=root + '/store', include_hidden=true, descending=false, limit=10000})
+    after gone
+
+looked = each files.?entries.orValue([]) -> take_unused(path=item.path)
+    parallel 8
+
+output release
+output programs_removed = size(looked.filter(l, l.unused))
+
+# A file with one name is in no release.
+flow take_unused "Take a program out of the store when no release has it"
+# The file in the store.
+input path: string
+names = hero_system_sal.path.path_names(path=path)
+choice = branch
+    alone: names == 1
+    used: else
+gone = take_path(path=path)
+    when choice.alone
+output unused = names == 1
+
+# Take a folder or a file away when it is there.
+flow take_path "Take a folder away"
+# The folder.
+input path: string
+old = hero_system_sal.path.path_remove(req={path=path, recursive=true, missing_ok=true})
+gone = wait_op(op_id=old.op_id)
+output state = gone.state
+
+# One wait for an operation, half a minute at the most.
+flow wait_op "Wait for an operation"
+# The operation.
+input op_id: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+    timeout 30s
+    expect got.state == 'succeeded'
+output state = string(got.state)

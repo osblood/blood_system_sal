@@ -31,7 +31,7 @@ One SQLite file, `~/hero/var/blood_system_sal/blood_system_sal.sqlite`: settings
 
 ## The domains
 
-The 347 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
+The 349 methods stand in 17 domains. One more, `shared`, has only types that the others use. The schemas are drawn at the end of this manual.
 
 ```mindmap
 # Blood System SAL (18 Domains)
@@ -40,7 +40,7 @@ The 347 methods stand in 17 domains. One more, `shared`, has only types that the
   - process (11)
   - net (13)
 - Files & Archives
-  - path (26)
+  - path (28)
   - archive (5)
   - btrfs (15)
 - Execution & Ops
@@ -56,13 +56,13 @@ The 347 methods stand in 17 domains. One more, `shared`, has only types that the
 - Code & Containers
   - git (98)
   - build (6)
-  - container (74)
+  - container (78)
   - guest (7)
 ```
 
 | Domain | Methods | What it is for |
 |---|---|---|
-| `path` | 26 | look at files, read, write, copy, move, remove, find, search in them, hash, watch |
+| `path` | 28 | look at files, read, write, copy, move, remove, find, search in them, hash, watch |
 | `archive` | 5 | make, list and unpack tar, tar.gz, tar.zst and zip |
 | `cmd` | 5 | run a program by its arguments, with input, signals and a time limit |
 | `process` | 11 | list processes and their tree, signal and stop them, whose socket or port it is |
@@ -73,7 +73,7 @@ The 347 methods stand in 17 domains. One more, `shared`, has only types that the
 | `install` | 17 | build tools, and Hero apps that are built already |
 | `git` | 98 | a whole git client as methods |
 | `build` | 6 | build a repo, and fetch what came out |
-| `container` | 74 | containers, images, volumes, networks, engines elsewhere, solutions |
+| `container` | 78 | containers, images, volumes, networks, engines elsewhere, solutions |
 | `guest` | 7 | containers that another Hero has on this machine |
 | `btrfs` | 15 | subvolumes, snapshots, quotas, a snapshot as a file |
 | `op` | 12 | the operations: look, wait, cancel, keep, read their log |

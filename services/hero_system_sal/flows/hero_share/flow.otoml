@@ -1,0 +1,5 @@
+O:
+format = "hero.flow/1"
+name   = "hero_share"
+title  = "Run one service once for all Heroes"
+line   = "A service that keeps nothing of its callers, such as the embedder with its 3 GB of models, in one container; each Hero finds its socket at the usual place"

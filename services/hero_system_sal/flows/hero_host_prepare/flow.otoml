@@ -2,4 +2,4 @@ O:
 format = "hero.flow/1"
 name   = "hero_host_prepare"
 title  = "Make this machine ready for Heroes in containers"
-line   = "Podman as the engine, a range of user ids for containers, the folders on btrfs and the image that every Hero container starts from; safe to run again"
+line   = "Podman as the engine, a range of user ids for containers, the folders and the two bases that a Hero can start from; safe to run again"

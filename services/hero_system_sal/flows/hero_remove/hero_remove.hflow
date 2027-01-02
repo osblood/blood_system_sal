@@ -1,41 +1,47 @@
-# Take a Hero away: its container, and its volume with its keys. Unless that is
-# not wanted, a last snapshot stays in the folder snapshots.
+# Take a Hero away: its container, its network and its data with its keys. Unless
+# that is not wanted, the data moves to the folder kept, which takes no time.
+# hero_make can go on with it there: that is also how a Hero gets a new container,
+# for another image or other limits.
 flow hero_remove "Take a Hero away"
 folder hero_system_sal
 on_failure fail_fast
 
 # Name of the Hero.
 input name: string
-# Keep a last snapshot.
+# Keep its data.
 input keep: bool = true
 # The folder of hero_host_prepare.
 input root: string = '$PATH_VAR/heroes'
 
 # Wrong names stop here.
-there = hero_system_sal.btrfs.btrfs_subvolume_info(path=root + '/volumes/' + name)
+there = hero_system_sal.path.path_exists(path=root + '/programs/' + name)
+    expect there
+
+# The data of an earlier one of this name is not written over.
+free = hero_system_sal.path.path_exists(path=root + '/kept/' + name + '_last')
+    expect !free || !keep
 
 stopped = stop_container(name='hero_' + name)
-    after there
-
-choice = branch
-    save: keep
-    drop: else
-
-last = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/volumes/' + name, dest=root + '/snapshots/' + name + '_last', readonly=true})
-    when choice.save
-    after stopped
-
-saved = join choice
-    save: last.path
-    drop: ''
+    after there, free
 
 container_gone = take_container(name='hero_' + name)
-    after saved, stopped
+    after stopped
 
-volume_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=root + '/volumes/' + name)
-    after container_gone
+# It needs the container to be gone, and not only to be over: data is never moved under a Hero that runs.
+choice = branch
+    save: container_gone.count >= 0 && keep
+    drop: else
 
-sockets_gone = hero_system_sal.path.path_remove(req={path=root + '/run/' + name, recursive=true, missing_ok=true})
+last = move_path(source=root + '/data/' + name, dest=root + '/kept/' + name + '_last')
+    when choice.save
+dropped = take_path(path=root + '/data/' + name)
+    when choice.drop
+
+data_done = join choice
+    save: last.state
+    drop: dropped.state
+
+sockets_gone = take_path(path=root + '/run/' + name)
     after container_gone
 
 # Its network, when it has one of its own.
@@ -43,9 +49,13 @@ nets = hero_system_sal.container.network_list(target={})
     after container_gone
 net_gone = each nets.filter(n, n.?name.orValue('') == 'hero_' + name) -> take_network(name=item.?name.orValue(''))
 
-output snapshot = saved
+# The last one, so that the name is free only when all is gone.
+name_free = take_path(path=root + '/programs/' + name)
+    after data_done, sockets_gone, net_gone
+
+output data_dir = keep ? root + '/kept/' + name + '_last' : ''
 output networks_gone = size(net_gone)
-output removed = volume_gone
+output removed = name_free.state == 'succeeded'
 
 # Take a network away.
 flow take_network "Take a network away"
@@ -66,8 +76,8 @@ output count = size(stopped)
 flow stop_one "Stop one container"
 # Its id.
 input id: string
-done = hero_system_sal.container.container_stop(req={id=id, timeout_ms=10000})
-    timeout 20s
+done = hero_system_sal.container.container_stop(req={id=id, timeout_ms=25000})
+    timeout 30s
 output done
 
 # Take a container away when it is there. None is fine too, so what comes after this always runs.
@@ -84,3 +94,31 @@ flow take_one "Take one container away"
 input id: string
 gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
 output gone
+
+# Take a folder or a file away when it is there.
+flow take_path "Take a folder away"
+# The folder.
+input path: string
+old = hero_system_sal.path.path_remove(req={path=path, recursive=true, missing_ok=true})
+gone = wait_op(op_id=old.op_id)
+output state = gone.state
+
+# Give a folder or a file another name, at once.
+flow move_path "Move a folder"
+# Where it is.
+input source: string
+# Where it goes. Nothing may be there.
+input dest: string
+move = hero_system_sal.path.path_move(req={src=source, dest=dest, overwrite=false})
+done = wait_op(op_id=move.op_id)
+output path = dest
+output state = done.state
+
+# One wait for an operation, half a minute at the most.
+flow wait_op "Wait for an operation"
+# The operation.
+input op_id: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+    timeout 30s
+    expect got.state == 'succeeded'
+output state = string(got.state)

@@ -1,6 +1,6 @@
 # Blood and Rust
 
-**All 333 methods of the contract are written, and fourteen that only we have ([Heroes in containers](03b_heroes_in_containers.md)). What was compared with Rust, what ran in containers of its own, and what never ran, stands below.**
+**All 333 methods of the contract are written, and sixteen that only we have ([Heroes in containers](03b_heroes_in_containers.md)). What was compared with Rust, what ran in containers of its own, and what never ran, stands below.**
 
 "Compared" is: the same calls go to the Rust service and to this one, both on this Hero, and the answers are put side by side by `compatibility_test/run.sh`. Times, ids and process numbers are left out, for they differ by nature.
 

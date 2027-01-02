@@ -2,4 +2,4 @@ O:
 format = "hero.flow/1"
 name   = "hero_remove"
 title  = "Take a Hero away"
-line   = "Its container and its volume, with a last snapshot unless that is not wanted"
+line   = "Its container and its network; its data is kept unless that is not wanted"

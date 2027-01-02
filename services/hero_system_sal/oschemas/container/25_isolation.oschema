@@ -4,6 +4,7 @@
 ContainerIsolation = {
   own_users:         bool   # root inside is a user without rights outside; writable binds are id-mapped. Podman as root only; first engine_ids_prepare
   no_new_privileges: bool   # setuid programs give no rights
+  read_only?:        bool   # only its mounts and /tmp (64 MB of memory) can be written
   cap_drop?:         [str]  # Linux capabilities taken away, e.g. "NET_RAW" or "ALL"; cap_add of the spec is added after it
   pids_max?:         u32    # processes and threads
   memory_low_bytes?: u64    # bytes the kernel leaves it when memory is short

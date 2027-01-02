@@ -1,0 +1,154 @@
+# Run one service once for all Heroes of this machine, such as blood_embedder: its
+# models are then on the disk and in memory once. It has to be a service that keeps
+# nothing of its callers and knows HERO_SHARED=on, which means: who reaches the
+# socket may use it, and nobody is an admin. Heroes get the socket with the input
+# shared of hero_make. Again with another release: it is replaced, and the Heroes
+# find the new one at the same place.
+flow hero_share "Run one service once for all Heroes"
+folder hero_system_sal
+on_failure fail_fast
+limits timeout 5m
+
+# Name of the service, as its folder of sockets is called.
+input service: string = 'blood_embedder'
+# Its program.
+input program: string = 'hembed'
+# A release of hero_release_add that has this program.
+input release: string
+# Memory that it may use, in bytes. The files of the models count, and can go out at any time.
+input memory_bytes: u64 = 4294967296
+# Processors that it may use, for all Heroes together.
+input cpus: float = 4.0
+# The folder of hero_host_prepare.
+input root: string = '$PATH_VAR/heroes'
+# The base: what it has beside our programs.
+input image: string = 'localhost/hero_small:1'
+
+there = hero_system_sal.path.path_exists(path=root + '/releases/' + release + '/' + program)
+    expect there
+wall = hero_system_sal.container.network_wall_status()
+    expect wall.?up.orValue(false)
+
+# These stay as long as there is a Hero that has them: a new folder would not be the one that it sees.
+dirs = each ['/shared/' + service, '/data/shared_' + service, '/run/shared_' + service] -> folder(path=root + item)
+    after there, wall
+
+# It is among the Heroes, so that its release stays while it runs, and hero_remove can take it away.
+old = hero_system_sal.path.path_exists(path=root + '/programs/shared_' + service)
+    after dirs
+was = hero_system_sal.path.path_list(req={path=root + '/programs', include_hidden=false, descending=false, limit=10000})
+    after old
+had = release_of(names=was.?entries.orValue([]).filter(e, e.?name.orValue('') == 'shared_' + service).map(e, e.?link_target.orValue('')))
+
+new = run_shared(service=service, program=program, target='../releases/' + release, memory_bytes=memory_bytes, cpus=cpus, root=root, image=image)
+    after had
+
+on fail
+# The one of before, when there was one: it kept nothing, so there is nothing else to bring back.
+back = each had.targets -> run_shared(service=service, program=program, target=item, memory_bytes=memory_bytes, cpus=cpus, root=root, image=image)
+    when new.failed
+gone = each had.none -> take_all(service=service, root=root)
+    when new.failed
+
+output container = 'hero_shared_' + service
+output sockets = root + '/shared/' + service
+output release
+output replaced = old
+
+# The release that runs now: one, or none.
+flow release_of "The release of before"
+# Where the link leads, when there is one.
+input names: [string]
+output targets = names
+output none = ['none'].filter(n, size(names) == 0)
+
+# The container, in place of the one that is there.
+flow run_shared "Start the shared service"
+# Name of the service.
+input service: string
+# Its program.
+input program: string
+# Where the link to its release leads.
+input target: string
+# Memory, in bytes.
+input memory_bytes: u64
+# Processors.
+input cpus: float
+# The folder of hero_host_prepare.
+input root: string
+# The image.
+input image: string
+gone = take_container(name='hero_shared_' + service)
+# Only we write here, and a socket of before would look like a service that answers.
+old = take_path(path=root + '/shared/' + service + '/rpc_bin.sock')
+    after gone
+link = hero_system_sal.path.path_symlink(req={target=target, link=root + '/programs/shared_' + service, replace=true})
+    after gone
+nets = hero_system_sal.container.network_list(target={})
+    after gone
+new_net = each ['hero_shared_' + service].filter(w, !nets.exists(n, n.?name.orValue('') == w)) -> make_network(name=item)
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_shared_' + service, image=image, entrypoint=[program], cmd=['--server'], env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root', 'HERO_SHARED': 'on'}, labels={'hero.shared': service}, network='hero_shared_' + service, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, mounts=[{source=link.path, target='/opt/hero/bin', read_only=true, volume=false}, {source=root + '/data/shared_' + service, target='/root/hero', read_only=false, volume=false}, {source=root + '/shared/' + service, target='/root/hero/var/sockets/local/' + service, read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, read_only=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=1024, swap_bytes=0, log_max_bytes=10485760, dns=['1.1.1.1', '8.8.8.8']}})
+    after old, new_net
+started = wait_op(op_id=made.op_id)
+up = hero_system_sal.path.path_exists(path=root + '/shared/' + service + '/rpc_bin.sock')
+    after started
+    retry 20 every 250ms
+    expect up
+output up
+
+# Its network.
+flow make_network "Make the network of the shared service"
+# Its name.
+input name: string
+net = hero_system_sal.container.network_create_walled(req={name=name})
+output name = net.name
+
+# What a first start that failed leaves. The models stay: they are good.
+flow take_all "Take the shared service away"
+# Name of the service.
+input service: string
+# The folder of hero_host_prepare.
+input root: string
+gone = take_container(name='hero_shared_' + service)
+link = take_path(path=root + '/programs/shared_' + service)
+    after gone
+output gone = gone.count
+
+# One folder.
+flow folder "Make a folder"
+# Where it comes.
+input path: string
+made = hero_system_sal.path.path_mkdir(req={path=path, parents=true})
+output path = made.path
+
+# One wait for an operation, half a minute at the most.
+flow wait_op "Wait for an operation"
+# The operation.
+input op_id: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+    timeout 30s
+    expect got.state == 'succeeded'
+output state = string(got.state)
+
+# Take a container away when it is there. None is fine too, so what comes after this always runs.
+flow take_container "Take a container away when it is there"
+# Its whole name.
+input name: string
+seen = hero_system_sal.container.container_list(req={all=true, name=name})
+gone = each seen.filter(c, c.?name.orValue('') == name) -> take_one(id=item.?id.orValue(''))
+output count = size(gone)
+
+# Take one container away, also while it runs.
+flow take_one "Take one container away"
+# Its id.
+input id: string
+gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
+output gone
+
+# Take a folder or a file away when it is there.
+flow take_path "Take a folder away"
+# The folder.
+input path: string
+old = hero_system_sal.path.path_remove(req={path=path, recursive=true, missing_ok=true})
+gone = wait_op(op_id=old.op_id)
+output state = gone.state

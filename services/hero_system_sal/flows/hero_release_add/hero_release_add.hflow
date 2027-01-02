@@ -1,6 +1,8 @@
-# Put a release of the Hero programs on this machine: one copy for all Heroes,
-# and the empty volume that a new Hero starts from. In that volume the services
-# are only registered, none ever ran: so it has no keys, and can be copied.
+# Put a release of the Hero programs on this machine. Each program is in the store
+# once, under its hash, and a release is a folder of second names for those files:
+# so Heroes on other releases still share, on the disk and in memory, what did not
+# change. And the template: the data that a new Hero starts from. In it the services
+# are only registered, none ever ran, so it has no keys and can be copied.
 flow hero_release_add "Put a release of the Hero programs on this machine"
 folder hero_system_sal
 on_failure fail_fast
@@ -10,78 +12,169 @@ limits timeout 10m
 input release: string
 # Folder with the programs.
 input source: string
-# The programs of the release, without hproc, which starts the others.
+# The programs of the release, without hproc, which starts the others. Windows (_ui) do not belong here.
 input programs: [string] = ['hrouter', 'hdb', 'hindex', 'hreflex']
 # The folder of hero_host_prepare.
 input root: string = '$PATH_VAR/heroes'
-# The image of hero_host_prepare.
-input image: string = 'localhost/hero_box:1'
+# The base: what it has beside our programs.
+input image: string = 'localhost/hero_small:1'
 
 home = hero_system_sal.path.path_mkdir(req={path=root, parents=true})
 
 # Refuses a release that is there: Heroes run from it, so it never changes.
-dir = hero_system_sal.path.path_mkdir(req={path=home.path + '/releases/' + release, parents=false})
+free = hero_system_sal.path.path_exists(path=home.path + '/releases/' + release)
+    expect !free
 
-copied = each programs + ['hproc'] -> copy_program(source=source + '/' + item, dest=dir.path + '/' + item)
-    parallel 4
+# It gets its name only when it is whole.
+dir = hero_system_sal.path.path_mkdir(req={path=home.path + '/releases/' + release + '_new', parents=false})
+    after free
 
-volume = hero_system_sal.btrfs.btrfs_subvolume_create(path=home.path + '/templates/' + release + '_new')
+linked = each programs + ['hproc'] -> put_program(source=source, name=item, store=home.path + '/store', dir=dir.path)
+    parallel 8
+
+data = hero_system_sal.path.path_mkdir(req={path=home.path + '/templates/' + release + '_new', parents=false})
     after dir
 
-made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_template_' + release, image=image, entrypoint=['hproc'], cmd=['--server'], env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, network='none', auto_remove=false, tty=false, privileged=false, start=true, pull=false, mounts=[{source=dir.path, target='/opt/hero/bin', read_only=true, volume=false}, {source=volume.path, target='/root/hero', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true}})
-    after copied
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_template_' + release, image=image, entrypoint=['hproc'], cmd=['--server'], env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, network='none', auto_remove=false, tty=false, privileged=false, start=true, pull=false, mounts=[{source=dir.path, target='/opt/hero/bin', read_only=true, volume=false}, {source=data.path, target='/root/hero', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, read_only=true}})
+    after linked
 
 started = wait_op(op_id=made.op_id)
 
-proc = service_up(sockets=volume.path + '/var/sockets', service='hero_proc')
+proc = service_up(sockets=data.path + '/var/sockets', service='hero_proc')
     after started
 
-# Known to hproc from now on, and started by it when a Hero of this template starts.
-registered = each programs -> register(container='hero_template_' + release, program=item)
+# A Hero gets its new versions from hero_update. Its own look for them, every five minutes, could not write them.
+no_look = run_in(container='hero_template_' + release, cmd=['hproc', 'update', 'off'])
     after proc
+
+# Known to hproc from now on, and started by it when a Hero of this template starts.
+registered = each programs -> run_in(container='hero_template_' + release, cmd=[item, '--register'])
+    after no_look
     parallel 1
 
 stopped = hero_system_sal.container.container_stop(req={id='hero_template_' + release, timeout_ms=8000})
     after registered
 
-template = hero_system_sal.btrfs.btrfs_snapshot(req={source=volume.path, dest=home.path + '/templates/' + release, readonly=true})
+no_sockets = take_path(path=data.path + '/var/sockets')
     after stopped
 
+template = move_path(source=data.path, dest=home.path + '/templates/' + release)
+    after no_sockets
+
+# The last step: who sees this name sees a release that works.
+ready = move_path(source=dir.path, dest=home.path + '/releases/' + release)
+    after template
+
 on fail
-half = hero_system_sal.path.path_remove(req={path=dir.path, recursive=true, missing_ok=true})
+dir_gone = take_path(path=dir.path)
+template_gone = take_path(path=home.path + '/templates/' + release)
+    when dir.ok
 
 finally
 container_gone = take_container(name='hero_template_' + release)
-    when volume.ok
-volume_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=volume.path)
+    when data.ok
+data_gone = take_path(path=data.path)
     after container_gone
 
 output release
-output programs_dir = dir.path
+output programs_dir = ready.path
 output template = template.path
+# How many programs were not in the store yet.
+output new_programs = size(linked.filter(l, l.is_new))
 
-# Copy one program.
-flow copy_program "Copy one program"
-# Where it is.
+# One program: in the store when it is not there yet, and under its own name in the release.
+flow put_program "Put one program in a release"
+# The folder where it is.
 input source: string
-# Where it goes.
-input dest: string
-copy = hero_system_sal.path.path_copy(req={src=source, dest=dest, recursive=false, overwrite=false, preserve=true})
-done = wait_op(op_id=copy.op_id)
-output state = done.state
+# Its name.
+input name: string
+# The store.
+input store: string
+# The folder of the release.
+input dir: string
+hash = hash_of(path=source + '/' + name)
+have = hero_system_sal.path.path_exists(path=store + '/' + hash.hex)
+choice = branch
+    here: have
+    fresh: else
+added = put_in_store(source=source + '/' + name, half=dir + '/' + name + '.half', hash=hash.hex, store=store)
+    when choice.fresh
+stored = join choice
+    here: store + '/' + hash.hex
+    fresh: added.path
+link = hero_system_sal.path.path_hard_link(req={target=stored, link=dir + '/' + name})
+output path = link.path
+output is_new = !have
 
-# Let one service tell hproc how to run it. It does not start.
-flow register "Register one service"
+# A copy, looked at again, that can only be read and run. Only then it gets its name in the store.
+flow put_in_store "Put one program in the store"
+# The file.
+input source: string
+# Where the copy is made, on the same filesystem as the store.
+input half: string
+# What its hash has to be.
+input hash: string
+# The store.
+input store: string
+copy = hero_system_sal.path.path_copy(req={src=source, dest=half, recursive=false, overwrite=false, preserve=true})
+copied = wait_op(op_id=copy.op_id)
+ask = hero_system_sal.path.path_hash(req={path=half, algo='blake3'})
+    after copied
+asked = wait_op(op_id=ask.op_id)
+seen = hero_system_sal.path.path_hash_result(op_id=ask.op_id)
+    after asked
+    expect seen.?hex.orValue('') == hash
+locked = hero_system_sal.path.path_chmod(req={path=half, mode=365, recursive=false})
+    after seen
+# Two programs with the same content may come here at once: the last one stays, and both work.
+move = hero_system_sal.path.path_move(req={src=half, dest=store + '/' + hash, overwrite=true})
+    after locked
+moved = wait_op(op_id=move.op_id)
+output path = store + '/' + hash
+output state = moved.state
+
+# The hash of one file.
+flow hash_of "Hash of one file"
+# The file.
+input path: string
+ask = hero_system_sal.path.path_hash(req={path=path, algo='blake3'})
+done = wait_op(op_id=ask.op_id)
+res = hero_system_sal.path.path_hash_result(op_id=ask.op_id)
+    after done
+    expect res.?hex.orValue('') != ''
+output hex = res.?hex.orValue('')
+
+# Run a program in the container, to its end.
+flow run_in "Run a program in the container"
 # The container.
 input container: string
-# Its program.
-input program: string
-call = hero_system_sal.container.container_exec(req={id=container, cmd=[program, '--register']})
+# The program and its arguments.
+input cmd: [string]
+call = hero_system_sal.container.container_exec(req={id=container, cmd=cmd})
 done = wait_op(op_id=call.op_id)
 res = hero_system_sal.container.container_exec_result(op_id=call.op_id)
     after done
     expect has(res.success) && res.success
 output said = res.stdout
+
+# Take a folder or a file away when it is there.
+flow take_path "Take a folder away"
+# The folder.
+input path: string
+old = hero_system_sal.path.path_remove(req={path=path, recursive=true, missing_ok=true})
+gone = wait_op(op_id=old.op_id)
+output state = gone.state
+
+# Give a folder or a file another name, at once.
+flow move_path "Move a folder"
+# Where it is.
+input source: string
+# Where it goes. Nothing may be there.
+input dest: string
+move = hero_system_sal.path.path_move(req={src=source, dest=dest, overwrite=false})
+done = wait_op(op_id=move.op_id)
+output path = dest
+output state = done.state
 
 # One wait for an operation, half a minute at the most.
 flow wait_op "Wait for an operation"

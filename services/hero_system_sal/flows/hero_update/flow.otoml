@@ -2,4 +2,4 @@ O:
 format = "hero.flow/1"
 name   = "hero_update"
 title  = "Put a Hero on another release, in place"
-line   = "Keeps its volume, keys and name; takes a snapshot first, and puts programs and data back when the new ones do not answer"
+line   = "Stops it cleanly, puts it on the new programs and starts it; keeps its container, data, keys and name, and puts programs and data back when the new ones do not answer"

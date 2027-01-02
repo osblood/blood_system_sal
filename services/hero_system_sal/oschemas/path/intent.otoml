@@ -395,3 +395,29 @@ purposes = [
 [[method.not_for]]
 text = "list the files once"
 see  = "hero_system_sal.path.path_list"
+
+[[method]]
+name    = "path_hard_link"
+summary = "Give a file a second name without a copy: once on the disk and once in memory"
+purposes = [
+  "make a hard link of a program in the folder of a release",
+  "the same file in two folders without using disk space twice",
+  "let many containers share one program in memory",
+]
+[[method.not_for]]
+text = "a link that says where the file is"
+see  = "hero_system_sal.path.path_symlink"
+[[method.not_for]]
+text = "a copy that can be changed by itself"
+see  = "hero_system_sal.path.path_copy"
+
+[[method]]
+name    = "path_names"
+summary = "How many names a file has on its filesystem"
+purposes = [
+  "is this file in the store still used by a release",
+  "count the hard links of a file",
+]
+[[method.not_for]]
+text = "size, owner and times of a file"
+see  = "hero_system_sal.path.path_stat"

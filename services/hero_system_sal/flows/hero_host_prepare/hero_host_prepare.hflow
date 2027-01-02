@@ -4,10 +4,12 @@ flow hero_host_prepare "Make this machine ready for Heroes in containers"
 folder hero_system_sal
 on_failure fail_fast
 
-# Folder on btrfs for releases, templates, volumes and snapshots.
+# Folder for the programs and the data of all Heroes. Any filesystem that has hard links; one filesystem for all of it.
 input root: string = '$PATH_VAR/heroes'
-# The image that every Hero container starts from; made when it is not there.
-input image: string = 'localhost/hero_box:1'
+# The base of most Heroes: the libraries of our programs and curl, no shell. Made when it is not there.
+input small: string = 'localhost/hero_small:1'
+# The base with a shell and Git, for the agent and for who works in a Hero. Made when it is not there.
+input ubuntu: string = 'localhost/hero_ubuntu:1'
 # The socket of Podman as root. It becomes the engine of this System SAL.
 input socket: string = '/run/podman/podman.sock'
 # TCP ports of this machine that Heroes may reach, each time all of them: one that is not here is closed.
@@ -31,41 +33,55 @@ wall = hero_system_sal.container.network_wall_set(req={allow_tcp=wall_ports, clo
     expect wall.?up.orValue(false) && wall.?at_boot.orValue(false)
 
 home = hero_system_sal.path.path_mkdir(req={path=root, parents=true})
-on_btrfs = hero_system_sal.btrfs.btrfs_usage(path=home.path)
 
-folders = each ['releases', 'templates', 'volumes', 'snapshots', 'run', 'image'] -> folder(path=home.path + '/' + item)
-    after on_btrfs
-    parallel 5
+# store: each program once, by its hash. releases: folders of second names for those. programs: for each Hero a link to its
+# release. data: a plain folder for each Hero. kept: the data of Heroes that were taken away.
+folders = each ['store', 'releases', 'templates', 'programs', 'data', 'kept', 'run', 'shared', 'image'] -> folder(path=home.path + '/' + item)
+    parallel 8
 
-# The image has only what the programs of Hero link to.
-have = hero_system_sal.container.image_inspect(req={image=image})
-    after engine
-    no retry
+ubuntu_recipe = 'FROM docker.io/library/ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git iproute2 openssh-client libssl3t64 libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 && rm -rf /var/lib/apt/lists/* && mkdir -p /root/hero /opt/hero/bin\n'
+small_recipe = 'FROM ' + ubuntu + ' AS from\nRUN set -e; L=$(dirname $(ldconfig -p | grep -m1 -o \'/.*/libm.so.6\')); cd $L; for f in $(ldd /usr/bin/curl libm.so.6 libgcc_s.so.1 libcrypto.so.3 libresolv.so.2 libnss_dns.so.2 libnss_files.so.2 libwayland-client.so.0 libxkbcommon.so.0 libxcb-randr.so.0 libharfbuzz.so.0 libfontconfig.so.1 libfreetype.so.6 | grep -o \'/[^ :]*\' | sort -u) $(for l in libm.so.6 libgcc_s.so.1 libcrypto.so.3 libresolv.so.2 libnss_dns.so.2 libnss_files.so.2 libwayland-client.so.0 libxkbcommon.so.0 libxcb-randr.so.0 libharfbuzz.so.0 libfontconfig.so.1 libfreetype.so.6; do echo $L/$l; done) /usr/bin/curl /etc/ssl/certs/ca-certificates.crt /etc/nsswitch.conf; do mkdir -p /new$(dirname $f); cp -L $f /new$f; done; cd /new; for d in bin lib lib64; do if [ -d $d ]; then mkdir -p usr/$d; cp -a $d/. usr/$d/; rm -r $d; fi; if [ -d usr/$d ]; then ln -s usr/$d $d; fi; done; mkdir -p root/hero opt/hero/bin tmp; echo root:x:0:0:root:/root:/none > etc/passwd; echo root:x:0: > etc/group\nFROM scratch\nCOPY --from=from /new/ /\n'
 
-recipe = hero_system_sal.path.path_write(req={path=home.path + '/image/Dockerfile', data='FROM docker.io/library/ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git iproute2 libssl3t64 openssh-client && rm -rf /var/lib/apt/lists/*\n', mode='overwrite', parents=true, atomic=true})
-    when have.failed
-    after folders
+# It has what our programs link to, and what a service may start.
+big = base(image=ubuntu, folder=home.path + '/image/ubuntu', recipe=ubuntu_recipe)
+    after engine, folders
 
-build = hero_system_sal.container.image_build(req={context=home.path + '/image', tags=[image], no_cache=false, pull=false})
-    after recipe
-
-built = loop wait_op(op_id=build.op_id, state='running') until item.state != 'queued' && item.state != 'running'
-    max 20
-    timeout 10m
-
-# There now, whether it was before or not.
-image_there = join have
-    ok: true
-    failed: has(built.op_id)
-
-final = hero_system_sal.container.image_inspect(req={image=image})
-    after image_there
+# The same files, but only the libraries that are asked for. It is taken from the other one, so both have the same versions.
+little = base(image=small, folder=home.path + '/image/small', recipe=small_recipe)
+    after big
 
 output root = home.path
 output engine = engine.version
-output image_id = final.summary.id
+output small_id = little.id
+output ubuntu_id = big.id
 output ids_added = ids
 output wall_up = wall.?up.orValue(false)
+
+# One image, made when it is not there.
+flow base "Make a base"
+# Its name.
+input image: string
+# A folder for its recipe.
+input folder: string
+# The recipe.
+input recipe: string
+have = hero_system_sal.container.image_inspect(req={image=image})
+    no retry
+written = hero_system_sal.path.path_write(req={path=folder + '/Dockerfile', data=recipe, mode='overwrite', parents=true, atomic=true})
+    when have.failed
+build = hero_system_sal.container.image_build(req={context=folder, tags=[image], no_cache=false, pull=false})
+    after written
+    when have.failed
+built = loop wait_op(op_id=build.op_id, state='running') until item.state != 'queued' && item.state != 'running'
+    max 20
+    timeout 10m
+# There now, whether it was before or not.
+there = join have
+    ok: true
+    failed: has(built.op_id)
+final = hero_system_sal.container.image_inspect(req={image=image})
+    after there
+output id = final.summary.id
 
 # One folder.
 flow folder "Make a folder"

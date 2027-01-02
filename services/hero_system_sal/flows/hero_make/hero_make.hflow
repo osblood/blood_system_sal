@@ -1,4 +1,4 @@
-# Make a Hero in a container: a volume from the template of a release, and a
+# Make a Hero in a container: a folder with its data, from the template of a release, and a
 # container with users, limits and a network of its own. Its services make
 # their keys at this first start, inside; nobody outside sees them.
 flow hero_make "Make a Hero in a container"
@@ -11,27 +11,56 @@ input name: string
 # A release of hero_release_add.
 input release: string
 # Memory that it may use, in bytes. So much again may go to swap.
-input memory_bytes: u64 = 2147483648
+input memory_bytes: u64 = 1073741824
 # Processors that it may use.
 input cpus: float = 2.0
-# Processes and threads that it may have.
-input pids_max: u32 = 2048
+# Processes and threads that it may have. All services of ours together have 2000 threads.
+input pids_max: u32 = 4096
 # Name servers that it asks. They have to be on the internet: the wall closes those of this machine and its network.
 input dns: [string] = ['1.1.1.1', '8.8.8.8']
 # Services that must answer, by the name of their socket.
 input services: [string] = ['hero_router', 'blood_db', 'blood_indexer', 'blood_reflex']
+# Services that nobody uses for five minutes stop, and start again at the next call.
+input sleep: bool = true
+# Data to go on with, such as a folder in kept: it is moved, not copied. Empty: a new Hero, from the template of the release.
+input data: string = ''
+# Services that run once for all Heroes: see hero_share. Each is at its usual place, sockets/local/<service>.
+input shared: [string] = []
 # The folder of hero_host_prepare.
 input root: string = '$PATH_VAR/heroes'
-# The image of hero_host_prepare.
-input image: string = 'localhost/hero_box:1'
+# The base: what it has beside our programs. hero_host_prepare makes two. hero_small has libraries and curl, no shell, and is for all
+# services but the agent. hero_ubuntu has a shell, Git and what a service may start: for blood_agent, and for who works in it. Or any
+# other image here with glibc 2.38 or newer and the folder /root/hero. One with musl, such as Alpine, cannot run our programs.
+input image: string = 'localhost/hero_small:1'
+# Only the data and /tmp can be written. false: also the system, until the next update of the base.
+input read_only: bool = true
+
+# A shared service has to run already: else its name here would lead to nothing.
+shared_up = each shared -> service_there(path=root + '/shared/' + item + '/rpc_bin.sock')
 
 # Without the wall it would reach this machine and all others.
 wall = hero_system_sal.container.network_wall_status()
+    after shared_up
     expect wall.?up.orValue(false)
 
-# A snapshot, so it takes no time and no room. Fails when there is a Hero of this name.
-volume = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/templates/' + release, dest=root + '/volumes/' + name, readonly=false})
-    after wall
+there = hero_system_sal.path.path_exists(path=root + '/releases/' + release + '/hproc')
+    expect there
+
+# The link to its release is what claims the name: it fails when there is a Hero of this name.
+programs = hero_system_sal.path.path_symlink(req={target='../releases/' + release, link=root + '/programs/' + name, replace=false})
+    after wall, there
+
+# Both arms need the claim. An `after` alone also runs behind a step that was skipped, and what is cleaned up below is then not ours.
+kind = branch
+    new: has(programs.path) && data == ''
+    old: else
+copied = copy_folder(source=root + '/templates/' + release, dest=root + '/data/' + name)
+    when kind.new
+moved = move_path(source=data, dest=root + '/data/' + name)
+    when kind.old
+volume = join kind
+    new: copied.path
+    old: moved.path
 
 # A network for it alone, so that no other Hero is its neighbour. It only goes out, by NAT: its router has Mycelium in itself, and needs no tun device.
 net = hero_system_sal.container.network_create_walled(req={name='hero_' + name, labels={'hero.name': name}})
@@ -40,7 +69,8 @@ net = hero_system_sal.container.network_create_walled(req={name='hero_' + name, 
 sockets = new_sockets(path=root + '/run/' + name)
     after volume
 
-made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, labels={'hero.name': name, 'hero.release': release}, network=net.name, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, mounts=[{source=root + '/releases/' + release, target='/opt/hero/bin', read_only=true, volume=false}, {source=volume.path, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760, dns=dns}})
+# Its programs are mounted through the link, which Podman follows at each start.
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root', 'HERO_SLEEP': sleep ? 'on' : 'off'}, labels={'hero.name': name}, network=net.name, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, mounts=[{source=root + '/programs/' + name, target='/opt/hero/bin', read_only=true, volume=false}, {source=volume, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}] + shared.map(s, {source=root + '/shared/' + s, target='/root/hero/var/sockets/local/' + s, read_only=true, volume=false})}, isolation={own_users=true, no_new_privileges=true, read_only=read_only, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760, dns=dns}})
 
 started = wait_op(op_id=made.op_id)
 
@@ -49,16 +79,24 @@ up = each services -> service_up(sockets=sockets.path, service=item)
     parallel 8
 
 on fail
-# Only when the volume was ours: else this name belongs to a Hero that was there before.
+# Only when the name was ours: else it belongs to a Hero that was there before.
 container_gone = take_container(name='hero_' + name)
-    when volume.ok
-volume_gone = hero_system_sal.btrfs.btrfs_subvolume_delete(path=volume.path)
-    after container_gone
+    when programs.ok
 net_gone = hero_system_sal.container.network_remove(req={name=net.name})
     after container_gone
+new_gone = take_path(path=root + '/data/' + name)
+    when kind.new
+    after container_gone
+# Data that came from elsewhere goes back there.
+old_back = move_path(source=moved.path, dest=data)
+    when kind.old
+    after container_gone
+# The last one, so that the name is free only when all is gone.
+name_free = take_path(path=programs.path)
+    after container_gone, net_gone, new_gone, old_back
 
 output container = 'hero_' + name
-output volume = volume.path
+output data_dir = volume
 output release
 output services_up = size(up)
 
@@ -107,3 +145,64 @@ gone = wait_op(op_id=old.op_id)
 made = hero_system_sal.path.path_mkdir(req={path=path, parents=true})
     after gone
 output path = made.path
+
+# Take a folder or a file away when it is there.
+flow take_path "Take a folder away"
+# The folder.
+input path: string
+old = hero_system_sal.path.path_remove(req={path=path, recursive=true, missing_ok=true})
+gone = wait_op(op_id=old.op_id)
+output state = gone.state
+
+# Give a folder or a file another name, at once.
+flow move_path "Move a folder"
+# Where it is.
+input source: string
+# Where it goes. Nothing may be there.
+input dest: string
+move = hero_system_sal.path.path_move(req={src=source, dest=dest, overwrite=false})
+done = wait_op(op_id=move.op_id)
+output path = dest
+output state = done.state
+
+# Copy a folder with all that is in it. Where the filesystem can, the copy takes no time and no room.
+flow copy_folder "Copy a folder"
+# Where it is.
+input source: string
+# Where it goes.
+input dest: string
+copy = hero_system_sal.path.path_copy(req={src=source, dest=dest, recursive=true, overwrite=false, preserve=true})
+done = wait_long(op_id=copy.op_id)
+output path = dest
+output state = done.state
+
+# Wait for an operation that may take minutes.
+flow wait_long "Wait for a long operation"
+# The operation.
+input op_id: string
+ended = loop look_op(op_id=op_id, state='running') until item.state != 'queued' && item.state != 'running'
+    max 40
+    timeout 15m
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=1000})
+    after ended
+    expect got.state == 'succeeded'
+output state = string(got.state)
+
+# One look, half a minute at the most.
+flow look_op "Look how an operation is"
+# The operation.
+input op_id: string
+# How it was.
+input state: string
+got = hero_system_sal.op.op_wait(req={op_id=op_id, timeout_ms=25000})
+output op_id = op_id
+output before = state
+output state = string(got.state)
+
+# A socket that has to be there.
+flow service_there "Look whether a service is there"
+# Its socket.
+input path: string
+there = hero_system_sal.path.path_exists(path=path)
+    expect there
+output there

@@ -2,4 +2,4 @@ O:
 format = "hero.flow/1"
 name   = "hero_release_add"
 title  = "Put a release of the Hero programs on this machine"
-line   = "Copies the programs once for all Heroes and makes the empty volume that new ones start from; the volume has no keys in it"
+line   = "Each program once in a store, by its hash, and the release as a folder of hard links; and the data that new ones start from, which has no keys in it"

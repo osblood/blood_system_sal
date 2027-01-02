@@ -1,0 +1,15 @@
+/// One file under more names. A program that many containers run is then on the disk once, and in memory once: a copy is not.
+namespace sal.path
+
+/// No link in place of the file: nobody would know which file gets the name.
+pub fn second_name(target: str, at: str) needs { machine.Disk, std.sys.Fs } fails { machine.Trouble } {
+    if !(machine.stat(target, false)?.kind is .File) { fail machine.invalid("$target is not a regular file: only that can have a second name") }
+    std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str(at)) catch { e => fail machine.of_io(at, e) }
+}
+
+pub fn names_of(path: str) -> u64 needs { machine.Disk, std.sys.Fs, std.sys.FsSys } fails { machine.Trouble } {
+    if !(machine.stat(path, false)?.kind is .File) { fail machine.invalid("$path is not a regular file") }
+    let st = std.sys.CStat { words: [0; 18] }
+    let _ = std.sys.FsSys.lstat(path, mut st) catch { _ => fail machine.missing("$path cannot be looked at") }
+    std.sys.stat_nlink(st)
+}

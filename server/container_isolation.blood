@@ -34,9 +34,12 @@ pub fn Isolated.put(i: Isolated, mut host: Obj, sp: ContainerSpec) {
     let w = i.what.clone()
     if w.own_users {
         host.text("UsernsMode", "auto:size=$IDS_EACH")
-        // What it may write is shifted with its ids, without a change on the disk. Only this form of a mount can say so.
-        host.put("Binds", strings(["${m.source}:${m.target}:${if m.read_only { "ro" } else { "rw,idmap" }}" for m in sp.mounts.clone() ?? [] if !m.volume]))
+        // What it sees is shifted with its ids, without a change on the disk. Only this form of a mount can say so. Also what it only
+        // reads: else a socket there that root made would be closed to it.
+        host.put("Binds", strings(["${m.source}:${m.target}:${if m.read_only { "ro" } else { "rw" }},idmap" for m in sp.mounts.clone() ?? [] if !m.volume]))
     }
+    // /tmp goes at every stop; it counts as memory of the container.
+    if w.read_only == .Some(true) { host.flag("ReadonlyRootfs", true); host.put("Tmpfs", "{\"/tmp\":\"rw,nosuid,nodev,size=67108864,mode=1777\"}") }
     if w.no_new_privileges { host.put("SecurityOpt", "[\"no-new-privileges\"]") }
     if w.cap_drop is .Some(c) { host.put("CapDrop", strings(c)) }
     if w.pids_max is .Some(n) { host.put("PidsLimit", "$n") }

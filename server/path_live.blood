@@ -6,7 +6,7 @@ priv fn wrong(t: machine.Trouble) -> rpcbin.Fault { sal.engine.fault(t) }
 /// The answer of the machine, or its trouble as the fault of a call.
 priv fn there(path: str) needs { machine.Disk } fails { rpcbin.Fault } { if !machine.is_there(path) { fail wrong(machine.missing("$path does not exist")) } }
 
-pub layer PathApi.Live: PathApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer PathApi.Live: PathApi needs { sal.engine.Engine, rpcbin.Caller, machine.Places, machine.Disk, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.FsSys } {
     fn path_exists(path: str) -> bool fails { rpcbin.Fault } { let p = sal.engine.link_path(path, .Read)?; machine.is_there(p) }
     fn path_stat(req: StatInput) -> PathStat fails { rpcbin.Fault } {
         let p = if req.follow_symlinks { sal.engine.path(req.path, .Read)? } else { sal.engine.link_path(req.path, .Read)? }
@@ -90,6 +90,17 @@ pub layer PathApi.Live: PathApi needs { sal.engine.Engine, rpcbin.Caller, machin
         let real = machine.leads_to(machine.normalize_text(target, machine.folder_of(at)))
         sal.engine.policy().judge(real, .Read) catch { t => fail wrong(t) }
         stat_out(machine.link(target, at, req.replace) catch { t => fail wrong(t) })
+    }
+    fn path_hard_link(req: HardLinkReq) -> PathStat fails { rpcbin.Fault } {
+        // Who has one name can change the file under the other: so both must be open to writing.
+        let from = sal.engine.link_path(req.target, .Write)?
+        let at = sal.engine.link_path(req.link, .Write)?
+        second_name(from, at) catch { t => fail wrong(t) }
+        stat_out(machine.stat(at, false) catch { t => fail wrong(t) })
+    }
+    fn path_names(path: str) -> u64 fails { rpcbin.Fault } {
+        let p = sal.engine.link_path(path, .Read)?
+        names_of(p) catch { t => fail wrong(t) }
     }
     fn path_chmod(req: ChmodInput) -> u64 fails { rpcbin.Fault } {
         let p = sal.engine.link_path(req.path, .Write)?
