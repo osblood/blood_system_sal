@@ -33,14 +33,14 @@ wall = hero_system_sal.container.network_wall_status()
 volume = hero_system_sal.btrfs.btrfs_snapshot(req={source=root + '/templates/' + release, dest=root + '/volumes/' + name, readonly=false})
     after wall
 
-# A network for it alone, as it may change its own address.
+# A network for it alone, so that no other Hero is its neighbour. It only goes out, by NAT: its router has Mycelium in itself, and needs no tun device.
 net = hero_system_sal.container.network_create_walled(req={name='hero_' + name, labels={'hero.name': name}})
     after volume
 
 sockets = new_sockets(path=root + '/run/' + name)
     after volume
 
-made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, labels={'hero.name': name, 'hero.release': release}, network=net.name, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, cap_add=['NET_ADMIN'], devices=[{host='/dev/net/tun'}], mounts=[{source=root + '/releases/' + release, target='/opt/hero/bin', read_only=true, volume=false}, {source=volume.path, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760, dns=dns}})
+made = hero_system_sal.container.container_create_isolated(req={spec={name='hero_' + name, image=image, entrypoint=['hproc'], cmd=['--server'], hostname=name, env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'USER': 'root'}, labels={'hero.name': name, 'hero.release': release}, network=net.name, restart='unless-stopped', auto_remove=false, tty=false, privileged=false, start=true, pull=false, memory_bytes=memory_bytes, cpus=cpus, mounts=[{source=root + '/releases/' + release, target='/opt/hero/bin', read_only=true, volume=false}, {source=volume.path, target='/root/hero', read_only=false, volume=false}, {source=sockets.path, target='/root/hero/var/sockets', read_only=false, volume=false}]}, isolation={own_users=true, no_new_privileges=true, cap_drop=['NET_RAW', 'MKNOD', 'AUDIT_WRITE'], pids_max=pids_max, swap_bytes=memory_bytes, log_max_bytes=10485760, dns=dns}})
 
 started = wait_op(op_id=made.op_id)
 

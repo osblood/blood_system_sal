@@ -78,7 +78,7 @@ It refuses a spec that is privileged or on the network of the host.
 | `network_wall_remove` | takes it down. Refused while there are walled networks |
 
 - **It is one table of nftables, and it only takes away.** What your own rules close stays closed, and it looks at nothing but the bridges of walled networks.
-- **Each Hero has a network of its own.** With `NET_ADMIN` it may change its address, and on one shared network it could take that of a neighbour and get its traffic.
+- **Each Hero has a network of its own, and only goes out, by NAT.** No port is published, and it may not change its network: no `NET_ADMIN`, no `/dev/net/tun`. Its router has Mycelium in itself, so others reach it by its key.
 - **It is there before the network** when the machine starts: `hero-wall.service` reads `/etc/hero_wall.nft`. Do not change that file by hand; `network_wall_set` writes it again.
 - **Something that empties the whole firewall takes it down too**, such as `nft flush ruleset`. The status shows it, `hero_make` and `hero_update` then refuse, and `network_wall_set` puts it back. Heroes that run meanwhile are open, so look at the status regularly.
 - **There is no IPv6** behind the wall, and names come from `1.1.1.1` and `8.8.8.8` unless the flow is told otherwise (`dns`).

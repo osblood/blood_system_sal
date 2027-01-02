@@ -2,7 +2,7 @@
 """The flows that give a machine Heroes in containers, for real: prepare, release, make, update, remove, and what each does when it
 goes wrong. Then how fast they start, sleep and wake. By hand, as root, with Podman and hero_reflex in root's Hero:
     sudo env HOME=/root python3 -I heroes.py [folder with hproc, hrouter, hdb, hindex and hreflex; default ~/hero/bin of the repo's owner]
-About a minute. All of it is in ~/hero/var/test_heroes and called test_*, and goes away again. The setting container.socket is Podman meanwhile."""
+About two minutes. All of it is in ~/hero/var/test_heroes and called test_*, and goes away again. The setting container.socket is Podman meanwhile."""
 import json, os, pathlib, signal, socket, statistics, subprocess, sys, time
 
 HOME, REPO = pathlib.Path(os.environ["HOME"]), pathlib.Path(__file__).resolve().parent.parent
@@ -78,6 +78,18 @@ def alone(hero):
     return way("1.1.1.1", 443) and not way(gate, 22)
 
 
+def over_mycelium(hero):
+    """Ms until the router of root's Hero reached that of this one by its key, as a proxy would, and the answer. At most 30 s."""
+    inside = json.loads(sh(f"podman exec hero_{hero} hrouter call hero_router mycelium node_status '{{}}'") or "{}")
+    began, seen = time.time(), inside
+    while inside.get("node_pubkey") and time.time() - began < 30:
+        seen = call("hero_router", "mycelium", "net_test", req=dict(destination=inside["node_pubkey"], payload_bytes=64))
+        if seen.get("reachable"):
+            return round(1000 * (time.time() - began)), seen
+        time.sleep(0.2)
+    return None, seen
+
+
 def clean():
     sh("podman ps -a --format '{{.Names}}' | grep -E '^hero_(test_|template_test_)' | xargs -r podman rm -f -t 0")
     sh("podman network ls --format '{{.Name}}' | grep '^hero_test_' | xargs -r podman network rm")
@@ -111,6 +123,15 @@ def flows():
     sh(f"cp -r {ROOT}/releases/test_2 {ROOT}/releases/test_3; printf '#!/bin/sh\\nexit 1\\n' > {ROOT}/releases/test_3/hrouter")
     good("a Hero", done("hero_make", name="test_a", release="test_1") and answers("test_a"))
     good("it reaches the internet and not this machine", alone("test_a"))
+    good("it may not touch its network, and has no tun", sh("podman exec hero_test_a sh -c 'test -e /dev/net/tun || ip link add test0 type dummy' 2>/dev/null; echo $?") != "0")
+    far = over_mycelium("test_a")
+    good("and another router reaches it over mycelium, by its key", far[0] is not None, far)
+    box("container_pause", id="hero_test_a")
+    time.sleep(20)
+    box("container_unpause", id="hero_test_a")
+    again = over_mycelium("test_a")
+    good("also after 20 s of sleep", again[0] is not None, again)
+    print("note    ms until it was reached: new", far, "woken", again, flush=True)
     mine, first = key("test_a"), box_id("test_a")
     pathlib.Path(VOLS, "test_a/var/test_note").write_text("mine")
     same = lambda: len(mine) == 64 and key("test_a") == mine and pathlib.Path(VOLS, "test_a/var/test_note").read_text() == "mine" and answers("test_a")
